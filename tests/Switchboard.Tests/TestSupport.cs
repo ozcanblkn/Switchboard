@@ -19,11 +19,11 @@ public sealed class TestEngine : IAsyncDisposable
     private readonly SqliteMessageStore _store;
     private readonly HttpClient _http = new();
 
-    private TestEngine(ScriptLimits? limits)
+    private TestEngine(ScriptLimits? limits, TimeProvider? time)
     {
         System.IO.Directory.CreateDirectory(_dir);
         _store = new SqliteMessageStore(Path.Combine(_dir, "messages.db"));
-        Engine = new ChannelEngine(_store, new HttpSourceRegistry(), _http, limits ?? new ScriptLimits(), NullLoggerFactory.Instance);
+        Engine = new ChannelEngine(_store, new HttpSourceRegistry(), _http, limits ?? new ScriptLimits(), NullLoggerFactory.Instance, time);
     }
 
     public ChannelEngine Engine { get; }
@@ -32,9 +32,9 @@ public sealed class TestEngine : IAsyncDisposable
 
     public string Directory => _dir;
 
-    public static async Task<TestEngine> CreateAsync(ScriptLimits? limits = null)
+    public static async Task<TestEngine> CreateAsync(ScriptLimits? limits = null, TimeProvider? time = null)
     {
-        var e = new TestEngine(limits);
+        var e = new TestEngine(limits, time);
         await e._store.InitializeAsync(CancellationToken.None);
         return e;
     }
@@ -88,6 +88,18 @@ public sealed class TestEngine : IAsyncDisposable
 }
 
 /// <summary>A fake HL7 receiver (EMR, LIS) that records what it gets and answers with a configurable ACK code.</summary>
+/// <summary>A clock the test moves by hand.</summary>
+public sealed class ManualTime(DateTimeOffset start) : TimeProvider
+{
+    private DateTimeOffset _now = start;
+
+    public override DateTimeOffset GetUtcNow() => _now;
+
+    public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+
+    public void Advance(TimeSpan by) => _now += by;
+}
+
 public sealed class FakeReceiver : IAsyncDisposable
 {
     private readonly TcpListener _listener;

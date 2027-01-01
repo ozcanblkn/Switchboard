@@ -30,6 +30,11 @@ public sealed class SwitchboardOptions
 
     /// <summary>Reload channels when files in the config directory change (git pull, config management).</summary>
     public bool WatchConfig { get; set; } = true;
+
+    /// <summary>Mail server for e-mail alerts.</summary>
+    public Switchboard.Alerts.AlertMailSettings Smtp { get; set; } = new();
+
+    public int AlertCheckSeconds { get; set; } = 30;
 }
 
 public sealed class UserOptions

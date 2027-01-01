@@ -64,7 +64,8 @@ public static class Endpoints
                     errored = stats.Total(s => s.Errored),
                 },
                 problems = config.ChannelErrors.Select(e => new { e.File, e.Error })
-                    .Concat(config.TemplateErrors.Select(e => new { File = $"templates/{e.Key}.js", Error = e.Value })),
+                    .Concat(config.TemplateErrors.Select(e => new { File = $"templates/{e.Key}.js", Error = e.Value }))
+                    .Concat(config.AlertsError is { } alertsError ? [new { File = "alerts.json", Error = alertsError }] : []),
                 version = typeof(Endpoints).Assembly.GetName().Version?.ToString(3),
             });
         });
@@ -171,22 +172,8 @@ public static class Endpoints
     {
         var api = app.MapGroup("/api");
 
-        api.MapGet("/messages", async (ChannelEngine engine, string? channel, string? status, string? q, string? correlationId,
-            DateTimeOffset? from, DateTimeOffset? to, long? before, int? limit, CancellationToken ct) =>
-        {
-            MessageStatus? parsed = Enum.TryParse<MessageStatus>(status, true, out var s) ? s : null;
-            return Results.Ok(await engine.Store.SearchAsync(new MessageQuery
-            {
-                ChannelId = string.IsNullOrEmpty(channel) ? null : channel,
-                Status = parsed,
-                Text = q,
-                CorrelationId = string.IsNullOrEmpty(correlationId) ? null : correlationId,
-                From = from,
-                To = to,
-                Before = before,
-                Limit = limit ?? 50,
-            }, ct));
-        });
+        api.MapGet("/messages", async (HttpRequest request, ChannelEngine engine, CancellationToken ct) =>
+            Results.Ok(await engine.Store.SearchAsync(MessageFilter.FromQuery(request.Query), ct)));
 
         api.MapGet("/messages/{id:long}", async (long id, ChannelEngine engine, CancellationToken ct) =>
             await engine.Store.GetAsync(id, ct) is { } m ? Results.Ok(m) : Results.NotFound());

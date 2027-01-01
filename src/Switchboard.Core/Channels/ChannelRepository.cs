@@ -18,6 +18,7 @@ public sealed class ChannelRepository(string root)
     public string ChannelsDirectory => Path.Combine(Root, "channels");
     public string TemplatesDirectory => Path.Combine(Root, "templates");
     public string LookupsDirectory => Path.Combine(Root, "lookups");
+    public string AlertsFile => Path.Combine(Root, "alerts.json");
 
     public void EnsureCreated()
     {
@@ -82,6 +83,15 @@ public sealed class ChannelRepository(string root)
 
     public void SaveLookup(string name, string csv) => WriteNamed(LookupsDirectory, name, ".csv", csv);
 
+    public string? LoadAlertsText() => File.Exists(AlertsFile) ? File.ReadAllText(AlertsFile) : null;
+
+    public void SaveAlerts(string json)
+    {
+        var temp = AlertsFile + ".tmp";
+        File.WriteAllText(temp, json);
+        File.Move(temp, AlertsFile, overwrite: true);
+    }
+
     private string PathFor(string id) => ChannelValidator.IsValidId(id)
         ? Path.Combine(ChannelsDirectory, id + ".json")
         : throw new ArgumentException($"'{id}' is not a valid channel id.", nameof(id));
@@ -116,13 +126,14 @@ public static partial class ChannelValidator
         {
             case MllpSource s:
                 if (s.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
-                if (rest.Any(o => o.Enabled && o.Source is MllpSource m && m.Port == s.Port))
-                    errors.Add($"source.port {s.Port} is already used by channel '{rest.First(o => o.Source is MllpSource m && m.Port == s.Port).Id}'.");
+                // only two enabled channels can collide: a disabled copy of a listener can sit next to the original
+                if (c.Enabled && rest.FirstOrDefault(o => o.Enabled && o.Source is MllpSource m && m.Port == s.Port) is { } portOwner)
+                    errors.Add($"source.port {s.Port} is already used by channel '{portOwner.Id}'.");
                 CheckEncoding(s.Encoding, "source.encoding", errors);
                 break;
             case HttpSource h:
                 if (string.IsNullOrWhiteSpace(h.Path) || !PathRegex().IsMatch(h.Path.Trim('/'))) errors.Add("source.path: use letters, digits, dashes and slashes.");
-                else if (rest.Any(o => o.Source is HttpSource oh && string.Equals(oh.Path.Trim('/'), h.Path.Trim('/'), StringComparison.OrdinalIgnoreCase)))
+                else if (c.Enabled && rest.Any(o => o.Enabled && o.Source is HttpSource oh && string.Equals(oh.Path.Trim('/'), h.Path.Trim('/'), StringComparison.OrdinalIgnoreCase)))
                     errors.Add($"source.path /in/{h.Path.Trim('/')} is already used by another channel.");
                 break;
             case FileSource f:

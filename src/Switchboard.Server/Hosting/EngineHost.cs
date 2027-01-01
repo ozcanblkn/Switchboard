@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Microsoft.Extensions.Options;
+using Switchboard.Alerts;
 using Switchboard.Channels;
 using Switchboard.Pipeline;
 using Switchboard.Server.Security;
@@ -15,13 +17,14 @@ public sealed class ConfigurationState
     public IReadOnlyList<ChannelLoadError> ChannelErrors { get => _channelErrors; set => _channelErrors = value; }
     public IReadOnlyDictionary<string, string> TemplateErrors { get => _templateErrors; set => _templateErrors = value; }
     public DateTimeOffset? LoadedAt { get; set; }
+    public string? AlertsError { get; set; }
 }
 
 /// <summary>
 /// Starts the engine: store, code templates, lookup tables, then every channel. Watches the config directory and
 /// redeploys only the channels whose files actually changed, so a <c>git pull</c> on the server is a deployment.
 /// </summary>
-public sealed class EngineHost(ChannelEngine engine, ChannelRepository repository, ConfigurationState state,
+public sealed class EngineHost(ChannelEngine engine, ChannelRepository repository, ConfigurationState state, AlertMonitor alerts,
     IOptions<SwitchboardOptions> options, ILogger<EngineHost> log) : BackgroundService
 {
     private readonly SemaphoreSlim _sync = new(1, 1);
@@ -94,12 +97,37 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
                 await engine.Store.AddEventAsync("error", null, $"{e.File}: {e.Error}", ct).ConfigureAwait(false);
             }
             state.ChannelErrors = invalid;
+            await LoadAlertsAsync(ct).ConfigureAwait(false);
             state.LoadedAt = DateTimeOffset.UtcNow;
         }
         finally
         {
             _sync.Release();
         }
+    }
+
+    /// <summary>Alert rules that do not parse or validate keep the previous rules running, like channels do.</summary>
+    private async Task LoadAlertsAsync(CancellationToken ct)
+    {
+        string? error = null;
+        try
+        {
+            var text = repository.LoadAlertsText();
+            var file = text is null ? new AlertFile() : AlertJson.Deserialize(text);
+            var problems = AlertJson.Validate(file, engine.Channels.Select(c => c.Definition.Id), alerts.Mail.Host is not null);
+            if (problems.Count > 0) error = string.Join(" ", problems);
+            else alerts.Load(file.Alerts);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)
+        {
+            error = ex.Message;
+        }
+        if (error is not null && error != state.AlertsError)
+        {
+            log.LogError("alerts.json: {Error}", error);
+            await engine.Store.AddEventAsync("error", null, $"alerts.json: {error}", ct).ConfigureAwait(false);
+        }
+        state.AlertsError = error;
     }
 
     public override void Dispose()
@@ -127,6 +155,32 @@ public sealed class Pruner(ChannelEngine engine, IOptions<SwitchboardOptions> op
                         log.LogInformation("Pruned {Count} messages from {Channel}", removed, c.Definition.Id);
                         await engine.Store.AddEventAsync("info", c.Definition.Id, $"Pruned {removed} messages older than {c.Definition.Storage.RetainDays} days", ct).ConfigureAwait(false);
                     }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+}
+
+/// <summary>Evaluates alert rules on a timer.</summary>
+public sealed class AlertService(AlertMonitor monitor, IOptions<SwitchboardOptions> options, ILogger<AlertService> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(5, options.Value.AlertCheckSeconds)));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                try
+                {
+                    await monitor.EvaluateAsync(ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log.LogError(ex, "Evaluating alerts failed");
                 }
             }
         }

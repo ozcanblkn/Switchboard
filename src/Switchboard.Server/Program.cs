@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
+using Switchboard.Alerts;
 using Switchboard.Channels;
 using Switchboard.Connectors;
 using Switchboard.Pipeline;
@@ -48,12 +49,18 @@ builder.Services.AddSingleton(sp => new ChannelEngine(
     sp.GetRequiredService<ILoggerFactory>()));
 builder.Services.AddSingleton(_ => new ChannelRepository(settings.ConfigDirectory));
 builder.Services.AddSingleton<ConfigurationState>();
+builder.Services.AddHttpClient("alerts");
+builder.Services.AddSingleton(sp => new AlertMonitor(
+    sp.GetRequiredService<ChannelEngine>(),
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("alerts"),
+    sp.GetRequiredService<ILogger<AlertMonitor>>()) { Mail = settings.Smtp });
 builder.Services.AddSingleton<UserDirectory>();
 builder.Services.AddSingleton<EngineShutdown>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EngineShutdown>());
 builder.Services.AddSingleton<EngineHost>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EngineHost>());
 builder.Services.AddHostedService<Pruner>();
+builder.Services.AddHostedService<AlertService>();
 
 builder.Services.AddAuthentication(o =>
     {
@@ -113,6 +120,8 @@ app.MapMessages();
 app.MapLibrary();
 app.MapHttpSources();
 app.MapMetrics();
+app.MapAlerts();
+app.MapOperations();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready") }).AllowAnonymous();
 app.MapFallbackToFile("index.html").AllowAnonymous();

@@ -1,0 +1,272 @@
+using System.Globalization;
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Switchboard.Alerts;
+using Switchboard.Channels;
+using Switchboard.Connectors;
+using Switchboard.Pipeline;
+using Switchboard.Server.Hosting;
+using Switchboard.Server.Security;
+using Switchboard.Storage;
+
+namespace Switchboard.Server.Api;
+
+public sealed record CloneRequest(string Id, string? Name);
+
+/// <summary>Everything under the config directory in one file, for moving interfaces between servers.</summary>
+public sealed record ConfigBundle
+{
+    public string Format { get; init; } = "switchboard-config";
+    public int Version { get; init; } = 1;
+    public DateTimeOffset ExportedAt { get; init; }
+    public IReadOnlyList<JsonNode> Channels { get; init; } = [];
+    public IReadOnlyDictionary<string, string> Templates { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> Lookups { get; init; } = new Dictionary<string, string>();
+    public JsonNode? Alerts { get; init; }
+}
+
+/// <summary>The message browser's filters, shared by search, export and bulk reprocess so all three act on the same
+/// set. Custom metadata columns are passed as <c>meta.name=value</c>.</summary>
+public static partial class MessageFilter
+{
+    // the same rule the channel validator applies to metadata column names; anything else cannot match a column
+    [System.Text.RegularExpressions.GeneratedRegex("^[A-Za-z][A-Za-z0-9_]{0,31}$")]
+    private static partial System.Text.RegularExpressions.Regex MetadataName();
+
+    public static MessageQuery FromQuery(IQueryCollection q, int defaultLimit = 50, int maxLimit = 500)
+    {
+        static string? Text(IQueryCollection q, string key) => q[key].ToString() is { Length: > 0 } v ? v : null;
+        var metadata = q.Where(kv => kv.Key.StartsWith("meta.", StringComparison.Ordinal) && MetadataName().IsMatch(kv.Key[5..]) && kv.Value.ToString().Length > 0)
+            .ToDictionary(kv => kv.Key[5..], kv => kv.Value.ToString(), StringComparer.OrdinalIgnoreCase);
+        return new MessageQuery
+        {
+            ChannelId = Text(q, "channel"),
+            Status = Enum.TryParse<MessageStatus>(Text(q, "status"), true, out var s) ? s : null,
+            Text = Text(q, "q"),
+            CorrelationId = Text(q, "correlationId"),
+            From = DateTimeOffset.TryParse(Text(q, "from"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var from) ? from : null,
+            To = DateTimeOffset.TryParse(Text(q, "to"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var to) ? to : null,
+            Before = long.TryParse(Text(q, "before"), CultureInfo.InvariantCulture, out var before) ? before : null,
+            Limit = Math.Clamp(int.TryParse(Text(q, "limit"), CultureInfo.InvariantCulture, out var limit) ? limit : defaultLimit, 1, maxLimit),
+            Metadata = metadata.Count > 0 ? metadata : null,
+        };
+    }
+
+    /// <summary>Walks every page of a search, newest first, up to <paramref name="max"/> messages.</summary>
+    public static async IAsyncEnumerable<MessageSummary> AllAsync(IMessageStore store, MessageQuery query, int max,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var page = query with { Limit = 500 };
+        var count = 0;
+        while (true)
+        {
+            var result = await store.SearchAsync(page, ct);
+            foreach (var m in result.Items)
+            {
+                if (count++ >= max) yield break;
+                yield return m;
+            }
+            if (result.NextBefore is null) yield break;
+            page = page with { Before = result.NextBefore };
+        }
+    }
+}
+
+public static class OperationsEndpoints
+{
+    private const int ExportLimit = 10_000;
+    private const int ReprocessLimit = 1_000;
+
+    public static void MapOperations(this IEndpointRouteBuilder app)
+    {
+        var api = app.MapGroup("/api");
+
+        // Received and errored messages per bucket, for the dashboard charts.
+        api.MapGet("/throughput", async (ChannelEngine engine, string? channel, int? hours, bool? byChannel, CancellationToken ct) =>
+        {
+            var span = TimeSpan.FromHours(Math.Clamp(hours ?? 24, 1, 24 * 14));
+            var bucket = span <= TimeSpan.FromHours(3) ? TimeSpan.FromMinutes(5)
+                : span <= TimeSpan.FromHours(24) ? TimeSpan.FromMinutes(30)
+                : TimeSpan.FromHours(span <= TimeSpan.FromDays(3) ? 2 : 6);
+            var now = DateTimeOffset.UtcNow;
+            var since = DateTimeOffset.FromUnixTimeMilliseconds(((now - span).ToUnixTimeMilliseconds() / (long)bucket.TotalMilliseconds + 1) * (long)bucket.TotalMilliseconds);
+            if (byChannel == true)
+            {
+                var series = new Dictionary<string, IReadOnlyList<ThroughputBucket>>();
+                foreach (var c in engine.Channels) series[c.Definition.Id] = await engine.Store.ThroughputAsync(c.Definition.Id, since, bucket, ct);
+                return Results.Ok(new { since, bucketSeconds = (int)bucket.TotalSeconds, series });
+            }
+            var buckets = await engine.Store.ThroughputAsync(string.IsNullOrEmpty(channel) ? null : channel, since, bucket, ct);
+            return Results.Ok(new { since, bucketSeconds = (int)bucket.TotalSeconds, buckets });
+        });
+
+        // Download the messages a search matches: as an HL7 batch (raw content) or as JSON lines (everything stored).
+        api.MapGet("/messages/export", async (HttpContext http, ChannelEngine engine, string? format, CancellationToken ct) =>
+        {
+            var query = MessageFilter.FromQuery(http.Request.Query);
+            var ndjson = string.Equals(format, "ndjson", StringComparison.OrdinalIgnoreCase);
+            http.Response.ContentType = ndjson ? "application/x-ndjson; charset=utf-8" : "text/plain; charset=utf-8";
+            http.Response.Headers.ContentDisposition = $"attachment; filename=\"messages-{DateTime.UtcNow:yyyyMMdd-HHmmss}.{(ndjson ? "ndjson" : "hl7")}\"";
+            await using var writer = new StreamWriter(http.Response.Body, new UTF8Encoding(false));
+            await foreach (var summary in MessageFilter.AllAsync(engine.Store, query, ExportLimit, ct))
+            {
+                var detail = await engine.Store.GetAsync(summary.Id, ct);
+                if (detail is null) continue;
+                if (ndjson) await writer.WriteAsync(JsonSerializer.Serialize(detail, AlertJson.Compact) + "\n");
+                else if (detail.Raw is { Length: > 0 } raw) await writer.WriteAsync(raw.TrimEnd('\r', '\n') + "\r\n");
+            }
+        });
+
+        // Reprocess every message a search matches, oldest first, as new messages.
+        api.MapPost("/messages/reprocess", async (HttpRequest request, ChannelEngine engine, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            var query = MessageFilter.FromQuery(request.Query);
+            if (query.ChannelId is null && query.Status is null && query.Text is null && query.Metadata is null && query.From is null)
+                return Results.Problem("Narrow the search (channel, status, text, metadata or time) before reprocessing in bulk.", statusCode: 400);
+            var ids = new List<long>();
+            await foreach (var m in MessageFilter.AllAsync(engine.Store, query, ReprocessLimit + 1, ct)) ids.Add(m.Id);
+            if (ids.Count > ReprocessLimit)
+                return Results.Problem($"The search matches more than {ReprocessLimit} messages. Narrow it down and reprocess in parts.", statusCode: 400);
+            int done = 0, skipped = 0;
+            var failures = new List<string>();
+            foreach (var id in ids.Order())
+            {
+                try
+                {
+                    if (await engine.ReprocessAsync(id, ct) is null) skipped++;
+                    else done++;
+                }
+                catch (ChannelUnavailableException ex)
+                {
+                    if (failures.Count < 10) failures.Add($"{id}: {ex.Message}");
+                    skipped++;
+                }
+            }
+            await engine.Store.AddEventAsync("info", query.ChannelId, $"{user.Identity?.Name} reprocessed {done} messages in bulk", ct);
+            return Results.Ok(new { reprocessed = done, skipped, failures });
+        }).RequireAuthorization(Roles.CanOperate);
+
+        api.MapGet("/channels/{id}/export", (string id, ChannelRepository repo) =>
+            repo.LoadText(id) is { } text
+                ? Results.File(Encoding.UTF8.GetBytes(text), "application/json", $"{id}.json")
+                : Results.NotFound());
+
+        api.MapPost("/channels/{id}/clone", async (string id, CloneRequest req, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
+        {
+            if (repo.Load(id) is not { } original) return Results.NotFound();
+            if (!ChannelValidator.IsValidId(req.Id)) return Results.ValidationProblem(new Dictionary<string, string[]> { ["id"] = ["Use lower-case letters, digits and dashes."] });
+            var channels = repo.LoadChannels().Channels;
+            if (channels.Any(c => c.Id == req.Id)) return Results.Problem($"Channel '{req.Id}' already exists.", statusCode: 409);
+            // a copy starts disabled: it usually listens on the same port or reads the same folder as the original
+            var copy = original with { Id = req.Id, Name = string.IsNullOrWhiteSpace(req.Name) ? original.Name + " (copy)" : req.Name, Enabled = false };
+            var problems = ChannelValidator.Validate(copy, channels);
+            if (problems.Count > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["channel"] = [.. problems] });
+            repo.Save(copy);
+            await host.SyncAsync(ct);
+            return Results.Ok(new { saved = copy.Id });
+        }).RequireAuthorization(Roles.CanAdminister);
+
+        api.MapGet("/config/export", (ChannelRepository repo) =>
+        {
+            var bundle = new ConfigBundle
+            {
+                ExportedAt = DateTimeOffset.UtcNow,
+                Channels = [.. repo.LoadChannels().Channels.Select(c => JsonNode.Parse(ChannelJson.Serialize(c))!)],
+                Templates = repo.LoadTemplates(),
+                Lookups = repo.LoadLookups(),
+                Alerts = repo.LoadAlertsText() is { } a ? JsonNode.Parse(a) : null,
+            };
+            return Results.File(JsonSerializer.SerializeToUtf8Bytes(bundle, new JsonSerializerOptions(ChannelJson.Options) { WriteIndented = true }),
+                "application/json", $"switchboard-config-{DateTime.UtcNow:yyyyMMdd}.json");
+        }).RequireAuthorization(Roles.CanAdminister);
+
+        // Imports a bundle from /config/export, or a single channel file. Nothing is written unless everything validates.
+        api.MapPost("/config/import", async (HttpRequest request, ChannelRepository repo, EngineHost host, bool? overwrite, CancellationToken ct) =>
+        {
+            using var reader = new StreamReader(request.Body, Encoding.UTF8);
+            var text = await reader.ReadToEndAsync(ct);
+            ConfigBundle bundle;
+            List<ChannelDefinition> incoming;
+            try
+            {
+                var node = JsonNode.Parse(text) as JsonObject ?? throw new JsonException("Expected a JSON object.");
+                bundle = node.ContainsKey("format")
+                    ? node.Deserialize<ConfigBundle>(ChannelJson.Options) ?? new ConfigBundle()
+                    : new ConfigBundle { Channels = [node] };
+                if (bundle.Format != "switchboard-config") throw new JsonException($"Unknown format '{bundle.Format}'.");
+                incoming = [.. bundle.Channels.Select(c => ChannelJson.Deserialize(c.ToJsonString()))];
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["file"] = [ex.Message] });
+            }
+
+            var existing = repo.LoadChannels().Channels;
+            var conflicts = incoming.Where(c => existing.Any(e => e.Id == c.Id)).Select(c => c.Id).ToList();
+            if (conflicts.Count > 0 && overwrite != true)
+                return Results.Problem($"These channels already exist: {string.Join(", ", conflicts)}. Import again with overwrite to replace them.", statusCode: 409);
+            var merged = existing.Where(e => incoming.All(c => c.Id != e.Id)).Concat(incoming).ToList();
+            var problems = incoming.SelectMany(c => ChannelValidator.Validate(c, merged).Select(p => $"{c.Id}: {p}"))
+                .Concat(bundle.Templates.Keys.Concat(bundle.Lookups.Keys).Where(n => !ChannelValidator.IsValidId(n)).Select(n => $"'{n}' is not a valid template or lookup name."))
+                .ToList();
+            if (bundle.Alerts is { } alerts)
+            {
+                try
+                {
+                    problems.AddRange(AlertJson.Validate(AlertJson.Deserialize(alerts.ToJsonString()), merged.Select(c => c.Id), smtpConfigured: true).Select(p => "alerts: " + p));
+                }
+                catch (JsonException ex)
+                {
+                    problems.Add("alerts: " + ex.Message);
+                }
+            }
+            if (problems.Count > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["file"] = [.. problems] });
+
+            foreach (var (name, code) in bundle.Templates) repo.SaveTemplate(name, code);
+            foreach (var (name, csv) in bundle.Lookups) repo.SaveLookup(name, csv);
+            foreach (var c in incoming) repo.Save(c);
+            if (bundle.Alerts is { } a) repo.SaveAlerts(a.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            await host.SyncAsync(ct);
+            return Results.Ok(new { channels = incoming.Select(c => c.Id), templates = bundle.Templates.Count, lookups = bundle.Lookups.Count, alerts = bundle.Alerts is not null });
+        }).RequireAuthorization(Roles.CanAdminister);
+    }
+
+    public static void MapAlerts(this IEndpointRouteBuilder app)
+    {
+        var api = app.MapGroup("/api/alerts");
+
+        api.MapGet("", (AlertMonitor monitor, ChannelRepository repo, ConfigurationState state) => Results.Ok(new
+        {
+            rules = monitor.Rules,
+            text = repo.LoadAlertsText() ?? AlertJson.Serialize(new AlertFile()),
+            error = state.AlertsError,
+            smtpConfigured = monitor.Mail.Host is not null,
+            history = monitor.History,
+        }));
+
+        api.MapPut("", async (TextBody body, AlertMonitor monitor, ChannelRepository repo, ChannelEngine engine, EngineHost host, CancellationToken ct) =>
+        {
+            AlertFile file;
+            try
+            {
+                file = AlertJson.Deserialize(body.Text);
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["alerts"] = [ex.Message] });
+            }
+            var problems = AlertJson.Validate(file, repo.LoadChannels().Channels.Select(c => c.Id), monitor.Mail.Host is not null);
+            if (problems.Count > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["alerts"] = [.. problems] });
+            repo.SaveAlerts(AlertJson.Serialize(file));
+            await host.SyncAsync(ct);
+            return Results.Ok(new { rules = file.Alerts.Count });
+        }).RequireAuthorization(Roles.CanAdminister);
+
+        api.MapPost("/{id}/test", async (string id, AlertMonitor monitor, CancellationToken ct) =>
+            monitor.Rules.FirstOrDefault(r => r.Id == id) is { } rule
+                ? Results.Ok(await monitor.TestAsync(rule, ct))
+                : Results.NotFound()).RequireAuthorization(Roles.CanOperate);
+    }
+}
