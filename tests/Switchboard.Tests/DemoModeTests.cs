@@ -81,6 +81,41 @@ public sealed class SecretRedactorTests
         Assert.DoesNotContain("1234", redacted, StringComparison.Ordinal);
     }
 
+    [Theory]
+    // an unencoded @ in the password must not leave its tail visible
+    [InlineData("https://svc:p@ss@emr.north.example/in", "https://svc:[redacted]@emr.north.example/in")]
+    [InlineData("https://svc:${env:EMR_PASSWORD}@emr.north.example/in", "https://svc:${env:EMR_PASSWORD}@emr.north.example/in")]
+    [InlineData("mllp://emr.north.example:2575", "mllp://emr.north.example:2575")]
+    public void Masks_the_whole_password_of_a_url(string input, string expected) => Assert.Equal(expected, SecretRedactor.RedactUrl(input));
+
+    [Fact]
+    public void Masks_everything_below_a_secret_name()
+    {
+        var redacted = SecretRedactor.Redact(JsonNode.Parse("""
+            { "credentials": { "user": "svc", "pass": "hunter2", "pins": [1234] }, "apiKey": ["k-1", "${env:K2}"] }
+            """))!.ToJsonString();
+
+        foreach (var secret in new[] { "svc", "hunter2", "1234", "k-1" }) Assert.DoesNotContain(secret, redacted, StringComparison.Ordinal);
+        Assert.Contains("${env:K2}", redacted, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    // the token that authorizes a post is often the path itself
+    [InlineData("https://hooks.north.example/services/T01/B02/xyzzy", "https://hooks.north.example/[redacted]")]
+    [InlineData("https://pager.north.example:8443/notify?routing=abc", "https://pager.north.example:8443/[redacted]")]
+    [InlineData("https://pager.north.example/", "https://pager.north.example/")]
+    [InlineData("${env:PAGER_WEBHOOK}", "${env:PAGER_WEBHOOK}")]
+    public void Masks_the_path_of_webhook_urls(string url, string expected)
+    {
+        var rule = new JsonObject { ["actions"] = new JsonArray(new JsonObject { ["type"] = "webhook", ["url"] = url }, new JsonObject { ["type"] = "channel", ["url"] = url }) };
+
+        var actions = SecretRedactor.Redact(rule)!["actions"]!.AsArray();
+
+        Assert.Equal(expected, actions[0]!["url"]!.GetValue<string>());
+        // only webhook actions get the stricter treatment
+        Assert.Equal(url, actions[1]!["url"]!.GetValue<string>());
+    }
+
     [Fact]
     public void Text_that_is_not_json_is_masked_whole() => Assert.Equal(SecretRedactor.Mask, SecretRedactor.RedactJson("{ password: hunter2"));
 }
@@ -120,7 +155,7 @@ public sealed class DemoModeTests
         {
           "alerts": [
             { "id": "paging", "condition": "error", "actions": [
-              { "type": "webhook", "url": "https://pager.north.example/hook", "headers": { "Authorization": "Bearer pager-secret" } } ] }
+              { "type": "webhook", "url": "https://pager.north.example/hook/path-secret", "headers": { "Authorization": "Bearer pager-secret" } } ] }
           ]
         }
         """;
@@ -279,8 +314,10 @@ public sealed class DemoModeTests
 
         var adminAlerts = await app.WaitForAsync(admin, "/api/alerts", a => a.GetProperty("rules").GetArrayLength() == 1);
         Assert.Contains("pager-secret", adminAlerts.GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("path-secret", adminAlerts.GetRawText(), StringComparison.Ordinal);
         var visitorAlerts = (await visitor.GetFromJsonAsync<JsonElement>("/api/alerts")).GetRawText();
         Assert.DoesNotContain("pager-secret", visitorAlerts, StringComparison.Ordinal);
+        Assert.DoesNotContain("path-secret", visitorAlerts, StringComparison.Ordinal);
         Assert.Contains("pager.north.example", visitorAlerts, StringComparison.Ordinal);
     }
 

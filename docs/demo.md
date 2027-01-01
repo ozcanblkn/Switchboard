@@ -60,9 +60,10 @@ Channel definitions and alert rules can hold credentials, so they are redacted f
 
 Redaction works on the JSON and replaces values with `[redacted]`:
 
-- properties whose names end in `password`, `pwd`, `passphrase`, `secret`, `apiKey`, `token`, `accessKey`, `privateKey` or `credentials` (compared without case or separators), and the `Authorization`, `Proxy-Authorization` and `Cookie` headers, wherever they appear;
+- properties whose names end in `password`, `pwd`, `passphrase`, `secret`, `apiKey`, `token`, `accessKey`, `privateKey` or `credentials` (compared without case or separators), and the `Authorization`, `Proxy-Authorization` and `Cookie` headers, wherever they appear, along with everything nested inside such a property;
 - the password in connection strings (`Password=`, `Pwd=`, quoted values included);
-- credentials in URLs (`https://user:password@host`) and query parameters with secret names (`?token=...`).
+- credentials in URLs (`https://user:password@host`) and query parameters with secret names (`?token=...`);
+- everything after the host in alert webhook URLs (`https://hooks.north.example/[redacted]`), because webhook services often put the token in the path.
 
 A value that only references an environment variable, such as `${env:SMTP_PASSWORD}` or `Bearer ${env:FHIR_TOKEN}`, is kept: it says where the secret lives, not what it is. HTTP destination endpoints in channel status and in logs no longer include URL credentials either.
 
