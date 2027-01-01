@@ -27,7 +27,7 @@ function sourceLabel(definition) {
 export function mirthImportDialog({ api, toast, onSaved }) {
   const file = h('input', { type: 'file', accept: '.xml,application/xml,text/xml' });
   const status = h('p', { class: 'muted mirth-status', role: 'status' });
-  const preview = h('div');
+  const preview = h('div', { class: 'mirth-preview' });
   const disable = h('input', { type: 'checkbox', checked: true });
   const overwrite = h('input', { type: 'checkbox' });
   const overwriteLabel = h('label', { class: 'check hidden' }, overwrite, 'Replace channels that already exist');

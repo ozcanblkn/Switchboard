@@ -387,8 +387,10 @@ details.dest[open] > summary { border-bottom: 1px solid var(--line); }
 
 /* ---------- import from Mirth */
 dialog.wide { width: min(1080px, 94vw); }
+/* the preview scrolls inside the dialog, so the options and the save button stay in view on short screens */
+dialog.wide form { max-height: calc(100vh - 48px); grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto; }
+.mirth-preview { min-height: 0; overflow: auto; }
 .mirth-status { margin: 0; }
-.mirth-table { max-height: 52vh; }
 .mirth-table td .sub { max-width: 28ch; overflow-wrap: anywhere; }
 .mirth-export { max-width: none; }
 .mirth-export .findings { margin-top: 6px; }
