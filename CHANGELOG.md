@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Redesigned console. A navigation rail with icons, and a channel list where each row shows the channel's state, source, received, sent and error counts, the last 24 hours and quick actions. Export, import and the Mirth importer sit in one menu. The chart opens on the last hour when the engine has less than two hours of history. Instrument Sans and JetBrains Mono ship with the server under the SIL Open Font License, so the console still works with no internet access.
+- Microsoft.Extensions.Hosting.Systemd, Microsoft.Extensions.Hosting.WindowsServices and Microsoft.AspNetCore.Mvc.Testing 10.0.16, Microsoft.NET.Test.Sdk 17.14.2.
+- Dependabot opens one grouped pull request per ecosystem, leaves major versions to manual upgrades, and no longer proposes OpenTelemetry 1.21+ or Microsoft.Bcl 11.x, which need the .NET 11 runtime libraries.
 
 ### Fixed
 
