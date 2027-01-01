@@ -12,11 +12,16 @@ All notable changes to this project are documented here. The format follows [Kee
 - OpenID Connect single sign-on (`Switchboard:Oidc`) with claim-to-role mapping, a default role or deny, and an option to turn off password sign-in. Documented for Entra ID and Keycloak.
 - Audit trail in `data/audit.db`: sign-ins and failures, sign-outs, message content views, exports and reprocessing with their filters, channel, template, lookup, alert, configuration and user changes. Append-only, pruned after `Switchboard:AuditRetentionDays` (365 by default), filterable on the Audit page and `/api/audit`, downloadable as CSV.
 - Encryption at rest of message content with AES-256-GCM (`Switchboard:Encryption:Key`), key rotation with previous keys and a `reencrypt` command; masking of patient fields in API responses for chosen roles (`Switchboard:Masking`), including sensitive metadata columns. See docs/data-protection.md.
+- Reproducible benchmarks: `tools/Switchboard.Bench` drives a channel end to end over MLLP and reports throughput and ACK latency percentiles, and `tools/Switchboard.Bench.Micro` times the HL7 codec with BenchmarkDotNet. Results and method are in `docs/benchmarks.md`.
 
 ### Changed
 
 - A fresh install's generated `admin` is now a stored user: its password can be changed in the console, and it can be deleted once another admin exists.
 - Script log lines reach the server log at Debug level only, and request and HTTP client logs are limited to warnings, so message content stays out of Information-level logs.
+
+### Fixed
+
+- The server creates the message store's schema before it takes requests. On a fresh data directory the first dashboard, metrics or readiness request could fail with "no such table: messages".
 
 ## [0.1.0] - 2027-01-01
 

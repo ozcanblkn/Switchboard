@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- the server is built on the web SDK, which defaults to server GC; measure the engine the way it is hosted -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Switchboard.Core\Switchboard.Core.csproj" />
+    <ProjectReference Include="..\..\src\Switchboard.Storage.Sqlite\Switchboard.Storage.Sqlite.csproj" />
+  </ItemGroup>
+
+</Project>

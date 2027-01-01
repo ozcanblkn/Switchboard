@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Switchboard.Core\Switchboard.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- shared as source: BenchmarkDotNet rebuilds this project and cannot reference another executable -->
+    <Compile Include="..\Switchboard.Bench\SyntheticAdt.cs" Link="SyntheticAdt.cs" />
+  </ItemGroup>
+
+</Project>
