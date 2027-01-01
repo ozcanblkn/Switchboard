@@ -7,8 +7,9 @@
 {$SITE_ADDRESS} {
 	encode zstd gzip
 
-	# Prometheus metrics are for your own monitoring, not for the internet
-	respond /metrics 404
+	# Prometheus metrics are for your own monitoring, not for the internet. The wildcard matters: the server's
+	# routing also answers /metrics/, which an exact match would let through.
+	respond /metrics* 404
 
 	# Switchboard sets CSP, X-Frame-Options, X-Content-Type-Options and Referrer-Policy itself; Caddy passes
 	# them through unchanged and only adds what belongs to the TLS edge. Browsers ignore HSTS over plain HTTP.
