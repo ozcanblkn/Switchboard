@@ -9,7 +9,7 @@ RUN dotnet restore src/Switchboard.Server/Switchboard.Server.csproj
 COPY src/ src/
 RUN dotnet publish src/Switchboard.Server -c Release -o /app --no-restore /p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0
+FROM mcr.microsoft.com/dotnet/aspnet:11.0
 LABEL org.opencontainers.image.source="https://github.com/ozcanblkn/Switchboard" \
       org.opencontainers.image.description="Switchboard: an open-source HL7 v2 integration engine" \
       org.opencontainers.image.licenses="MIT"
