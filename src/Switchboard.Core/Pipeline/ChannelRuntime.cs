@@ -1,0 +1,532 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using System.Threading.Channels;
+using Microsoft.Extensions.Logging;
+using Switchboard.Channels;
+using Switchboard.Connectors;
+using Switchboard.Hl7;
+using Switchboard.Scripting;
+using Switchboard.Storage;
+
+namespace Switchboard.Pipeline;
+
+public enum ChannelState { Stopped, Starting, Started, Paused, Stopping, Failed }
+
+public sealed record ProcessResult(long MessageId, MessageStatus Status, string? Response, string? Error);
+
+/// <summary>Services a channel runtime needs; one instance per engine.</summary>
+public sealed record RuntimeServices(IMessageStore Store, StepRunner Steps, ScriptHost Scripts, ConnectorFactory Connectors,
+    ConcurrentDictionary<string, object?> GlobalMap, ILoggerFactory LoggerFactory, TimeProvider Time);
+
+/// <summary>
+/// A deployed channel: source connector, pipeline and one queue worker per destination.
+/// <para>Processing order for a message: store raw → parse → source filter → source transformer → for each destination
+/// in order: filter → transformer → send (inline, or via its queue) → build the sender's response → store results.</para>
+/// <para>Ordering guarantee: per destination, messages are delivered in the order they were accepted. Once a destination
+/// has anything queued, new messages join the queue instead of being sent inline, so a retry is never overtaken.</para>
+/// </summary>
+public sealed class ChannelRuntime : IAsyncDisposable
+{
+    private readonly RuntimeServices _svc;
+    private readonly ILogger _log;
+    private readonly ConcurrentDictionary<string, object?> _globalChannelMap = new();
+    private readonly List<DestinationRuntime> _destinations = [];
+    private ISourceConnector? _source;
+    private CancellationTokenSource? _cts;
+    private Channel<PendingMessage>? _sourceQueue;
+    private Task? _sourceQueueWorker;
+
+    public ChannelRuntime(ChannelDefinition definition, RuntimeServices services)
+    {
+        Definition = definition;
+        _svc = services;
+        _log = services.LoggerFactory.CreateLogger($"Switchboard.Channel.{definition.Id}");
+    }
+
+    public ChannelDefinition Definition { get; }
+
+    public ChannelState State { get; private set; } = ChannelState.Stopped;
+
+    public string? LastError { get; private set; }
+
+    public string SourceEndpoint => _source?.Endpoint ?? _svc.Connectors.DescribeSource(Definition.Source);
+
+    public IReadOnlyList<DestinationRuntime> Destinations => _destinations;
+
+    public DateTimeOffset? StartedAt { get; private set; }
+
+    public async Task StartAsync(CancellationToken ct)
+    {
+        if (State is ChannelState.Started) return;
+        if (State is ChannelState.Paused)
+        {
+            await StartSourceAsync(ct).ConfigureAwait(false);
+            State = ChannelState.Started;
+            return;
+        }
+        State = ChannelState.Starting;
+        try
+        {
+            _cts = new CancellationTokenSource();
+            if (Definition.DeployScript is { Length: > 0 } deploy)
+                _svc.Scripts.RunDeploy(deploy, Definition, NewMaps(null), new ScriptLog());
+
+            foreach (var (d, i) in Definition.Destinations.Select((d, i) => (d, i)))
+            {
+                var runtime = new DestinationRuntime(this, d, i, d.Enabled ? _svc.Connectors.CreateDestination(d) : null, _svc, _log);
+                _destinations.Add(runtime);
+                runtime.StartWorker(_cts.Token);
+            }
+
+            if (Definition.Source.Response == ResponseMode.OnReceive)
+            {
+                _sourceQueue = Channel.CreateUnbounded<PendingMessage>(new UnboundedChannelOptions { SingleReader = true });
+                _sourceQueueWorker = DrainSourceQueue(_cts.Token);
+                // anything acknowledged but not processed before the last shutdown is picked up first
+                foreach (var pending in await _svc.Store.UnprocessedAsync(Definition.Id, ct).ConfigureAwait(false))
+                    _sourceQueue.Writer.TryWrite(pending);
+            }
+
+            await StartSourceAsync(ct).ConfigureAwait(false);
+            State = ChannelState.Started;
+            StartedAt = _svc.Time.GetUtcNow();
+            LastError = null;
+            await _svc.Store.AddEventAsync("info", Definition.Id, $"Started ({SourceEndpoint})", ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LastError = ex.Message;
+            await StopInternalAsync().ConfigureAwait(false);
+            State = ChannelState.Failed;
+            await _svc.Store.AddEventAsync("error", Definition.Id, $"Failed to start: {ex.Message}", CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Stops accepting new messages; queues keep draining.</summary>
+    public async Task PauseAsync(CancellationToken ct)
+    {
+        if (State != ChannelState.Started) return;
+        if (_source is not null) await _source.StopAsync(ct).ConfigureAwait(false);
+        State = ChannelState.Paused;
+        await _svc.Store.AddEventAsync("info", Definition.Id, "Paused", ct).ConfigureAwait(false);
+    }
+
+    public async Task StopAsync(CancellationToken ct)
+    {
+        if (State is ChannelState.Stopped) return;
+        State = ChannelState.Stopping;
+        await StopInternalAsync().ConfigureAwait(false);
+        State = ChannelState.Stopped;
+        await _svc.Store.AddEventAsync("info", Definition.Id, "Stopped", ct).ConfigureAwait(false);
+    }
+
+    private async Task StartSourceAsync(CancellationToken ct)
+    {
+        if (Definition.Source is ChannelSource) return; // fed by the router
+        _source ??= _svc.Connectors.CreateSource(Definition, NewMaps(null));
+        await _source.StartAsync(HandleInboundAsync, _cts!.Token).ConfigureAwait(false);
+    }
+
+    private async Task StopInternalAsync()
+    {
+        if (_source is not null)
+        {
+            await _source.DisposeAsync().ConfigureAwait(false);
+            _source = null;
+        }
+        if (_cts is not null) await _cts.CancelAsync().ConfigureAwait(false);
+        _sourceQueue?.Writer.TryComplete();
+        if (_sourceQueueWorker is not null) await _sourceQueueWorker.ConfigureAwait(false);
+        foreach (var d in _destinations) await d.DisposeAsync().ConfigureAwait(false);
+        _destinations.Clear();
+        _cts?.Dispose();
+        _cts = null;
+    }
+
+    /// <summary>Entry point for source connectors and the channel router.</summary>
+    public async Task<string?> HandleInboundAsync(InboundMessage inbound, CancellationToken ct) =>
+        (await ReceiveAsync(inbound, ct).ConfigureAwait(false)).Response;
+
+    public async Task<ProcessResult> ReceiveAsync(InboundMessage inbound, CancellationToken ct)
+    {
+        if (State is not (ChannelState.Started or ChannelState.Paused or ChannelState.Starting))
+            throw new ChannelUnavailableException($"Channel '{Definition.Id}' is {State.ToString().ToLowerInvariant()}.");
+
+        var receivedAt = _svc.Time.GetUtcNow();
+        var id = await _svc.Store.InsertAsync(new NewMessage(Definition.Id, receivedAt, inbound.Content, inbound.SourceMap,
+            Definition.Storage.StoreContent || Definition.Source.Response == ResponseMode.OnReceive), ct).ConfigureAwait(false);
+
+        if (Definition.Source.Response == ResponseMode.OnReceive && _sourceQueue is not null)
+        {
+            // durable first, then acknowledge: the message is in the store, so a crash after the ACK loses nothing
+            _sourceQueue.Writer.TryWrite(new PendingMessage(id, receivedAt, inbound.Content, inbound.SourceMap));
+            return new ProcessResult(id, MessageStatus.Received, AutoAck(inbound.Content, AckCode.Accept, null), null);
+        }
+
+        var result = await ProcessAsync(new PendingMessage(id, receivedAt, inbound.Content, inbound.SourceMap), ct).ConfigureAwait(false);
+        return Definition.Source.Response == ResponseMode.None ? result with { Response = null } : result;
+    }
+
+    private async Task DrainSourceQueue(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var pending in _sourceQueue!.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                try
+                {
+                    await ProcessAsync(pending, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log.LogError(ex, "Message {Id} failed outside the pipeline", pending.Id);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task<ProcessResult> ProcessAsync(PendingMessage pending, CancellationToken ct)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var log = new ScriptLog();
+        var maps = NewMaps(pending.SourceMap);
+        var storeContent = Definition.Storage.StoreContent;
+
+        MessageContent content;
+        try
+        {
+            content = MessageContent.Parse(pending.Raw, Definition.DataType);
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
+        {
+            var error = $"Could not parse as {Definition.DataType}: {ex.Message}";
+            var response = Definition.DataType == DataType.Hl7v2 ? Acknowledgement.CreateForUnparseable(AckCode.Reject, error) : error;
+            await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response }, started, storeContent, ct).ConfigureAwait(false);
+            return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
+        }
+
+        var ctx = new MessageContext(Definition, pending.Id, content, maps) { ReceivedAt = pending.ReceivedAt };
+        var baseResult = new SourceResult { Status = MessageStatus.Received, Summary = content.Summary, CorrelationId = content.CorrelationId };
+
+        FilterOutcome filter;
+        try
+        {
+            filter = _svc.Steps.Evaluate(Definition.Filter, ctx, log);
+            if (filter.Accepted) _svc.Steps.Transform(Definition.Transformer, ctx, log);
+        }
+        catch (Exception ex) when (ex is ScriptException or StepException or InvalidOperationException or FormatException or ArgumentException or RegexMatchTimeoutException)
+        {
+            var response = Respond(content, AckCode.Error, ex.Message, null);
+            await CompleteAsync(pending.Id, baseResult with { Status = MessageStatus.Error, Error = ex.Message, Response = response, ChannelMap = maps.ChannelMap, Log = log.Entries },
+                started, storeContent, ct).ConfigureAwait(false);
+            return new ProcessResult(pending.Id, MessageStatus.Error, response, ex.Message);
+        }
+
+        if (!filter.Accepted)
+        {
+            var response = Respond(content, AckCode.Accept, null, null);
+            await CompleteAsync(pending.Id, baseResult with { Status = MessageStatus.Filtered, FilterReason = filter.Reason, Response = response, ChannelMap = maps.ChannelMap, Log = log.Entries },
+                started, storeContent, ct).ConfigureAwait(false);
+            return new ProcessResult(pending.Id, MessageStatus.Filtered, response, null);
+        }
+
+        var transformed = ctx.Content.Serialize();
+        var outcomes = new List<DestinationOutcome>(_destinations.Count);
+        foreach (var destination in _destinations)
+            outcomes.Add(await destination.ProcessAsync(ctx, log, ct).ConfigureAwait(false));
+
+        var firstError = outcomes.FirstOrDefault(o => o.Status == MessageStatus.Error);
+        var overall = firstError is not null ? MessageStatus.Error
+            : outcomes.Any(o => o.Status == MessageStatus.Queued) ? MessageStatus.Queued
+            : outcomes.Any(o => o.Status == MessageStatus.Sent) ? MessageStatus.Sent
+            : outcomes.Count > 0 ? MessageStatus.Filtered
+            : MessageStatus.Transformed;
+        var respondFrom = Definition.Source.RespondFrom is { } name ? outcomes.FirstOrDefault(o => o.Name == name) : null;
+        var reply = Respond(ctx.Content, firstError is null ? AckCode.Accept : AckCode.Error, firstError?.Error is { } e ? $"{firstError.Name}: {e}" : null, respondFrom);
+
+        await CompleteAsync(pending.Id, baseResult with
+        {
+            Status = MessageStatus.Transformed,
+            Transformed = transformed,
+            Response = reply,
+            ChannelMap = maps.ChannelMap,
+            Log = log.Entries,
+        }, started, storeContent, ct).ConfigureAwait(false);
+        return new ProcessResult(pending.Id, overall, reply, firstError?.Error);
+    }
+
+    private Task CompleteAsync(long id, SourceResult result, long started, bool storeContent, CancellationToken ct) =>
+        _svc.Store.CompleteSourceAsync(id, result with { ProcessingMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds }, storeContent, ct);
+
+    /// <summary>The response for the sender: a destination's response when <c>respondFrom</c> is set, otherwise an ACK
+    /// for HL7, or a short status line for other data types.</summary>
+    private string? Respond(MessageContent content, string code, string? error, DestinationOutcome? respondFrom)
+    {
+        if (Definition.Source.Response == ResponseMode.None) return null;
+        if (respondFrom is not null)
+            return respondFrom.Response ?? (content is Hl7Content h ? Acknowledgement.Create(h.Message, AckCode.Error, $"{respondFrom.Name} returned no response ({respondFrom.Status}).").ToString() : null);
+        return content is Hl7Content hl7 ? Acknowledgement.Create(hl7.Message, code, error).ToString() : error ?? "OK";
+    }
+
+    private string AutoAck(string raw, string code, string? text) =>
+        Definition.DataType == DataType.Hl7v2
+            ? Hl7Message.TryParse(raw, out var m, out var parseError) ? Acknowledgement.Create(m!, code, text).ToString() : Acknowledgement.CreateForUnparseable(AckCode.Reject, parseError!)
+            : "OK";
+
+    internal MessageMaps NewMaps(IReadOnlyDictionary<string, object?>? sourceMap) => new(_svc.GlobalMap, _globalChannelMap, sourceMap);
+
+    public async ValueTask DisposeAsync() => await StopInternalAsync().ConfigureAwait(false);
+}
+
+internal sealed record DestinationOutcome(string Name, MessageStatus Status, string? Response, string? Error);
+
+/// <summary>One destination of a deployed channel: filter, transformer, connector and its ordered retry queue.</summary>
+public sealed class DestinationRuntime : IAsyncDisposable
+{
+    private readonly ChannelRuntime _channel;
+    private readonly IDestinationConnector? _connector;
+    private readonly RuntimeServices _svc;
+    private readonly ILogger _log;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly SemaphoreSlim _wake = new(0, int.MaxValue);
+    private Task? _worker;
+    private long _sent;
+    private long _errors;
+
+    internal DestinationRuntime(ChannelRuntime channel, DestinationDefinition definition, int index, IDestinationConnector? connector, RuntimeServices svc, ILogger log)
+    {
+        _channel = channel;
+        Definition = definition;
+        Index = index;
+        _connector = connector;
+        _svc = svc;
+        _log = log;
+    }
+
+    public DestinationDefinition Definition { get; }
+
+    public int Index { get; }
+
+    public string Endpoint => _connector?.Endpoint ?? "disabled";
+
+    public string? LastError { get; private set; }
+
+    public DateTimeOffset? LastErrorAt { get; private set; }
+
+    public DateTimeOffset? LastSentAt { get; private set; }
+
+    public long SentSinceStart => Interlocked.Read(ref _sent);
+
+    public long ErrorsSinceStart => Interlocked.Read(ref _errors);
+
+    private string ChannelId => _channel.Definition.Id;
+
+    private DataType OutboundType => Definition.OutboundDataType ?? _channel.Definition.DataType;
+
+    internal void StartWorker(CancellationToken ct)
+    {
+        if (_connector is not null) _worker = RunQueueAsync(ct);
+    }
+
+    internal async Task<DestinationOutcome> ProcessAsync(MessageContext source, ScriptLog log, CancellationToken ct)
+    {
+        var d = Definition;
+        var record = new DestinationRecord { MessageId = source.MessageId, ChannelId = ChannelId, Index = Index, Name = d.Name, Status = MessageStatus.Received };
+        var storeContent = _channel.Definition.Storage.StoreContent;
+        if (_connector is null)
+            return await SaveAsync(record with { Status = MessageStatus.Filtered, FilterReason = "Destination disabled" }, storeContent, ct).ConfigureAwait(false);
+
+        var ctx = source.ForDestination(d.Name);
+        try
+        {
+            var filter = _svc.Steps.Evaluate(d.Filter, ctx, log);
+            if (!filter.Accepted)
+                return await SaveAsync(record with { Status = MessageStatus.Filtered, FilterReason = filter.Reason }, storeContent, ct).ConfigureAwait(false);
+            _svc.Steps.Transform(d.Transformer, ctx, log);
+        }
+        catch (Exception ex) when (ex is ScriptException or StepException or InvalidOperationException or FormatException or ArgumentException or RegexMatchTimeoutException)
+        {
+            Interlocked.Increment(ref _errors);
+            Fail(ex.Message);
+            return await SaveAsync(record with { Status = MessageStatus.Error, Error = ex.Message }, storeContent, ct).ConfigureAwait(false);
+        }
+
+        var encoded = ctx.Encoded;
+        record = record with { Encoded = encoded, ChannelMap = source.Maps.ChannelMap };
+        var queue = d.Queue;
+
+        await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var mustQueue = queue.Mode == QueueMode.Always
+                || (queue.Mode == QueueMode.OnFailure && await _svc.Store.QueueDepthAsync(ChannelId, d.Name, ct).ConfigureAwait(false) > 0);
+            if (mustQueue)
+            {
+                var outcome = await SaveAsync(record with { Status = MessageStatus.Queued, NextAttemptAt = _svc.Time.GetUtcNow() }, true, ct).ConfigureAwait(false);
+                _wake.Release();
+                return outcome;
+            }
+
+            var result = await _connector.SendAsync(new OutboundMessage(encoded, ctx), ct).ConfigureAwait(false);
+            record = record with { Attempts = 1 };
+            if (result.Success)
+            {
+                source.Maps.ResponseMap[d.Name] = result.Response;
+                return await SaveAsync(Sent(record, result), storeContent, ct).ConfigureAwait(false);
+            }
+
+            Interlocked.Increment(ref _errors);
+            Fail(result.Error);
+            if (result.Retryable && queue.Mode == QueueMode.OnFailure && (queue.MaxRetries == 0 || queue.MaxRetries > 1))
+            {
+                _log.LogWarning("{Destination}: send failed, queued for retry: {Error}", d.Name, result.Error);
+                var outcome = await SaveAsync(record with
+                {
+                    Status = MessageStatus.Queued,
+                    Error = result.Error,
+                    Response = result.Response,
+                    NextAttemptAt = _svc.Time.GetUtcNow().AddSeconds(queue.RetryIntervalSeconds),
+                }, true, ct).ConfigureAwait(false);
+                _wake.Release();
+                return outcome;
+            }
+            return await SaveAsync(record with { Status = MessageStatus.Error, Error = result.Error, Response = result.Response }, storeContent, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    /// <summary>Delivers queued messages oldest first. The head of the queue blocks the rest until it is sent or
+    /// fails permanently: for ADT and orders, delivering A08 before the A01 it updates is worse than waiting.</summary>
+    private async Task RunQueueAsync(CancellationToken ct)
+    {
+        var retry = TimeSpan.FromSeconds(Math.Max(1, Definition.Queue.RetryIntervalSeconds));
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                DestinationRecord? head;
+                try
+                {
+                    head = await _svc.Store.NextQueuedAsync(ChannelId, Definition.Name, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log.LogError(ex, "{Destination}: could not read the queue", Definition.Name);
+                    await Task.Delay(retry, _svc.Time, ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (head is null)
+                {
+                    await _wake.WaitAsync(retry, ct).ConfigureAwait(false);
+                    continue;
+                }
+                var wait = (head.NextAttemptAt ?? DateTimeOffset.MinValue) - _svc.Time.GetUtcNow();
+                if (wait > TimeSpan.Zero)
+                {
+                    await _wake.WaitAsync(wait < retry ? wait : retry, ct).ConfigureAwait(false);
+                    continue;
+                }
+                await SendQueuedAsync(head, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task SendQueuedAsync(DestinationRecord head, CancellationToken ct)
+    {
+        MessageContent content;
+        try
+        {
+            content = MessageContent.Parse(head.Encoded ?? "", OutboundType);
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
+        {
+            content = new RawContent(head.Encoded ?? ""); // the destination emits a different format (tmp); send as text
+            _log.LogDebug("{Destination}: queued content is not {Type} ({Error}); sending as text", Definition.Name, OutboundType, ex.Message);
+        }
+        var maps = _channel.NewMaps(null);
+        foreach (var (k, v) in head.ChannelMap ?? new Dictionary<string, object?>()) maps.ChannelMap[k] = v;
+        var ctx = new MessageContext(_channel.Definition, head.MessageId, content, maps) { DestinationName = Definition.Name };
+
+        await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var result = await _connector!.SendAsync(new OutboundMessage(head.Encoded ?? "", ctx), ct).ConfigureAwait(false);
+            var attempts = head.Attempts + 1;
+            var storeContent = _channel.Definition.Storage.StoreContent;
+            if (result.Success)
+            {
+                await SaveAsync(Sent(head with { Attempts = attempts }, result), storeContent, ct).ConfigureAwait(false);
+                return;
+            }
+            Interlocked.Increment(ref _errors);
+            Fail(result.Error);
+            var max = Definition.Queue.MaxRetries;
+            if (!result.Retryable || (max > 0 && attempts >= max))
+            {
+                _log.LogError("{Destination}: message {Id} failed after {Attempts} attempts: {Error}", Definition.Name, head.MessageId, attempts, result.Error);
+                await SaveAsync(head with { Status = MessageStatus.Error, Attempts = attempts, Error = result.Error, Response = result.Response, NextAttemptAt = null }, storeContent, ct).ConfigureAwait(false);
+                return;
+            }
+            await SaveAsync(head with
+            {
+                Attempts = attempts,
+                Error = result.Error,
+                Response = result.Response,
+                NextAttemptAt = _svc.Time.GetUtcNow().AddSeconds(Definition.Queue.RetryIntervalSeconds),
+            }, true, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    private void Fail(string? error)
+    {
+        LastError = error;
+        LastErrorAt = _svc.Time.GetUtcNow();
+    }
+
+    private DestinationRecord Sent(DestinationRecord record, SendResult result)
+    {
+        Interlocked.Increment(ref _sent);
+        LastSentAt = _svc.Time.GetUtcNow();
+        return record with { Status = MessageStatus.Sent, Response = result.Response, Error = null, SentAt = LastSentAt, NextAttemptAt = null };
+    }
+
+    private async Task<DestinationOutcome> SaveAsync(DestinationRecord record, bool storeContent, CancellationToken ct)
+    {
+        await _svc.Store.SaveDestinationAsync(record with { UpdatedAt = _svc.Time.GetUtcNow() }, storeContent, ct).ConfigureAwait(false);
+        return new DestinationOutcome(record.Name, record.Status, record.Response, record.Error);
+    }
+
+    /// <summary>Wakes the worker, e.g. after an operator asked to retry now.</summary>
+    public void Nudge() => _wake.Release();
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_worker is not null)
+        {
+            try
+            {
+                await _worker.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+        if (_connector is not null) await _connector.DisposeAsync().ConfigureAwait(false);
+    }
+}

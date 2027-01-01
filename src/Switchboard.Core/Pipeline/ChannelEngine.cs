@@ -1,0 +1,245 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
+using Switchboard.Channels;
+using Switchboard.Connectors;
+using Switchboard.Scripting;
+using Switchboard.Storage;
+
+namespace Switchboard.Pipeline;
+
+public sealed record DestinationStatus(string Name, string Type, string Endpoint, bool Enabled, QueueMode QueueMode, int QueueDepth,
+    string? LastError, DateTimeOffset? LastErrorAt, DateTimeOffset? LastSentAt, DestinationStatistics? Stats);
+
+public sealed record ChannelStatus(string Id, string Name, string? Description, IReadOnlyList<string> Tags, bool Enabled, ChannelState State,
+    string? LastError, string DataType, string SourceType, string Source, DateTimeOffset? StartedAt, IReadOnlyList<DestinationStatus> Destinations);
+
+public sealed record TestStage(string Name, bool Accepted, string? FilterReason, string? Output, string? Error);
+
+public sealed record TestResult(bool Parsed, string? ParseError, TestStage? Source, IReadOnlyList<TestStage> Destinations,
+    IReadOnlyDictionary<string, object?> ChannelMap, IReadOnlyList<ScriptLogEntry> Log, string? Response);
+
+/// <summary>
+/// Hosts the deployed channels. Owns the shared services (scripting, lookups, connectors, global map) and routes
+/// messages between channels.
+/// </summary>
+public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
+{
+    private readonly ConcurrentDictionary<string, ChannelRuntime> _channels = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _deployLock = new(1, 1);
+    private readonly RuntimeServices _svc;
+    private readonly ILogger _log;
+
+    public ChannelEngine(IMessageStore store, HttpSourceRegistry httpSources, HttpClient http, ScriptLimits limits, ILoggerFactory loggers, TimeProvider? time = null)
+    {
+        Store = store;
+        Templates = new CodeTemplateLibrary();
+        Lookups = new LookupTables();
+        _log = loggers.CreateLogger<ChannelEngine>();
+        Scripts = new ScriptHost(limits, Templates, Lookups, this, loggers.CreateLogger("Switchboard.Script"));
+        var steps = new StepRunner(Scripts, Lookups);
+        var connectors = new ConnectorFactory(httpSources, http, this, Scripts, loggers);
+        _svc = new RuntimeServices(store, steps, Scripts, connectors, GlobalMap, loggers, time ?? TimeProvider.System);
+    }
+
+    public IMessageStore Store { get; }
+
+    public ScriptHost Scripts { get; }
+
+    public CodeTemplateLibrary Templates { get; }
+
+    public LookupTables Lookups { get; }
+
+    public ConcurrentDictionary<string, object?> GlobalMap { get; } = new();
+
+    public IReadOnlyCollection<ChannelRuntime> Channels => [.. _channels.Values];
+
+    public ChannelRuntime? Find(string id) => _channels.GetValueOrDefault(id);
+
+    /// <summary>Deploys a channel, replacing a running version. Enabled channels are started.</summary>
+    public async Task DeployAsync(ChannelDefinition definition, CancellationToken ct)
+    {
+        await _deployLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var wasRunning = _channels.TryGetValue(definition.Id, out var existing) && existing.State is ChannelState.Started or ChannelState.Paused;
+            if (existing is not null)
+            {
+                await existing.StopAsync(ct).ConfigureAwait(false);
+                await existing.DisposeAsync().ConfigureAwait(false);
+            }
+            var runtime = new ChannelRuntime(definition, _svc);
+            _channels[definition.Id] = runtime;
+            if (definition.Enabled || wasRunning)
+            {
+                try
+                {
+                    await runtime.StartAsync(ct).ConfigureAwait(false);
+                    _log.LogInformation("Deployed {Channel} ({Source})", definition.Id, runtime.SourceEndpoint);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _log.LogError("Channel {Channel} failed to start: {Error}", definition.Id, ex.Message);
+                }
+            }
+        }
+        finally
+        {
+            _deployLock.Release();
+        }
+    }
+
+    public async Task UndeployAsync(string id, CancellationToken ct)
+    {
+        await _deployLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_channels.TryRemove(id, out var runtime))
+            {
+                await runtime.StopAsync(ct).ConfigureAwait(false);
+                await runtime.DisposeAsync().ConfigureAwait(false);
+                await Store.AddEventAsync("info", id, "Undeployed", ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _deployLock.Release();
+        }
+    }
+
+    public async Task<bool> StartAsync(string id, CancellationToken ct)
+    {
+        if (Find(id) is not { } c) return false;
+        await c.StartAsync(ct).ConfigureAwait(false);
+        return true;
+    }
+
+    public async Task<bool> StopAsync(string id, CancellationToken ct)
+    {
+        if (Find(id) is not { } c) return false;
+        await c.StopAsync(ct).ConfigureAwait(false);
+        return true;
+    }
+
+    public async Task<bool> PauseAsync(string id, CancellationToken ct)
+    {
+        if (Find(id) is not { } c) return false;
+        await c.PauseAsync(ct).ConfigureAwait(false);
+        return true;
+    }
+
+    public async Task<string?> RouteAsync(string channelId, string content, IReadOnlyDictionary<string, object?> sourceMap, CancellationToken ct)
+    {
+        if (Find(channelId) is not { } target) throw new ChannelUnavailableException($"Channel '{channelId}' is not deployed.");
+        if (target.Definition.Source is not ChannelSource) throw new ChannelUnavailableException($"Channel '{channelId}' does not have a channel source.");
+        return await target.HandleInboundAsync(new InboundMessage(content, sourceMap), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Injects a message as if the channel's source had received it (operator "send message").</summary>
+    public async Task<ProcessResult> SendAsync(string channelId, string content, CancellationToken ct)
+    {
+        if (Find(channelId) is not { } target) throw new ChannelUnavailableException($"Channel '{channelId}' is not deployed.");
+        return await target.ReceiveAsync(new InboundMessage(content, new Dictionary<string, object?> { ["connector"] = "manual" }), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Runs a stored message through its channel again, as a new message that points back to the original.</summary>
+    public async Task<ProcessResult?> ReprocessAsync(long messageId, CancellationToken ct)
+    {
+        if (await Store.GetAsync(messageId, ct).ConfigureAwait(false) is not { Raw: { } raw } original) return null;
+        if (Find(original.Message.ChannelId) is not { } target) throw new ChannelUnavailableException($"Channel '{original.Message.ChannelId}' is not deployed.");
+        var sourceMap = new Dictionary<string, object?>(original.SourceMap) { ["reprocessedFrom"] = messageId };
+        return await target.ReceiveAsync(new InboundMessage(raw, sourceMap), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Dry run: filters and transformers of the source and every destination, nothing stored or sent.</summary>
+    public TestResult Test(ChannelDefinition channel, string message)
+    {
+        var log = new ScriptLog();
+        var maps = new MessageMaps(GlobalMap, new ConcurrentDictionary<string, object?>(), new Dictionary<string, object?> { ["connector"] = "test" });
+        MessageContent content;
+        try
+        {
+            content = MessageContent.Parse(message, channel.DataType);
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
+        {
+            return new TestResult(false, ex.Message, null, [], maps.ChannelMap, log.Entries, null);
+        }
+
+        var ctx = new MessageContext(channel, 0, content, maps);
+        var source = RunStage("Source", channel.Filter, channel.Transformer, ctx, log);
+        var destinations = new List<TestStage>();
+        if (source.Accepted && source.Error is null)
+        {
+            foreach (var d in channel.Destinations.Where(d => d.Enabled))
+                destinations.Add(RunStage(d.Name, d.Filter, d.Transformer, ctx.ForDestination(d.Name), log));
+        }
+        var response = content is Hl7Content hl7 && channel.Source.Response != ResponseMode.None
+            ? Hl7.Acknowledgement.Create(hl7.Message, source.Error is null && destinations.All(d => d.Error is null) ? Hl7.AckCode.Accept : Hl7.AckCode.Error,
+                source.Error ?? destinations.FirstOrDefault(d => d.Error is not null)?.Error).ToString()
+            : null;
+        return new TestResult(true, null, source, destinations, maps.ChannelMap, log.Entries, response);
+    }
+
+    private TestStage RunStage(string name, FilterDefinition? filter, IReadOnlyList<TransformStep> steps, MessageContext ctx, ScriptLog log)
+    {
+        try
+        {
+            var outcome = _svc.Steps.Evaluate(filter, ctx, log);
+            if (!outcome.Accepted) return new TestStage(name, false, outcome.Reason, null, null);
+            _svc.Steps.Transform(steps, ctx, log);
+            return new TestStage(name, true, null, ctx.Encoded, null);
+        }
+        catch (Exception ex) when (ex is ScriptException or StepException or InvalidOperationException or FormatException or ArgumentException)
+        {
+            return new TestStage(name, true, null, null, ex.Message);
+        }
+    }
+
+    public async Task<IReadOnlyList<ChannelStatus>> StatusAsync(CancellationToken ct)
+    {
+        var list = new List<ChannelStatus>();
+        foreach (var c in _channels.Values.OrderBy(c => c.Definition.Name, StringComparer.OrdinalIgnoreCase))
+            list.Add(await StatusAsync(c, ct).ConfigureAwait(false));
+        return list;
+    }
+
+    public async Task<ChannelStatus> StatusAsync(ChannelRuntime c, CancellationToken ct)
+    {
+        var d = c.Definition;
+        var destinations = new List<DestinationStatus>();
+        var counts = await Store.DestinationStatisticsAsync(d.Id, ct).ConfigureAwait(false);
+        foreach (var (dest, i) in d.Destinations.Select((x, i) => (x, i)))
+        {
+            var runtime = c.Destinations.Count > i ? c.Destinations[i] : null;
+            var depth = await Store.QueueDepthAsync(d.Id, dest.Name, ct).ConfigureAwait(false);
+            destinations.Add(new DestinationStatus(dest.Name, TypeName(dest), ConnectorFactory.DescribeDestination(dest), dest.Enabled, dest.Queue.Mode,
+                depth, runtime?.LastError, runtime?.LastErrorAt, runtime?.LastSentAt, counts.GetValueOrDefault(dest.Name)));
+        }
+        return new ChannelStatus(d.Id, d.Name, d.Description, d.Tags, d.Enabled, c.State, c.LastError, d.DataType.ToString().ToLowerInvariant(),
+            TypeName(d.Source), c.SourceEndpoint, c.StartedAt, destinations);
+    }
+
+    public static string TypeName(object connector) =>
+        connector.GetType().Name.Replace("Source", "", StringComparison.Ordinal).Replace("Destination", "", StringComparison.Ordinal).ToLowerInvariant();
+
+    private int _disposed;
+
+    public async ValueTask DisposeAsync()
+    {
+        // the host stops it on shutdown and the container disposes it again afterwards
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        foreach (var c in _channels.Values)
+        {
+            try
+            {
+                await c.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogWarning("Stopping {Channel}: {Error}", c.Definition.Id, ex.Message);
+            }
+            await c.DisposeAsync().ConfigureAwait(false);
+        }
+        _channels.Clear();
+    }
+}
