@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Reproducible benchmarks: `tools/Switchboard.Bench` drives a channel end to end over MLLP and reports throughput and ACK latency percentiles, and `tools/Switchboard.Bench.Micro` times the HL7 codec with BenchmarkDotNet. Results and method are in `docs/benchmarks.md`.
 
+### Fixed
+
+- The server creates the message store's schema before it takes requests. On a fresh data directory the first dashboard, metrics or readiness request could fail with "no such table: messages".
+
 ## [0.1.0] - 2027-01-01
 
 First public release.

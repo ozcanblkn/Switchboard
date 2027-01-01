@@ -42,7 +42,7 @@ dotnet run -c Release --project tools/Switchboard.Bench -- --scenario transform+
 dotnet run -c Release --project tools/Switchboard.Bench.Micro -- --filter '*' --inProcess
 ```
 
-Options: `--messages` (default 20000), `--connections` (1 to 100, default 4), `--warmup` (default 2000), `--scenario` (`passthrough`, `transform`, `transform+script`, `queued` or `all`; default `transform+script`) and `--json`. Always use `-c Release`; a Debug build prints a warning.
+Options: `--messages` (default 20000), `--connections` (1 to 100, default 4), `--warmup` (default 2000), `--scenario` (`passthrough`, `transform`, `transform+script`, `queued` or `all`; default `transform+script`) and `--json`; `--help` lists them. Always use `-c Release`; a Debug build prints a warning.
 
 `--inProcess` runs the micro-benchmarks inside the launching process. Without it, BenchmarkDotNet builds a separate project per job, and on the machine below that build failed to copy its app host. In-process runs still measure optimised Release code on the same runtime.
 
@@ -103,7 +103,7 @@ Micro-benchmarks (BenchmarkDotNet 0.15.8, in-process, default job):
 
 ## Reading the numbers
 
-**One channel handled roughly 300 to 460 messages per second** on this laptop, with every message and every delivery stored in SQLite and full-text indexed before the sender got its ACK. That is about 1.1 to 1.6 million messages an hour from a single channel, which is more than most hospital feeds carry at peak. Median ACK latency was 5 to 10 ms with four senders and about 2 ms with one.
+**One channel handled roughly 300 to 460 messages per second** on this laptop, with every message and every delivery stored in SQLite and full-text indexed before the sender got its ACK. That is about 1.1 to 1.6 million messages an hour from a single channel. Median ACK latency was 5 to 10 ms with four senders and about 2 ms with one.
 
 **The store sets the pace, not the pipeline.** The filter, four declarative steps and a JavaScript step made no difference that stands out from the run-to-run noise: `transform+script` was both the fastest and the slowest scenario in different runs. Parsing, path access and encoding together cost a few microseconds per message, while each message takes three write transactions (store the raw message, record the delivery, complete the message) plus a queue depth read, all through one writer. Full-text indexing is a large part of each write: in a separate ad hoc test on the same machine, not part of the tools, inserting a row of about 800 bytes into a table with the FTS5 trigger took about three times as long as into the same table without it (roughly 300 µs against 100 µs).
 

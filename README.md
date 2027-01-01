@@ -216,7 +216,7 @@ Messages that were stored but not processed when the engine stopped are picked u
 
 ## Performance
 
-On a laptop (Intel Core i9-13900H, NVMe SSD, Windows 11, .NET 10), one channel with a filter, four declarative steps and a JavaScript step handled 323 to 464 messages per second over four MLLP connections in three runs, with a median ACK latency of 5.8 to 8.2 ms and a p99 of 33 to 43 ms. Every message was stored and full-text indexed before it was acknowledged. The single SQLite writer sets the limit; the pipeline itself costs a few microseconds per message.
+On a laptop (Intel Core i9-13900H, NVMe SSD, Windows 11, .NET 10), one channel with a filter, four declarative steps and a JavaScript step handled 323 to 464 messages per second over four MLLP connections in three runs, with a median ACK latency of 5.8 to 8.2 ms and a p99 of 33 to 43 ms. Every message was stored and full-text indexed before it was acknowledged. The single SQLite writer sets the limit: parsing, path access and encoding cost a few microseconds per message, and adding the filter, steps and script made no difference that stood out from run-to-run noise.
 
 ```bash
 dotnet run -c Release --project tools/Switchboard.Bench -- --scenario all
