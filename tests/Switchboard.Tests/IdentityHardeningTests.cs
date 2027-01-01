@@ -25,14 +25,15 @@ public sealed class IdentityHardeningTests : IDisposable
         var users = OpenDirectory(new UserOptions { Username = "break-glass", PasswordHash = Passwords.Hash(Password), Role = Roles.Admin });
         users.Create("ward.clerk", Password, Roles.Operator);
 
-        // hold users.json open without sharing, as a backup agent or a sync client can
-        using (File.Open(Path.Combine(_dir, "users.json"), FileMode.Open, FileAccess.Read, FileShare.None))
-        {
-            Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.SetDisabled("ward.clerk", true)).Status);
-            Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.SetRole("ward.clerk", Roles.Admin)).Status);
-            Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.Create("night.clerk", Password, Roles.Viewer)).Status);
-            Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.Delete("ward.clerk")).Status);
-        }
+        // A directory where the temporary file goes makes every write fail, on Windows and Linux alike. (Holding
+        // users.json open without sharing, as a backup agent can, only blocks writes on Windows.)
+        var temp = Path.Combine(_dir, "users.json.tmp");
+        Directory.CreateDirectory(temp);
+        Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.SetDisabled("ward.clerk", true)).Status);
+        Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.SetRole("ward.clerk", Roles.Admin)).Status);
+        Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.Create("night.clerk", Password, Roles.Viewer)).Status);
+        Assert.Equal(503, Assert.Throws<UserDirectoryException>(() => users.Delete("ward.clerk")).Status);
+        Directory.Delete(temp);
 
         var clerk = users.Find("ward.clerk")!;
         Assert.False(clerk.Disabled);
