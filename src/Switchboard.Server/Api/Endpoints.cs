@@ -6,9 +6,11 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.Extensions.Options;
 using Switchboard.Channels;
 using Switchboard.Connectors;
 using Switchboard.Pipeline;
+using Switchboard.Server.Audit;
 using Switchboard.Server.Hosting;
 using Switchboard.Server.Security;
 using Switchboard.Storage;
@@ -25,22 +27,30 @@ public static class Endpoints
     public static void MapAuth(this IEndpointRouteBuilder app)
     {
         var auth = app.MapGroup("/api/auth");
-        auth.MapPost("/login", async (LoginRequest req, UserDirectory users, HttpContext http) =>
+        auth.MapPost("/login", async (LoginRequest req, UserDirectory users, IOptions<SwitchboardOptions> options, HttpContext http) =>
         {
-            if (users.Authenticate(req.Username, req.Password) is not { } user) return Results.Problem("Wrong username or password.", statusCode: 401);
-            var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, user.Username), new Claim(ClaimTypes.Role, user.Role)], CookieAuthenticationDefaults.AuthenticationScheme);
-            await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
+            if (!options.Value.LocalLoginAllowed()) return Results.Problem($"Sign in with {options.Value.Oidc.DisplayName}.", statusCode: 403);
+            if (users.Authenticate(req.Username, req.Password) is not { } user)
+            {
+                await http.AuditAsync(AuditActions.SignInFailed, detail: "wrong username or password, or the account is disabled", user: req.Username);
+                return Results.Problem("Wrong username or password.", statusCode: 401);
+            }
+            await Sessions.SignInAsync(http, user);
+            await http.AuditAsync(AuditActions.SignIn, detail: "password", user: user.Username, role: user.Role);
             return Results.Ok(new { user.Username, user.Role });
         }).AllowAnonymous().RequireRateLimiting("login");
         auth.MapPost("/logout", async (HttpContext http) =>
         {
+            await http.AuditAsync(AuditActions.SignOut);
             await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             return Results.NoContent();
         });
-        auth.MapGet("/me", (ClaimsPrincipal user) => Results.Ok(new
+        auth.MapGet("/me", (ClaimsPrincipal user, UserDirectory users) => Results.Ok(new
         {
             username = user.Identity?.Name,
             role = user.FindFirstValue(ClaimTypes.Role),
+            source = Sessions.SourceOf(user),
+            canChangePassword = Sessions.SourceOf(user) == Sessions.Local && users.Find(user.Identity?.Name ?? "")?.Managed == true,
         }));
     }
 

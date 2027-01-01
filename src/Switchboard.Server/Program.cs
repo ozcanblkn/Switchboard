@@ -11,6 +11,7 @@ using Switchboard.Connectors;
 using Switchboard.Pipeline;
 using Switchboard.Scripting;
 using Switchboard.Server.Api;
+using Switchboard.Server.Audit;
 using Switchboard.Server.Hosting;
 using Switchboard.Server.Migration;
 using Switchboard.Server.Security;
@@ -62,6 +63,8 @@ builder.Services.AddSingleton(sp => new AlertMonitor(
     sp.GetRequiredService<IHttpClientFactory>().CreateClient("alerts"),
     sp.GetRequiredService<ILogger<AlertMonitor>>()) { Mail = settings.Smtp });
 builder.Services.AddSingleton<UserDirectory>();
+builder.Services.AddSingleton(sp => new AuditLog(Path.Combine(settings.DataDirectory, "audit.db"), sp.GetRequiredService<ILogger<AuditLog>>()));
+builder.Services.AddHostedService<AuditPruner>();
 builder.Services.AddSingleton<EngineShutdown>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EngineShutdown>());
 builder.Services.AddSingleton<EngineHost>();
@@ -87,8 +90,10 @@ builder.Services.AddAuthentication(o =>
         // an API answers 401/403, it does not redirect to a login page
         o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = 401; return Task.CompletedTask; };
         o.Events.OnRedirectToAccessDenied = ctx => { ctx.Response.StatusCode = 403; return Task.CompletedTask; };
+        o.Events.OnValidatePrincipal = Sessions.ValidateAsync;
     })
-    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, ApiKeyHandler>(ApiKeyHandler.SchemeName, null);
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, ApiKeyHandler>(ApiKeyHandler.SchemeName, null)
+    .AddSwitchboardOidc(settings);
 
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
@@ -121,6 +126,7 @@ app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = c => c.Context.Re
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
+app.UseMiddleware<AuditMiddleware>();
 
 app.MapAuth();
 app.MapChannels();
@@ -132,6 +138,8 @@ app.MapAlerts();
 app.MapOperations();
 app.MapImport();
 app.MapTelemetry();
+app.MapUsers();
+app.MapAudit();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready") }).AllowAnonymous();
 app.MapFallbackToFile("index.html").AllowAnonymous();

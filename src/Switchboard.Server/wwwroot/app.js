@@ -4,6 +4,7 @@ import { channelForm } from './form.js';
 import { throughputChart, sparkline } from './charts.js';
 import { mirthImportDialog } from './mirth.js';
 import { traceLink } from './trace.js';
+import { signInOptions, usersView, auditView, accountView } from './identity.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -80,6 +81,9 @@ function debounce(fn, ms) {
 
 const state = { me: undefined, timers: [], dashboard: null, renderId: 0 };
 
+// what the pages in other modules need from this one
+const ui = { api, toast, go, get me() { return state.me; } };
+
 function every(ms, fn) {
   fn();
   const owner = state.renderId;
@@ -124,6 +128,9 @@ async function render() {
     else if (section === 'events') await eventsView(main);
     else if (section === 'alerts') await alertsView(main);
     else if (section === 'library') await libraryView(main);
+    else if (section === 'users' && can('admin')) await usersView(main, ui);
+    else if (section === 'audit' && can('admin')) await auditView(main, ui, params);
+    else if (section === 'account') await accountView(main, ui);
     else await dashboardView(main);
   } catch (e) {
     if (e.message !== 'Signed out') main.append(h('div', { class: 'banner' }, h('strong', {}, 'Could not load this page. '), e.message));
@@ -147,8 +154,11 @@ function rail(section) {
     link('#/alerts', 'Alerts', 'alerts'),
     link('#/events', 'Events', 'events'),
     link('#/library', 'Templates & lookups', 'library'),
+    can('admin') ? link('#/users', 'Users', 'users') : null,
+    can('admin') ? link('#/audit', 'Audit', 'audit') : null,
     h('div', { class: 'spacer' }),
     h('div', { class: 'who' }, `${state.me.username} (${state.me.role})`, h('br'),
+      h('a', { href: '#/account', 'aria-current': section === 'account' ? 'page' : null }, 'Your account'), ' · ',
       h('button', { type: 'button', onclick: async () => { await api('/api/auth/logout', { method: 'POST' }); state.me = null; render(); } }, 'Sign out')));
 }
 
@@ -171,6 +181,7 @@ function loginView() {
   h('label', { class: 'field' }, 'Password', h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true })),
   error,
   h('button', { class: 'btn primary', type: 'submit' }, 'Sign in'));
+  signInOptions(form, error);
   return h('div', { class: 'login' }, form);
 }
 
