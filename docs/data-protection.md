@@ -31,7 +31,9 @@ enc1:<key id>:<base64 of nonce | ciphertext | tag>
 
 The key id is the first four bytes of the key's SHA-256 in hex, so it names a key without revealing it, and the
 `enc1:` header is authenticated along with the content: a value that was modified, truncated or relabelled with another
-key id fails to decrypt with an error that says so, instead of returning garbage.
+key id fails to decrypt with an error that says so, instead of returning garbage. Plain content that happens to start
+like a sealed value (a sender can post `enc1:...` to any source) is stored with an `enc0:` marker in front, which the
+store removes on reading, so it is never taken for ciphertext.
 
 ### What is encrypted
 

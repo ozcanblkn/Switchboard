@@ -13,10 +13,13 @@ namespace Switchboard.Storage;
 /// <remarks>
 /// A cipher without a current key only decrypts: that is how encryption is turned off again, by keeping the old key
 /// as a previous key until every row has been rewritten in plain text.
+/// <para>Plain content that happens to begin like a sealed value (anyone who can post to a source can send
+/// <c>enc1:...</c>) is stored behind an <c>enc0:</c> marker, so it is never read as ciphertext.</para>
 /// </remarks>
 public sealed partial class ContentCipher
 {
     public const string Prefix = "enc1:";
+    public const string PlainPrefix = "enc0:";
     public const int KeySize = 32;
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -52,10 +55,10 @@ public sealed partial class ContentCipher
     /// <summary>True for a value in the <c>enc1:</c> format (it may still fail to decrypt).</summary>
     public static bool IsEncrypted(string? value) => value is not null && value.StartsWith(Prefix, StringComparison.Ordinal) && HeaderRegex().IsMatch(value);
 
-    /// <summary>Seals a value with the current key. Without one the value is returned unchanged.</summary>
+    /// <summary>Seals a value with the current key. Without one the value stays plain (see <see cref="EscapePlain"/>).</summary>
     public string Encrypt(string plaintext)
     {
-        if (_current is null) return plaintext;
+        if (_current is null) return EscapePlain(plaintext);
         var header = Prefix + CurrentKeyId + ":";
         var input = Encoding.UTF8.GetBytes(plaintext);
         var blob = new byte[NonceSize + input.Length + TagSize];
@@ -66,11 +69,11 @@ public sealed partial class ContentCipher
         return header + Convert.ToBase64String(blob);
     }
 
-    /// <summary>Opens a sealed value; plain values are returned unchanged.</summary>
+    /// <summary>Opens a sealed value; plain values are returned as they were written.</summary>
     /// <exception cref="ContentDecryptionException">The key is unknown or the value was modified.</exception>
     public string Decrypt(string value)
     {
-        if (!IsEncrypted(value)) return value;
+        if (!IsEncrypted(value)) return UnescapePlain(value);
         var keyId = value.Substring(Prefix.Length, 8);
         if (!_keys.TryGetValue(keyId, out var key))
             throw new ContentDecryptionException($"Stored content is encrypted with key {keyId}, which is not configured. Add that key to Switchboard:Encryption:PreviousKeys.");
@@ -108,6 +111,14 @@ public sealed partial class ContentCipher
         if (!IsEncrypted(value)) return Encrypts;
         return !Encrypts || !string.Equals(value.Substring(Prefix.Length, 8), CurrentKeyId, StringComparison.Ordinal);
     }
+
+    /// <summary>Stores a plain value so that it cannot be mistaken for a sealed one.</summary>
+    public static string EscapePlain(string value) =>
+        IsEncrypted(value) || value.StartsWith(PlainPrefix, StringComparison.Ordinal) ? PlainPrefix + value : value;
+
+    /// <summary>Reverses <see cref="EscapePlain"/> for a value that is not sealed.</summary>
+    public static string UnescapePlain(string value) =>
+        value.StartsWith(PlainPrefix, StringComparison.Ordinal) ? value[PlainPrefix.Length..] : value;
 
     private string Add(byte[] key)
     {

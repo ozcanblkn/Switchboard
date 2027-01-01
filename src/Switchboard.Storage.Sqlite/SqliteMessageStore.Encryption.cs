@@ -24,7 +24,8 @@ public sealed partial class SqliteMessageStore
     public bool EncryptsContent => _cipher?.Encrypts == true;
 
     [return: NotNullIfNotNull(nameof(value))]
-    private string? Seal(string? value) => value is null || _cipher is null ? value : _cipher.Encrypt(value);
+    private string? Seal(string? value) =>
+        value is null ? null : _cipher is null ? ContentCipher.EscapePlain(value) : _cipher.Encrypt(value);
 
     [return: NotNullIfNotNull(nameof(value))]
     private string? Open(string? value)
@@ -33,7 +34,7 @@ public sealed partial class SqliteMessageStore
         if (_cipher is not null) return _cipher.Decrypt(value);
         return ContentCipher.IsEncrypted(value)
             ? throw new ContentDecryptionException("Stored content is encrypted but no key is configured. Set Switchboard:Encryption:Key, or list the key under PreviousKeys.")
-            : value;
+            : ContentCipher.UnescapePlain(value);
     }
 
     /// <summary>

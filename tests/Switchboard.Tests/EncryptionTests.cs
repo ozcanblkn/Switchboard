@@ -240,6 +240,30 @@ public sealed class EncryptionTests : IDisposable
         Assert.Contains("no key is configured", ex.Message);
     }
 
+    [Fact]
+    public async Task Plain_content_that_looks_sealed_is_stored_so_it_reads_back_as_sent()
+    {
+        // anyone who can post to a source can send text in the sealed format; stored as is, it would read as
+        // ciphertext with an unknown key and make the message, and every re-encrypt run, fail
+        var lookalikes = new[] { $"enc1:{ContentCipher.KeyId(KeyB)}:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "enc0:already escaped" };
+        var ids = new List<long>();
+        using (var plain = await StoreAsync(null))
+            foreach (var raw in lookalikes) ids.Add(await plain.InsertAsync(new NewMessage("adt", DateTimeOffset.UtcNow, raw, new Dictionary<string, object?>(), true), Ct));
+
+        using (var plain = await StoreAsync(null))
+            foreach (var (id, raw) in ids.Zip(lookalikes)) Assert.Equal(raw, (await plain.GetAsync(id, Ct))!.Raw);
+
+        using (var encrypting = await StoreAsync(new ContentCipher(KeyA)))
+        {
+            Assert.Equal(lookalikes.Length, (await encrypting.ReencryptAsync(Ct)).Messages);
+            foreach (var (id, raw) in ids.Zip(lookalikes)) Assert.Equal(raw, (await encrypting.GetAsync(id, Ct))!.Raw);
+        }
+
+        using (var decrypting = await StoreAsync(new ContentCipher(null, [KeyA]))) await decrypting.ReencryptAsync(Ct);
+        using var after = await StoreAsync(null);
+        foreach (var (id, raw) in ids.Zip(lookalikes)) Assert.Equal(raw, (await after.GetAsync(id, Ct))!.Raw);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();
