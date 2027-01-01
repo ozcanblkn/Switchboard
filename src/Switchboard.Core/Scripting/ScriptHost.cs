@@ -84,6 +84,17 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
     public void RunDeploy(string code, ChannelDefinition channel, MessageMaps maps, ScriptLog log) =>
         Run<object?>(code, new MessageContext(channel, 0, new RawContent(""), maps), log, (_, _) => null);
 
+    /// <summary>Runs a channel preprocessor on the raw text. Returns the text to process: the script's return value,
+    /// or <c>message</c> as the script left it.</summary>
+    public string RunPreprocessor(string code, ChannelDefinition channel, MessageMaps maps, string raw, ScriptLog log) =>
+        Run(code, new MessageContext(channel, 0, new RawContent(raw), maps), log, (engine, result) =>
+            result.IsUndefined() || result.IsNull() ? ToText(engine, engine.GetValue("message")) : ToText(engine, result),
+            engine => engine.SetValue("message", raw));
+
+    /// <summary>Runs a channel postprocessor after all destinations; returns its return value, if any.</summary>
+    public string? RunPostprocessor(string code, MessageContext ctx, ScriptLog log) =>
+        Run(code, ctx, log, (engine, result) => result.IsUndefined() || result.IsNull() ? null : ToText(engine, result));
+
     /// <summary>Checks that a script compiles, without running it.</summary>
     public static string? Validate(string code)
     {
@@ -98,10 +109,11 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
         }
     }
 
-    private T Run<T>(string code, MessageContext ctx, ScriptLog log, Func<Engine, JsValue, T> read)
+    private T Run<T>(string code, MessageContext ctx, ScriptLog log, Func<Engine, JsValue, T> read, Action<Engine>? setup = null)
     {
         var script = Prepare(code);
         var engine = CreateEngine(ctx, log);
+        setup?.Invoke(engine);
         try
         {
             foreach (var template in templates.Prepared) engine.Execute(template);

@@ -26,10 +26,32 @@ public sealed record ChannelDefinition
     /// <summary>JavaScript run once when the channel is deployed (set up globalMap entries, lookup tables).</summary>
     public string? DeployScript { get; init; }
 
+    /// <summary>JavaScript run when the channel is stopped or undeployed (flush state, release resources).</summary>
+    public string? UndeployScript { get; init; }
+
+    /// <summary>JavaScript run on the raw text before it is parsed. <c>message</c> holds the text; return the text to
+    /// process, or nothing to keep it unchanged. Typical uses: strip a vendor header, fix a broken segment terminator.</summary>
+    public string? Preprocessor { get; init; }
+
+    /// <summary>JavaScript run after every destination has been processed, with each destination's response in
+    /// <c>responseMap</c>. Its return value is sent to the sender when <c>respondFrom</c> is <c>postprocessor</c>.</summary>
+    public string? Postprocessor { get; init; }
+
+    /// <summary>Values extracted from every message after the source transformer, shown as columns in the message
+    /// browser and searchable, e.g. MRN, visit number or ward.</summary>
+    public IReadOnlyList<MetadataColumn> Metadata { get; init; } = [];
+
     public StorageSettings Storage { get; init; } = new();
 }
 
 public enum DataType { Hl7v2, Json, Xml, Raw }
+
+/// <summary>A custom column: <c>field</c> is an HL7 path, JSON or XML path, map key, or a ${...} template.</summary>
+public sealed record MetadataColumn
+{
+    public required string Name { get; init; }
+    public required string Field { get; init; }
+}
 
 public sealed record StorageSettings
 {
@@ -131,6 +153,10 @@ public abstract record DestinationDefinition
     public DataType? OutboundDataType { get; init; }
     public QueueSettings Queue { get; init; } = new();
     public int TimeoutSeconds { get; init; } = 30;
+
+    /// <summary>Steps run on the receiver's response after a successful send. The response is the message
+    /// (<c>msg</c>); steps can copy values into maps, rewrite it, or throw to mark the send as failed.</summary>
+    public IReadOnlyList<TransformStep> ResponseTransformer { get; init; } = [];
 }
 
 public sealed record MllpDestination : DestinationDefinition

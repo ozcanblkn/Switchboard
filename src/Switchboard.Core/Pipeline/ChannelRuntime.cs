@@ -117,6 +117,18 @@ public sealed class ChannelRuntime : IAsyncDisposable
     {
         if (State is ChannelState.Stopped) return;
         State = ChannelState.Stopping;
+        if (Definition.UndeployScript is { Length: > 0 } undeploy)
+        {
+            try
+            {
+                _svc.Scripts.RunDeploy(undeploy, Definition, NewMaps(null), new ScriptLog());
+            }
+            catch (ScriptException ex)
+            {
+                _log.LogError("Undeploy script failed: {Error}", ex.Message);
+                await _svc.Store.AddEventAsync("error", Definition.Id, $"Undeploy script failed: {ex.Message}", ct).ConfigureAwait(false);
+            }
+        }
         await StopInternalAsync().ConfigureAwait(false);
         State = ChannelState.Stopped;
         await _svc.Store.AddEventAsync("info", Definition.Id, "Stopped", ct).ConfigureAwait(false);
@@ -197,10 +209,26 @@ public sealed class ChannelRuntime : IAsyncDisposable
         var maps = NewMaps(pending.SourceMap);
         var storeContent = Definition.Storage.StoreContent;
 
+        var raw = pending.Raw;
+        if (Definition.Preprocessor is { Length: > 0 } preprocessor)
+        {
+            try
+            {
+                raw = _svc.Scripts.RunPreprocessor(preprocessor, Definition, maps, raw, log);
+            }
+            catch (ScriptException ex)
+            {
+                var error = $"Preprocessor: {ex.Message}";
+                var response = Definition.Source.Response == ResponseMode.None ? null : AutoAck(pending.Raw, AckCode.Error, error);
+                await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response, Log = log.Entries }, started, storeContent, ct).ConfigureAwait(false);
+                return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
+            }
+        }
+
         MessageContent content;
         try
         {
-            content = MessageContent.Parse(pending.Raw, Definition.DataType);
+            content = MessageContent.Parse(raw, Definition.DataType);
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
         {
@@ -227,6 +255,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             return new ProcessResult(pending.Id, MessageStatus.Error, response, ex.Message);
         }
 
+        baseResult = baseResult with { Metadata = ExtractMetadata(ctx) };
         if (!filter.Accepted)
         {
             var response = Respond(content, AckCode.Accept, null, null);
@@ -246,7 +275,27 @@ public sealed class ChannelRuntime : IAsyncDisposable
             : outcomes.Any(o => o.Status == MessageStatus.Sent) ? MessageStatus.Sent
             : outcomes.Count > 0 ? MessageStatus.Filtered
             : MessageStatus.Transformed;
-        var respondFrom = Definition.Source.RespondFrom is { } name ? outcomes.FirstOrDefault(o => o.Name == name) : null;
+        string? postResponse = null;
+        string? postError = null;
+        if (Definition.Postprocessor is { Length: > 0 } postprocessor)
+        {
+            try
+            {
+                postResponse = _svc.Scripts.RunPostprocessor(postprocessor, ctx, log);
+            }
+            catch (ScriptException ex)
+            {
+                postError = $"Postprocessor: {ex.Message}";
+                _log.LogError("Message {Id}: {Error}", pending.Id, postError);
+            }
+        }
+
+        var respondFrom = Definition.Source.RespondFrom switch
+        {
+            "postprocessor" => new DestinationOutcome("postprocessor", postError is null ? MessageStatus.Sent : MessageStatus.Error, postResponse, postError),
+            { } name => outcomes.FirstOrDefault(o => o.Name == name),
+            null => null,
+        };
         var reply = Respond(ctx.Content, firstError is null ? AckCode.Accept : AckCode.Error, firstError?.Error is { } e ? $"{firstError.Name}: {e}" : null, respondFrom);
 
         await CompleteAsync(pending.Id, baseResult with
@@ -254,10 +303,24 @@ public sealed class ChannelRuntime : IAsyncDisposable
             Status = MessageStatus.Transformed,
             Transformed = transformed,
             Response = reply,
+            Error = postError,
             ChannelMap = maps.ChannelMap,
             Log = log.Entries,
         }, started, storeContent, ct).ConfigureAwait(false);
         return new ProcessResult(pending.Id, overall, reply, firstError?.Error);
+    }
+
+    /// <summary>Evaluates the channel's metadata columns against the transformed message and its maps.</summary>
+    private Dictionary<string, string>? ExtractMetadata(MessageContext ctx)
+    {
+        if (Definition.Metadata.Count == 0) return null;
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var column in Definition.Metadata)
+        {
+            var value = column.Field.Contains("${", StringComparison.Ordinal) ? Template.Render(column.Field, ctx) : Template.Resolve(column.Field, ctx);
+            if (value.Length > 0) values[column.Name] = value.Length > 256 ? value[..256] : value;
+        }
+        return values;
     }
 
     private Task CompleteAsync(long id, SourceResult result, long started, bool storeContent, CancellationToken ct) =>
@@ -372,7 +435,7 @@ public sealed class DestinationRuntime : IAsyncDisposable
                 return outcome;
             }
 
-            var result = await _connector.SendAsync(new OutboundMessage(encoded, ctx), ct).ConfigureAwait(false);
+            var result = ApplyResponseTransformer(await SendSafelyAsync(new OutboundMessage(encoded, ctx), ct).ConfigureAwait(false), ctx, log);
             record = record with { Attempts = 1 };
             if (result.Success)
             {
@@ -462,7 +525,7 @@ public sealed class DestinationRuntime : IAsyncDisposable
         await _sendLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var result = await _connector!.SendAsync(new OutboundMessage(head.Encoded ?? "", ctx), ct).ConfigureAwait(false);
+            var result = ApplyResponseTransformer(await SendSafelyAsync(new OutboundMessage(head.Encoded ?? "", ctx), ct).ConfigureAwait(false), ctx, new ScriptLog());
             var attempts = head.Attempts + 1;
             var storeContent = _channel.Definition.Storage.StoreContent;
             if (result.Success)
@@ -490,6 +553,48 @@ public sealed class DestinationRuntime : IAsyncDisposable
         finally
         {
             _sendLock.Release();
+        }
+    }
+
+    /// <summary>Connectors classify the failures they know about. Anything else (a driver bug, an exception type
+    /// nobody expected) is treated as transient: the message waits in the queue and the error is visible, instead
+    /// of escaping and failing the whole channel.</summary>
+    private async Task<SendResult> SendSafelyAsync(OutboundMessage message, CancellationToken ct)
+    {
+        try
+        {
+            return await _connector!.SendAsync(message, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _log.LogError(ex, "{Destination}: unexpected error from the connector", Definition.Name);
+            return SendResult.Transient($"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Runs the response transformer on a successful send. A step that throws turns the send into a
+    /// permanent failure: the receiver answered, but with something the channel cannot accept.</summary>
+    private SendResult ApplyResponseTransformer(SendResult result, MessageContext ctx, ScriptLog log)
+    {
+        if (!result.Success || result.Response is null || Definition.ResponseTransformer.Count == 0) return result;
+        MessageContent content;
+        try
+        {
+            content = MessageContent.Parse(result.Response, OutboundType);
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
+        {
+            content = new RawContent(result.Response);
+        }
+        var response = new MessageContext(_channel.Definition, ctx.MessageId, content, ctx.Maps) { ReceivedAt = ctx.ReceivedAt, DestinationName = Definition.Name };
+        try
+        {
+            _svc.Steps.Transform(Definition.ResponseTransformer, response, log);
+            return result with { Response = response.Encoded };
+        }
+        catch (Exception ex) when (ex is ScriptException or StepException or InvalidOperationException or FormatException or ArgumentException or RegexMatchTimeoutException)
+        {
+            return SendResult.Permanent($"Response transformer: {ex.Message}", result.Response);
         }
     }
 

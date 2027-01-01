@@ -133,9 +133,24 @@ public static partial class ChannelValidator
                 CheckScript(s.Code, "source.code", errors);
                 break;
         }
-        if (c.Source.RespondFrom is { } rf && c.Destinations.All(d => d.Name != rf))
+        if (c.Source.RespondFrom is "postprocessor")
+        {
+            if (string.IsNullOrWhiteSpace(c.Postprocessor)) errors.Add("source.respondFrom is 'postprocessor' but the channel has no postprocessor.");
+        }
+        else if (c.Source.RespondFrom is { } rf && c.Destinations.All(d => d.Name != rf))
             errors.Add($"source.respondFrom: no destination named '{rf}'.");
         if (c.DeployScript is { Length: > 0 }) CheckScript(c.DeployScript, "deployScript", errors);
+        if (c.UndeployScript is { Length: > 0 }) CheckScript(c.UndeployScript, "undeployScript", errors);
+        if (c.Preprocessor is { Length: > 0 }) CheckScript(c.Preprocessor, "preprocessor", errors);
+        if (c.Postprocessor is { Length: > 0 }) CheckScript(c.Postprocessor, "postprocessor", errors);
+
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (m, i) in c.Metadata.Select((m, i) => (m, i)))
+        {
+            if (!MetadataNameRegex().IsMatch(m.Name)) errors.Add($"metadata[{i}].name: use 1–32 letters, digits and underscores, starting with a letter.");
+            else if (!columns.Add(m.Name)) errors.Add($"metadata[{i}].name '{m.Name}' is used twice.");
+            if (string.IsNullOrWhiteSpace(m.Field)) errors.Add($"metadata[{i}].field is required.");
+        }
 
         CheckFilter(c.Filter, "filter", c.DataType, errors);
         CheckSteps(c.Transformer, "transformer", c.DataType, errors);
@@ -173,6 +188,7 @@ public static partial class ChannelValidator
             }
             CheckFilter(d.Filter, $"{at}.filter", c.DataType, errors);
             CheckSteps(d.Transformer, $"{at}.transformer", c.DataType, errors);
+            CheckSteps(d.ResponseTransformer, $"{at}.responseTransformer", d.OutboundDataType ?? c.DataType, errors);
         }
         return errors;
     }
@@ -270,4 +286,7 @@ public static partial class ChannelValidator
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9/_-]*$")]
     private static partial Regex PathRegex();
+
+    [GeneratedRegex("^[A-Za-z][A-Za-z0-9_]{0,31}$")]
+    private static partial Regex MetadataNameRegex();
 }
