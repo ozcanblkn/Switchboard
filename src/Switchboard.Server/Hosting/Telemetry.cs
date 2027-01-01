@@ -28,6 +28,11 @@ public static class TelemetrySetup
     public static IServiceCollection AddSwitchboardTelemetry(this IServiceCollection services, TelemetryOptions options)
     {
         if (!options.Enabled) return services;
+        // the exporter would otherwise fail deep inside host startup with a bare UriFormatException
+        if (options.OtlpEndpoint is { Length: > 0 } endpoint
+            && !(Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"))
+            throw new InvalidOperationException(
+                $"Switchboard:Telemetry:OtlpEndpoint '{endpoint}' is not an http or https URL, such as http://localhost:4317.");
 
         var version = typeof(TelemetrySetup).Assembly.GetName().Version?.ToString(3);
         services.AddOpenTelemetry()
