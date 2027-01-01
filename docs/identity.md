@@ -34,8 +34,9 @@ When there are no users anywhere, the first start creates a stored `admin` with 
 - Usernames are 1 to 64 letters, digits, dots, dashes, underscores or `@`, unique regardless of case across both kinds of accounts.
 - Passwords have at least 12 characters.
 - There is always at least one enabled admin. Demoting, disabling or deleting the last one is refused with `409 Conflict`. Configuration admins count, because they cannot be disabled.
-- The session cookie is checked against the user list on every request. Disabling or deleting a user, or resetting their password, signs them out at once. A role change applies to their next request.
-- Changing your own password ends your other sessions and keeps the current one.
+- The session cookie is checked against the user list on every request. Disabling or deleting a user, or resetting their password, signs them out at once. A role change applies to their next request. For a configuration user, changing the password hash in the configuration (and restarting) ends the sessions signed in with the old password.
+- Changing your own password, under **Your account** or by resetting it as an admin, ends your other sessions and keeps the current one. Password changes count against the same per-address limit as sign-in (10 a minute), so they cannot be used to guess a password.
+- A change that cannot be written to `users.json` (a read-only folder, a file held open by another program) is refused with `503` and leaves the user list as it was.
 
 ### API
 
@@ -99,7 +100,7 @@ Accounts the mapping refuses see "Your account has no Switchboard role" on the s
 Things to know:
 
 - Serve Switchboard over HTTPS. The provider only redirects back to a registered URI, and the sign-in correlation cookies are marked `Secure`. Browsers accept those on `http://localhost` and `http://127.0.0.1` for testing. Behind a reverse proxy that terminates TLS, set `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` so the redirect URI uses the external scheme.
-- Single sign-on users are not stored. The role is decided at sign-in and lasts for the session (eight hours, renewed while in use). Removing the role at the provider stops the next sign-in, not a running session. To end every single sign-on session at once, turn off `Oidc:Enabled` and restart.
+- Single sign-on users are not stored. The role is decided at sign-in and kept for at most eight hours from then, however busy the session is; after that the user signs in again and the provider's current roles apply. So removing a role at the provider takes effect within eight hours. To end every single sign-on session at once, turn off `Oidc:Enabled` and restart.
 - Signing out ends the Switchboard session, not the session at the provider.
 - The last-admin rule counts users Switchboard stores and configures. Keep one password admin (a configuration user works well) as a break-glass account.
 
@@ -148,7 +149,7 @@ If you map client roles into the ID token without a flat claim, `RoleClaim` can 
 | Users | `user.create` (with the role), `user.role` (from and to), `user.password-reset`, `user.disable`, `user.enable`, `user.delete` |
 | Messages | `message.view` (opening a message's content), `message.send`, `message.reprocess`, `message.bulk-reprocess` and `message.export` (with the filter used) |
 | Channels | `channel.create`, `channel.update`, `channel.delete`, `channel.clone` (with the new id), `channel.export`, `channel.start`, `channel.stop`, `channel.pause`, `channel.clear-queue` |
-| Configuration | `template.update`, `lookup.update`, `alerts.update`, `config.export`, `config.import` (with the channel ids and whether existing ones were replaced) |
+| Configuration | `template.update`, `lookup.update`, `alerts.update`, `config.export`, `config.import` (with the channel ids, the templates and lookups it wrote, whether it replaced the alert rules, and whether existing channels were replaced) |
 | Audit trail | `audit.export`, `audit.prune` |
 
 Each entry has the time, the user (an API key shows as `api:name`), the role, the action, the target (a channel id, a message id, `channel/destination` or a user name), a detail and the client address. Only requests that succeed are recorded, apart from failed sign-ins. Message content itself is never copied into the trail.
