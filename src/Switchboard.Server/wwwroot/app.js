@@ -1,24 +1,9 @@
 import { contentView, pretty } from './hl7view.js';
+import { h, fill } from './dom.js';
+import { channelForm } from './form.js';
+import { throughputChart, sparkline } from './charts.js';
 
 // ---------------------------------------------------------------- helpers
-
-function h(tag, attrs, ...children) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs ?? {})) {
-    if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'class') el.className = v;
-    else if (k === 'html') el.innerHTML = v;
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const c of children.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
-  return el;
-}
-
-/** replaceChildren that accepts the same nested arrays and nulls as h(). */
-function fill(el, ...children) {
-  el.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== false && c !== ''));
-}
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
@@ -60,6 +45,29 @@ function ago(iso) {
 const time = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const can = (role) => state.me && (state.me.role === 'admin' || (role === 'operate' && state.me.role === 'operator'));
 const statusChip = (s) => h('span', { class: `status ${s}` }, s);
+
+/** Picks a file and imports it as a channel or a configuration bundle, asking before it replaces channels. */
+function importConfig() {
+  const input = h('input', { type: 'file', accept: '.json,application/json', class: 'hidden' });
+  input.addEventListener('change', async () => {
+    const text = await input.files[0]?.text();
+    input.remove();
+    if (!text) return;
+    const send = (overwrite) => api(`/api/config/import${overwrite ? '?overwrite=true' : ''}`, { method: 'POST', body: text });
+    try {
+      let r;
+      try { r = await send(false); }
+      catch (e) {
+        if (e.status !== 409 || !confirm(`${e.message}\n\nReplace them?`)) throw e;
+        r = await send(true);
+      }
+      toast(`Imported ${r.channels.length} channel${r.channels.length === 1 ? '' : 's'}${r.templates ? `, ${r.templates} templates` : ''}${r.lookups ? `, ${r.lookups} lookups` : ''}${r.alerts ? ', alert rules' : ''}`);
+      render();
+    } catch (e) { toast(e.message, true); }
+  });
+  document.body.append(input);
+  input.click();
+}
 
 function debounce(fn, ms) {
   let t;
@@ -112,6 +120,7 @@ async function render() {
     else if (section === 'new') await editorPage(main, null);
     else if (section === 'messages') await messagesView(main, params);
     else if (section === 'events') await eventsView(main);
+    else if (section === 'alerts') await alertsView(main);
     else if (section === 'library') await libraryView(main);
     else await dashboardView(main);
   } catch (e) {
@@ -133,6 +142,7 @@ function rail(section) {
     h('div', { class: 'brand' }, logo(), 'Switchboard'),
     link('#/', 'Channels', 'channels'),
     link('#/messages', 'Messages', 'messages', errors ? h('span', { class: 'count', title: `${errors} messages with errors` }, num(errors)) : null),
+    link('#/alerts', 'Alerts', 'alerts'),
     link('#/events', 'Events', 'events'),
     link('#/library', 'Templates & lookups', 'library'),
     h('div', { class: 'spacer' }),
@@ -166,18 +176,36 @@ function loginView() {
 
 async function dashboardView(main) {
   const totals = h('div', { class: 'totals' });
+  const chart = h('div');
+  let sparks = null;
   const problems = h('div');
   const body = h('tbody');
   main.append(
     h('div', { class: 'page-head' },
       h('div', {}, h('h1', {}, 'Channels'), h('p', {}, 'Every interface on this engine. Counts cover the retained message history.')),
-      can('admin') ? h('div', { class: 'actions' }, h('a', { class: 'btn primary', href: '#/new' }, 'New channel')) : null),
-    problems, totals,
+      can('admin') ? h('div', { class: 'actions' },
+        h('a', { class: 'btn', href: '/api/config/export', download: '' }, 'Export all'),
+        h('button', { class: 'btn', type: 'button', onclick: importConfig }, 'Import'),
+        h('a', { class: 'btn primary', href: '#/new' }, 'New channel')) : null),
+    problems, totals, chart,
     h('div', { class: 'table-wrap' }, h('table', {},
       h('thead', {}, h('tr', {}, h('th', {}, 'Channel'), h('th', {}, 'State'), h('th', {}, 'Source'),
         h('th', { class: 'n' }, 'Received'), h('th', { class: 'n' }, 'Filtered'), h('th', { class: 'n' }, 'Queued'),
-        h('th', { class: 'n' }, 'Sent'), h('th', { class: 'n' }, 'Errors'), h('th', {}, 'Last message'), h('th', {}, h('span', { class: 'hidden' }, 'Actions')))),
+        h('th', { class: 'n' }, 'Sent'), h('th', { class: 'n' }, 'Errors'), h('th', {}, 'Last 24 h'), h('th', {}, 'Last message'), h('th', {}, h('span', { class: 'hidden' }, 'Actions')))),
       body)));
+
+  const ranges = [[1, '1 h'], [24, '24 h'], [168, '7 days']];
+  const drawChart = async () => {
+    const hours = state.chartHours ?? 24;
+    const all = await api(`/api/throughput?hours=${hours}`);
+    const picker = h('div', { class: 'seg chart-range', role: 'group', 'aria-label': 'Time range' }, ranges.map(([v, l]) =>
+      h('button', { type: 'button', 'aria-pressed': String(v === hours), onclick: () => { state.chartHours = v; drawChart(); } }, l)));
+    fill(chart, all.buckets.length ? throughputChart(all, picker) : null);
+  };
+  every(60000, async () => {
+    sparks = await api('/api/throughput?hours=24&byChannel=true');
+    await drawChart();
+  });
 
   every(3000, async () => {
     const d = await api('/api/dashboard');
@@ -190,7 +218,7 @@ async function dashboardView(main) {
       h('strong', {}, `${d.problems.length} configuration file${d.problems.length > 1 ? 's' : ''} could not be deployed`),
       h('ul', {}, d.problems.map((p) => h('li', {}, h('span', { class: 'mono' }, p.file), ': ', p.error))))] : []));
     if (!d.channels.length) {
-      body.replaceChildren(h('tr', {}, h('td', { colspan: 10, class: 'empty' }, 'No channels yet. Add a JSON file to the channels folder, or create one here.')));
+      body.replaceChildren(h('tr', {}, h('td', { colspan: 11, class: 'empty' }, 'No channels yet. Add a JSON file to the channels folder, or create one here.')));
       return;
     }
     body.replaceChildren(...d.channels.map(({ channel: c, stats: s }) => h('tr', { class: 'clickable', onclick: (e) => { if (!e.target.closest('button, a')) go(`#/channels/${c.id}`); } },
@@ -201,21 +229,23 @@ async function dashboardView(main) {
       h('td', { class: 'n' }, num(s.received)), h('td', { class: 'n' }, num(s.filtered)),
       h('td', { class: 'n' + (s.queued ? ' q-nonzero' : '') }, num(s.queued)), h('td', { class: 'n' }, num(s.sent)),
       h('td', { class: 'n' + (s.errored ? ' e-nonzero' : '') }, s.errored ? h('a', { href: `#/messages?channel=${c.id}&status=error` }, num(s.errored)) : '0'),
+      h('td', {}, sparks ? sparkline(sparks.series[c.id], sparks.since, sparks.bucketSeconds) : null),
       h('td', { class: 'muted' }, ago(s.lastMessageAt)),
       h('td', {}, can('operate') ? channelButtons(c, () => render()) : null))));
   });
 }
 
-function channelButtons(c, after) {
+function channelButtons(c, after, size = 'small') {
   const act = (action) => async () => {
     try { await api(`/api/channels/${c.id}/${action}`, { method: 'POST' }); toast(`${c.name}: ${action === 'stop' ? 'stopped' : action === 'pause' ? 'paused' : 'started'}`); after(); }
     catch (e) { toast(e.message, true); }
   };
   const running = c.state === 'started';
+  const cls = `btn ${size}`;
   return h('div', { class: 'row-actions' },
-    running ? h('button', { class: 'btn small', type: 'button', onclick: act('pause'), title: 'Stop accepting messages; queues keep sending' }, 'Pause') : null,
-    c.state !== 'started' ? h('button', { class: 'btn small', type: 'button', onclick: act('start') }, c.state === 'paused' ? 'Resume' : 'Start') : null,
-    c.state !== 'stopped' ? h('button', { class: 'btn small', type: 'button', onclick: act('stop') }, 'Stop') : null);
+    running ? h('button', { class: cls, type: 'button', onclick: act('pause'), title: 'Stop accepting messages; queues keep sending' }, 'Pause') : null,
+    c.state !== 'started' ? h('button', { class: cls, type: 'button', onclick: act('start') }, c.state === 'paused' ? 'Resume' : 'Start') : null,
+    c.state !== 'stopped' ? h('button', { class: cls, type: 'button', onclick: act('stop') }, 'Stop') : null);
 }
 
 // ---------------------------------------------------------------- channel page
@@ -229,8 +259,15 @@ async function channelView(main, id, params) {
     h('div', {}, h('h1', {}, name), h('p', {}, c ? h('span', { class: `state ${c.state}` }, c.state) : 'not deployed', c?.lastError ? h('span', { class: 'muted' }, `  ${c.lastError}`) : null,
       data.definition?.description ? h('span', { class: 'sub', style: 'display:block' }, data.definition.description) : null)),
     h('div', { class: 'actions' },
+      data.definition ? h('a', { class: 'btn', href: `/api/channels/${encodeURIComponent(id)}/export`, download: '' }, 'Export') : null,
+      data.definition && can('admin') ? h('button', { class: 'btn', type: 'button', onclick: async () => {
+        const copy = prompt('Id of the copy (lower-case letters, digits and dashes). It starts disabled.', `${id}-copy`);
+        if (!copy) return;
+        try { await api(`/api/channels/${encodeURIComponent(id)}/clone`, { method: 'POST', body: JSON.stringify({ id: copy }) }); toast(`Cloned as ${copy}`); go(`#/channels/${copy}?tab=definition`); }
+        catch (e) { toast(e.message, true); }
+      } }, 'Clone') : null,
       c && can('operate') ? h('button', { class: 'btn', type: 'button', onclick: () => sendDialog(c) }, 'Send a message') : null,
-      c && can('operate') ? channelButtons(c, () => render()) : null));
+      c && can('operate') ? channelButtons(c, () => render(), '') : null));
   const tabs = h('div', { class: 'tabs', role: 'tablist' },
     ['overview', 'definition', 'events'].map((t) => h('button', { role: 'tab', type: 'button', 'aria-selected': String(tab === t), onclick: () => go(`#/channels/${id}?tab=${t}`) },
       { overview: 'Overview', definition: can('admin') ? 'Definition and test' : 'Definition', events: 'Events' }[t])));
@@ -352,8 +389,9 @@ async function editorPage(container, id, definition) {
   if (isNew) container.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'New channel'),
     h('p', {}, 'Channels are JSON files in the config folder. Whatever you save here is written there, so it can be reviewed and versioned with git.'))));
   const readOnly = !can('admin');
+  let model = structuredClone(definition ?? NEW_CHANNEL);
   const editor = h('textarea', { spellcheck: 'false', 'aria-label': 'Channel definition (JSON)', readonly: readOnly || null },
-    JSON.stringify(definition ?? NEW_CHANNEL, null, 2));
+    JSON.stringify(model, null, 2));
   const problems = h('div', { class: 'problems', 'aria-live': 'polite' });
   const save = h('button', { class: 'btn primary', type: 'button', disabled: readOnly || null }, isNew ? 'Create channel' : 'Save and deploy');
 
@@ -375,6 +413,30 @@ async function editorPage(container, id, definition) {
   }, 500);
   editor.addEventListener('input', validate);
   validate();
+
+  // form and JSON edit the same object; the JSON text is the source of truth for save and test
+  const [dash, lookups] = await Promise.all([state.dashboard ?? api('/api/dashboard'), api('/api/lookups')]);
+  const ctx = { channels: dash.channels.map((c) => c.channel), lookups: lookups.map((l) => l.name), isNew, selfId: id };
+  const formBox = h('div', { class: 'channel-form' });
+  const formWrap = h('fieldset', { class: 'form-wrap', disabled: readOnly || null }, h('legend', { class: 'hidden' }, 'Channel definition'), formBox);
+  const jsonWrap = h('div', { class: 'json-wrap hidden' }, editor);
+  let mode = 'form';
+  const drawForm = () => channelForm(formBox, model, ctx, () => { editor.value = JSON.stringify(model, null, 2); validate(); });
+  drawForm();
+  const modeTabs = h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Editor' });
+  const setMode = (next) => {
+    if (next === 'form' && mode === 'json') {
+      const value = parse();
+      if (value instanceof Error) return toast('The JSON has an error. Fix it before switching to the form.', true);
+      model = value;
+      drawForm();
+    }
+    mode = next;
+    formWrap.classList.toggle('hidden', mode !== 'form');
+    jsonWrap.classList.toggle('hidden', mode !== 'json');
+    fill(modeTabs, [['form', 'Form'], ['json', 'JSON']].map(([k, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(mode === k), onclick: () => setMode(k) }, l)));
+  };
+  setMode('form');
 
   save.addEventListener('click', async () => {
     const value = parse();
@@ -399,7 +461,7 @@ async function editorPage(container, id, definition) {
   } }, 'Run test');
 
   container.append(h('div', { class: 'editor-grid' },
-    h('div', { class: 'editor' }, editor, problems,
+    h('div', { class: 'editor' }, modeTabs, formWrap, jsonWrap, problems,
       h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, save,
         !isNew && can('admin') ? h('button', { class: 'btn danger', type: 'button', onclick: async () => {
           if (!confirm(`Delete channel ${id}? Its file is removed and the channel undeployed. Stored messages are kept until pruned.`)) return;
@@ -429,13 +491,16 @@ function testResult(r) {
 
 function messageTable(items, onSelect, showChannel = true, selected, compact = false) {
   if (!items.length) return h('div', { class: 'table-wrap' }, h('div', { class: 'empty' }, 'No messages match.'));
+  // custom metadata columns of the messages on this page, in first-seen order, at most four
+  const meta = [...new Set(items.flatMap((m) => Object.keys(m.metadata ?? {})))].slice(0, compact ? 1 : 4);
   return h('div', { class: 'table-wrap' }, h('table', {},
     h('thead', {}, h('tr', {}, h('th', {}, 'ID'), h('th', {}, 'Received'), showChannel ? h('th', {}, 'Channel') : null, h('th', {}, 'Type'),
-      h('th', {}, 'Control ID'), h('th', {}, 'Status'), h('th', {}, 'Destinations'), compact ? null : h('th', { class: 'n' }, 'ms'))),
+      h('th', {}, 'Control ID'), meta.map((k) => h('th', {}, k)), h('th', {}, 'Status'), h('th', {}, 'Destinations'), compact ? null : h('th', { class: 'n' }, 'ms'))),
     h('tbody', {}, items.map((m) => h('tr', { class: 'clickable' + (selected === m.id ? ' selected' : ''), onclick: () => onSelect(m), tabindex: 0, onkeydown: (e) => { if (e.key === 'Enter') onSelect(m); } },
       h('td', { class: 'num' }, m.id), h('td', { class: 'muted nowrap' }, time(m.receivedAt)),
       showChannel ? h('td', { class: 'nowrap' }, m.channelId) : null,
       h('td', { class: 'mono' }, m.summary ?? ''), h('td', { class: 'mono' }, m.correlationId ?? ''),
+      meta.map((k) => h('td', { class: 'nowrap' }, m.metadata?.[k] ?? '')),
       h('td', {}, statusChip(m.status), m.error ? h('span', { class: 'sub', title: m.error }, m.error.length > 70 ? m.error.slice(0, 69) + '…' : m.error) : null),
       h('td', {}, h('div', { class: 'dest-list' }, m.destinations.map((d) => h('span', { class: `status ${d.status}`, title: `${d.name}: ${d.status}${d.attempts > 1 ? `, ${d.attempts} attempts` : ''}` }, d.name)))),
       compact ? null : h('td', { class: 'n muted' }, m.processingMs.toFixed(1)))))));
@@ -443,7 +508,12 @@ function messageTable(items, onSelect, showChannel = true, selected, compact = f
 
 async function messagesView(main, params) {
   const channels = (state.dashboard ?? await api('/api/dashboard')).channels.map((c) => c.channel);
-  const set = (k, v) => { v ? params.set(k, v) : params.delete(k); if (k !== 'id') params.delete('id'); go(`#/messages?${params}`); };
+  const set = (k, v) => {
+    v ? params.set(k, v) : params.delete(k);
+    if (k !== 'id') params.delete('id');
+    if (k === 'channel') for (const key of [...params.keys()]) if (key.startsWith('meta.')) params.delete(key);
+    go(`#/messages?${params}`);
+  };
   const search = h('input', { type: 'search', placeholder: 'Search message content: name, MRN, code, control ID', value: params.get('q') ?? '', 'aria-label': 'Search messages',
     onkeydown: (e) => { if (e.key === 'Enter') set('q', search.value.trim()); } });
   const channel = h('select', { 'aria-label': 'Channel', onchange: () => set('channel', channel.value) },
@@ -451,15 +521,39 @@ async function messagesView(main, params) {
   const status = h('select', { 'aria-label': 'Status', onchange: () => set('status', status.value) },
     h('option', { value: '' }, 'Any status'), ['sent', 'queued', 'error', 'filtered', 'received'].map((s) => h('option', { value: s, selected: params.get('status') === s || null }, s)));
 
+  // a selected channel's metadata columns become filters (meta.name=value)
+  const selected = params.get('channel');
+  const metaCols = selected ? ((await api(`/api/channels/${encodeURIComponent(selected)}`).catch(() => null))?.definition?.metadata ?? []) : [];
+  const metaInputs = metaCols.map((c) => {
+    const input = h('input', { type: 'search', class: 'meta-filter', placeholder: c.name, 'aria-label': `Filter by ${c.name}`, value: params.get(`meta.${c.name}`) ?? '',
+      onkeydown: (e) => { if (e.key === 'Enter') set(`meta.${c.name}`, input.value.trim()); } });
+    return input;
+  });
+
+  const query = new URLSearchParams();
+  for (const [k, v] of params) if (['channel', 'status', 'q'].includes(k) || k.startsWith('meta.')) query.set(k, v);
+  const filtered = [...query.keys()].length > 0;
+  const tools = h('div', { class: 'list-tools' },
+    h('a', { class: 'btn small', href: `/api/messages/export?${query}`, download: '' }, 'Download HL7'),
+    h('a', { class: 'btn small', href: `/api/messages/export?format=ndjson&${query}`, download: '' }, 'Download JSON lines'),
+    can('operate') && filtered ? h('button', { class: 'btn small', type: 'button', onclick: async () => {
+      if (!confirm('Reprocess every message this search matches (up to 1,000), oldest first? Each one runs through its channel again as a new message.')) return;
+      try {
+        const r = await api(`/api/messages/reprocess?${query}`, { method: 'POST' });
+        toast(`Reprocessed ${r.reprocessed} messages${r.skipped ? `, ${r.skipped} skipped` : ''}`);
+        go(`#/messages?${params}`);
+      } catch (e) { toast(e.message, true); }
+    } }, 'Reprocess all matches') : null);
+
   const list = h('div');
   const detail = h('div', { class: 'detail' + (params.get('id') ? '' : ' hidden') });
   const split = h('div', { class: 'split' + (params.get('id') ? '' : ' single') }, list, detail);
   main.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Messages'), h('p', {}, 'Every message, every stage and every delivery attempt.'))),
-    h('div', { class: 'filters' }, search, channel, status, h('button', { class: 'btn', type: 'button', onclick: () => set('q', search.value.trim()) }, 'Search')),
-    split);
-
-  const query = new URLSearchParams();
-  for (const k of ['channel', 'status', 'q']) if (params.get(k)) query.set(k, params.get(k));
+    h('div', { class: 'filters' }, search, channel, status, metaInputs, h('button', { class: 'btn', type: 'button', onclick: () => {
+      for (const [i, c] of metaCols.entries()) { const v = metaInputs[i].value.trim(); v ? params.set(`meta.${c.name}`, v) : params.delete(`meta.${c.name}`); }
+      set('q', search.value.trim());
+    } }, 'Search')),
+    tools, split);
   let items = [];
   let next = null;
   const selectedId = Number(params.get('id')) || null;
@@ -518,10 +612,81 @@ async function messageDetail(container, id, params) {
       s.correlationId ? [h('dt', {}, 'Control ID'), h('dd', { class: 'mono' }, s.correlationId)] : null,
       m.filterReason ? [h('dt', {}, 'Filtered'), h('dd', {}, m.filterReason)] : null,
       s.error ? [h('dt', {}, 'Error'), h('dd', { style: 'color:var(--error)' }, s.error)] : null,
-      mapView('sourceMap', m.sourceMap), mapView('channelMap', m.channelMap),
+      mapView('Metadata', s.metadata), mapView('sourceMap', m.sourceMap), mapView('channelMap', m.channelMap),
       m.log?.length ? [h('dt', {}, 'Script log'), h('dd', { class: 'mono' }, m.log.map((l) => h('div', {}, `${l.level} ${l.text}`)))] : null),
     tabBar, pane);
   show(current);
+}
+
+// ---------------------------------------------------------------- alerts
+
+const ALERT_EXAMPLES = {
+  error: { id: 'errors', name: 'Errors', condition: 'error', throttleMinutes: 15, actions: [{ type: 'email', to: 'integration-team@example.org' }] },
+  queueDepth: { id: 'queue-backlog', name: 'Queue backlog', condition: 'queueDepth', threshold: 50, actions: [{ type: 'webhook', url: 'https://hooks.example.org/switchboard' }] },
+  inactivity: { id: 'quiet-adt', name: 'No ADT during the day', condition: 'inactivity', minutes: 30, activeHours: '07:00-19:00', activeDays: ['mon', 'tue', 'wed', 'thu', 'fri'], channels: ['tag:adt'], actions: [{ type: 'email', to: 'on-call@example.org' }] },
+};
+
+function describeRule(r) {
+  const where = r.channels?.length ? r.channels.join(', ') : 'every channel';
+  const when = { error: 'a message fails', queueDepth: `${r.threshold ?? 100} or more messages wait in a destination queue`, inactivity: `no message arrives for ${r.minutes ?? 30} minutes` }[r.condition];
+  const hours = r.activeHours || r.activeDays?.length ? ` (only ${[r.activeDays?.join(', '), r.activeHours].filter(Boolean).join(' ')})` : '';
+  return `When ${when} in ${where}${hours}. At most one notice per ${r.throttleMinutes ?? 15} min.`;
+}
+
+const actionText = (a) => (a.type === 'email' ? `E-mail ${a.to}` : a.type === 'webhook' ? `Webhook ${(() => { try { return new URL(a.url).host; } catch { return a.url; } })()}` : `Channel ${a.channel}`);
+
+async function alertsView(main) {
+  const data = await api('/api/alerts');
+  main.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Alerts'),
+    h('p', {}, 'Rules that notify people when messages fail, queues back up or an interface goes quiet. Stored in alerts.json next to the channels.'))));
+  if (data.error) main.append(h('div', { class: 'banner', role: 'alert' }, h('strong', {}, 'alerts.json was not loaded. '), data.error, ' The previous rules keep running.'));
+  if (!data.smtpConfigured) main.append(h('p', { class: 'note' }, 'E-mail actions need a mail server: set Switchboard:Smtp:Host (and From, credentials) in the server settings. Webhook and channel actions work without it.'));
+
+  const rules = h('div', { class: 'alert-rules' }, data.rules.length ? data.rules.map((r) => h('div', { class: 'panel alert-rule' + (r.enabled === false ? ' off' : '') },
+    h('div', { class: 'alert-head' }, h('h3', {}, r.name ?? r.id), h('span', { class: 'tag' }, { error: 'Errors', queueDepth: 'Queue depth', inactivity: 'Inactivity' }[r.condition] ?? r.condition), r.enabled === false ? h('span', { class: 'tag' }, 'disabled') : null,
+      can('operate') ? h('button', { class: 'btn small', type: 'button', style: 'margin-left:auto', onclick: async () => {
+        try {
+          const e = await api(`/api/alerts/${r.id}/test`, { method: 'POST' });
+          const failed = e.deliveries.filter((d) => !d.ok);
+          toast(failed.length ? `${failed[0].action}: ${failed[0].error}` : 'Test notice sent', failed.length > 0);
+          render();
+        } catch (err) { toast(err.message, true); }
+      } }, 'Send a test') : null),
+    h('p', {}, describeRule(r)),
+    h('div', { class: 'dest-list' }, r.actions.map((a) => h('span', { class: 'tag' }, actionText(a)))))) : h('div', { class: 'panel empty' }, 'No alert rules yet.'));
+
+  const history = h('div', { class: 'table-wrap' }, data.history.length ? h('table', {},
+    h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'Rule'), h('th', {}, 'Notice'), h('th', {}, 'Delivered'))),
+    h('tbody', {}, data.history.map((e) => h('tr', {},
+      h('td', { class: 'muted nowrap' }, time(e.notice.at)), h('td', {}, e.notice.ruleName),
+      h('td', {}, e.notice.resolved ? statusChip('sent') : statusChip('error'), ' ', e.notice.channelId !== 'test' ? h('a', { href: `#/channels/${e.notice.channelId}` }, e.notice.subject) : e.notice.subject,
+        e.notice.messageId ? [' ', h('a', { href: `#/messages?id=${e.notice.messageId}` }, `#${e.notice.messageId}`)] : null),
+      h('td', {}, h('div', { class: 'dest-list' }, e.deliveries.map((d) => h('span', { class: `status ${d.ok ? 'sent' : 'error'}`, title: d.error ?? 'Delivered' }, d.action)))))))) : h('div', { class: 'empty' }, 'Nothing sent since the engine started.'));
+
+  main.append(h('h2', { class: 'section-title' }, 'Rules'), rules, h('h2', { class: 'section-title' }, 'Recent notices'), history);
+
+  if (!can('admin')) return;
+  const area = h('textarea', { rows: 18, spellcheck: 'false', 'aria-label': 'alerts.json' }, data.text);
+  const add = h('select', { 'aria-label': 'Add an example rule', onchange: () => {
+    if (!add.value) return;
+    try {
+      const file = JSON.parse(area.value || '{"alerts":[]}');
+      const rule = structuredClone(ALERT_EXAMPLES[add.value]);
+      while (file.alerts.some((r) => r.id === rule.id)) rule.id += '-2';
+      file.alerts.push(rule);
+      area.value = JSON.stringify(file, null, 2);
+    } catch { toast('Fix the JSON first', true); }
+    add.value = '';
+  } }, h('option', { value: '' }, 'Add an example rule…'), h('option', { value: 'error' }, 'Errors'), h('option', { value: 'queueDepth' }, 'Queue backlog'), h('option', { value: 'inactivity' }, 'Interface gone quiet'));
+  main.append(h('h2', { class: 'section-title' }, 'Edit rules'),
+    h('div', { class: 'panel' },
+      h('p', { class: 'muted', style: 'margin:0 0 8px;font-size:13px' }, 'condition is error, queueDepth or inactivity. channels takes channel ids or tag:name (empty watches all). Actions: email (to), webhook (url, headers) or channel (routes the notice into a channel with a channel source).'),
+      area,
+      h('div', { style: 'display:flex;gap:8px;margin-top:10px' },
+        h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+          try { const r = await api('/api/alerts', { method: 'PUT', body: JSON.stringify({ text: area.value }) }); toast(`Saved ${r.rules} rule${r.rules === 1 ? '' : 's'}`); render(); }
+          catch (e) { toast(e.message, true); }
+        } }, 'Save rules'), add)));
 }
 
 // ---------------------------------------------------------------- events and library
@@ -563,6 +728,14 @@ async function libraryView(main) {
       editable ? h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn small', type: 'button', onclick: saveText(`/api/templates/${t.name}`, area) }, 'Save')) : null));
   }
   if (!templates.length) main.append(h('p', { class: 'muted' }, 'No templates. Add .js files to the templates folder.'));
+
+  const globals = await api('/api/global-map');
+  main.append(h('h2', { style: 'font-size:16px;margin-top:28px' }, 'Global map'),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Values scripts share across channels with globalMap. Cleared when the engine restarts.'),
+    Object.keys(globals).length
+      ? h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Key'), h('th', {}, 'Value'))),
+        h('tbody', {}, Object.entries(globals).map(([k, v]) => h('tr', {}, h('td', { class: 'mono' }, k), h('td', { class: 'mono' }, v ?? ''))))))
+      : h('p', { class: 'muted' }, 'Empty.'));
 
   main.append(h('h2', { style: 'font-size:16px;margin-top:28px' }, 'Lookup tables'));
   for (const l of lookups) {

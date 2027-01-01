@@ -1,0 +1,509 @@
+// Form editor for channel definitions. It edits the same JSON object the JSON tab shows, so the two never disagree:
+// every control writes straight into the model and calls onChange. Field specs below mirror ChannelDefinition.cs.
+
+import { h, fill } from './dom.js';
+
+const ENCODINGS = ['utf-8', 'iso-8859-1', 'iso-8859-9', 'windows-1252', 'windows-1254', 'us-ascii'];
+const DRIVERS = [['sqlServer', 'SQL Server'], ['postgres', 'PostgreSQL'], ['sqlite', 'SQLite']];
+const DATA_TYPES = [['hl7v2', 'HL7 v2'], ['json', 'JSON'], ['xml', 'XML'], ['raw', 'Raw text']];
+
+const sftpFields = [
+  { key: 'connection.host', label: 'Host', required: true },
+  { key: 'connection.port', label: 'Port', kind: 'number', placeholder: '22' },
+  { key: 'connection.username', label: 'User', required: true },
+  { key: 'connection.password', label: 'Password', kind: 'secret', hint: 'Use ${env:NAME} to keep it out of the file.' },
+  { key: 'connection.privateKeyPath', label: 'Private key file' },
+  { key: 'connection.hostKeyFingerprint', label: 'Host key fingerprint', placeholder: 'SHA256:…', hint: 'As ssh-keygen -l prints it. The first failed connection shows the key the server presented.' },
+  { key: 'connection.trustAnyHostKey', label: 'Trust any host key (test servers only)', kind: 'bool' },
+];
+
+export const SOURCES = {
+  mllp: {
+    label: 'MLLP listener', blurb: 'Receives HL7 over TCP, the way most hospital systems send it.',
+    template: { type: 'mllp', port: 6661 },
+    fields: [
+      { key: 'port', label: 'Port', kind: 'number', required: true },
+      { key: 'host', label: 'Listen on', placeholder: '0.0.0.0' },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
+      { key: 'maxConnections', label: 'Max connections', kind: 'number', placeholder: '100' },
+      { key: 'idleTimeoutSeconds', label: 'Close idle connections after (s)', kind: 'number', placeholder: 'never' },
+    ],
+  },
+  http: {
+    label: 'HTTP endpoint', blurb: 'Accepts POST and PUT at /in/<path>.',
+    template: { type: 'http', path: 'inbound' },
+    fields: [
+      { key: 'path', label: 'Path', required: true, prefix: '/in/' },
+      { key: 'responseContentType', label: 'Response content type', placeholder: 'text/plain' },
+      { key: 'apiKey', label: 'Required X-Api-Key', kind: 'secret', hint: 'Leave empty to accept any caller that can reach the port.' },
+    ],
+  },
+  file: {
+    label: 'File reader', blurb: 'Polls a folder and reads each file as one message or an HL7 batch.',
+    template: { type: 'file', directory: 'in', pattern: '*.hl7' },
+    fields: [
+      { key: 'directory', label: 'Folder', required: true },
+      { key: 'pattern', label: 'File pattern', placeholder: '*.hl7' },
+      { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '5' },
+      { key: 'minAgeSeconds', label: 'Skip files younger than (s)', kind: 'number', placeholder: '2' },
+      { key: 'moveTo', label: 'Move read files to', hint: 'Empty deletes them after reading.' },
+      { key: 'errorDirectory', label: 'Move unreadable files to' },
+      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
+    ],
+  },
+  sftp: {
+    label: 'SFTP reader', blurb: 'Polls a folder on an SSH server.',
+    template: { type: 'sftp', connection: { host: '', username: '' }, directory: 'outbound' },
+    fields: [...sftpFields,
+      { key: 'directory', label: 'Remote folder', required: true },
+      { key: 'pattern', label: 'File pattern', placeholder: '*.hl7' },
+      { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '10' },
+      { key: 'moveTo', label: 'Move read files to', hint: 'Empty deletes them after reading.' },
+      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
+  },
+  database: {
+    label: 'Database reader', blurb: 'Polls a query; each row becomes a message.',
+    template: { type: 'database', driver: 'sqlServer', connectionString: 'Server=db;Database=Interface;User Id=switchboard;Password=${env:DB_PASSWORD};TrustServerCertificate=true', query: 'SELECT TOP 100 id, payload FROM outbox WHERE processed = 0 ORDER BY id', messageColumn: 'payload', afterRead: 'UPDATE outbox SET processed = 1 WHERE id = @id' },
+    fields: [
+      { key: 'driver', label: 'Database', kind: 'select', options: DRIVERS, required: true },
+      { key: 'connectionString', label: 'Connection string', required: true, wide: true, hint: 'Passwords as ${env:NAME}.' },
+      { key: 'query', label: 'Query', kind: 'code', lang: 'sql', required: true },
+      { key: 'messageColumn', label: 'Message column', hint: 'Empty sends the whole row as a JSON object.' },
+      { key: 'afterRead', label: 'After each row', kind: 'code', lang: 'sql', hint: 'Runs once the row is stored. Columns are available as @name.' },
+      { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '10' },
+      { key: 'maxRows', label: 'Rows per poll', kind: 'number', placeholder: '100' },
+    ],
+  },
+  channel: {
+    label: 'Channel reader', blurb: 'Receives messages other channels send with a channel destination.',
+    template: { type: 'channel' }, fields: [],
+  },
+  script: {
+    label: 'JavaScript poller', blurb: 'Runs a script on a timer; whatever it returns becomes a message.',
+    template: { type: 'script', code: "return null; // return a string or an array of strings", pollSeconds: 10 },
+    fields: [
+      { key: 'code', label: 'Script', kind: 'code', required: true },
+      { key: 'pollSeconds', label: 'Run every (s)', kind: 'number', placeholder: '10' },
+    ],
+  },
+};
+
+export const DESTINATIONS = {
+  mllp: {
+    label: 'MLLP sender', template: { type: 'mllp', name: 'emr', host: 'localhost', port: 6670 },
+    fields: [
+      { key: 'host', label: 'Host', required: true },
+      { key: 'port', label: 'Port', kind: 'number', required: true },
+      { key: 'requireAck', label: 'Wait for an ACK', kind: 'bool', default: true },
+      { key: 'keepConnectionOpen', label: 'Keep the connection open', kind: 'bool', default: true },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
+    ],
+  },
+  http: {
+    label: 'HTTP sender', template: { type: 'http', name: 'api', url: 'https://', contentType: 'application/json' },
+    fields: [
+      { key: 'url', label: 'URL', required: true, wide: true, hint: 'Templates allowed, e.g. …/Patient/${PID-3.1}' },
+      { key: 'method', label: 'Method', kind: 'select', options: ['POST', 'PUT', 'PATCH', 'GET', 'DELETE'], placeholder: 'POST' },
+      { key: 'contentType', label: 'Content type', placeholder: 'application/hl7-v2' },
+      { key: 'headers', label: 'Headers', kind: 'kv', keyLabel: 'Header', valueLabel: 'Value' },
+    ],
+  },
+  file: {
+    label: 'File writer', template: { type: 'file', name: 'archive', directory: 'out', fileName: '${date:yyyy-MM-dd}/${MSH-10}.hl7' },
+    fields: [
+      { key: 'directory', label: 'Folder', required: true },
+      { key: 'fileName', label: 'File name', placeholder: '${messageId}.hl7', hint: 'Templates allowed; subfolders are created.' },
+      { key: 'append', label: 'Append to the file if it exists', kind: 'bool' },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
+    ],
+  },
+  sftp: {
+    label: 'SFTP upload', template: { type: 'sftp', name: 'partner', connection: { host: '', username: '' }, directory: 'inbound' },
+    fields: [...sftpFields,
+      { key: 'directory', label: 'Remote folder', required: true },
+      { key: 'fileName', label: 'File name', placeholder: '${messageId}.hl7' },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
+  },
+  database: {
+    label: 'Database writer', template: { type: 'database', name: 'warehouse', driver: 'sqlServer', connectionString: 'Server=db;Database=Warehouse;User Id=switchboard;Password=${env:DB_PASSWORD};TrustServerCertificate=true', statement: 'INSERT INTO admissions (control_id, mrn, message) VALUES (@id, @mrn, @message)', parameters: { id: '${MSH-10}', mrn: '${PID-3.1}' } },
+    fields: [
+      { key: 'driver', label: 'Database', kind: 'select', options: DRIVERS, required: true },
+      { key: 'connectionString', label: 'Connection string', required: true, wide: true },
+      { key: 'statement', label: 'Statement', kind: 'code', lang: 'sql', required: true, hint: '@message is always available.' },
+      { key: 'parameters', label: 'Parameters', kind: 'kv', keyLabel: 'Name (without @)', valueLabel: 'Value template' },
+    ],
+  },
+  smtp: {
+    label: 'E-mail', template: { type: 'smtp', name: 'email', host: 'smtp.example.org', port: 587, from: 'switchboard@example.org', to: '', subject: 'Message ${MSH-10} from ${channelName}' },
+    fields: [
+      { key: 'host', label: 'SMTP server', required: true },
+      { key: 'port', label: 'Port', kind: 'number', placeholder: '587' },
+      { key: 'security', label: 'Security', kind: 'select', options: [['auto', 'Automatic'], ['startTls', 'STARTTLS'], ['sslOnConnect', 'TLS on connect'], ['none', 'None']], placeholder: 'auto' },
+      { key: 'username', label: 'User' },
+      { key: 'password', label: 'Password', kind: 'secret' },
+      { key: 'from', label: 'From', required: true },
+      { key: 'to', label: 'To', required: true, hint: 'Comma-separated; templates allowed.' },
+      { key: 'cc', label: 'Cc' },
+      { key: 'subject', label: 'Subject', wide: true },
+      { key: 'body', label: 'Body', kind: 'code', lang: 'text', hint: 'Empty sends the message itself.' },
+      { key: 'attachMessage', label: 'Attach the message as a file', kind: 'bool' },
+      { key: 'attachmentName', label: 'Attachment name', placeholder: 'message-${messageId}.txt' },
+    ],
+  },
+  channel: {
+    label: 'Channel writer', template: { type: 'channel', name: 'next', channelId: '' },
+    fields: [{ key: 'channelId', label: 'Channel', kind: 'channel', required: true }],
+  },
+  script: {
+    label: 'JavaScript', template: { type: 'script', name: 'script', code: "logger.info('sending ' + msg['MSH-10']);\nreturn 'ok';" },
+    fields: [{ key: 'code', label: 'Script', kind: 'code', required: true }],
+  },
+};
+
+const STEPS = {
+  set: { label: 'Set a field', template: { type: 'set', field: 'MSH-5', value: '' }, fields: [{ key: 'field', label: 'Field', required: true }, { key: 'value', label: 'Value', hint: 'Templates allowed.' }] },
+  copy: { label: 'Copy a field', template: { type: 'copy', from: '', to: '' }, fields: [{ key: 'from', label: 'From', required: true }, { key: 'to', label: 'To', required: true }] },
+  map: {
+    label: 'Translate a code', template: { type: 'map', field: '', lookup: '' },
+    fields: [{ key: 'field', label: 'Field', required: true }, { key: 'target', label: 'Write to', hint: 'Empty writes back to the same field.' },
+      { key: 'lookup', label: 'Lookup table', kind: 'lookup' }, { key: 'table', label: 'Or an inline table', kind: 'kv', keyLabel: 'Code', valueLabel: 'Becomes' },
+      { key: 'default', label: 'When there is no match', hint: 'Empty keeps the original value.' }],
+  },
+  replace: { label: 'Find and replace', template: { type: 'replace', field: '', pattern: '', replacement: '' }, fields: [{ key: 'field', label: 'Field', required: true }, { key: 'pattern', label: 'Pattern (regex)', required: true }, { key: 'replacement', label: 'Replace with' }] },
+  removeSegment: { label: 'Remove segments', template: { type: 'removeSegment', segment: 'NTE' }, fields: [{ key: 'segment', label: 'Segment', required: true }] },
+  toMap: {
+    label: 'Save to a map', template: { type: 'toMap', key: '', field: '' },
+    fields: [{ key: 'key', label: 'Key', required: true }, { key: 'field', label: 'Field', required: true },
+      { key: 'map', label: 'Map', kind: 'select', options: [['channel', 'channelMap'], ['response', 'responseMap'], ['globalChannel', 'globalChannelMap'], ['global', 'globalMap']], placeholder: 'channel' }],
+  },
+  script: { label: 'JavaScript', template: { type: 'script', code: "msg['PV1-3.1'] = msg['PV1-3.1'].trim();" }, fields: [{ key: 'code', label: 'Script', kind: 'code', required: true }] },
+};
+
+const OPERATORS = [['equals', 'equals'], ['notEquals', 'does not equal'], ['in', 'is one of'], ['notIn', 'is not one of'], ['contains', 'contains'],
+  ['startsWith', 'starts with'], ['matches', 'matches regex'], ['exists', 'has a value'], ['notExists', 'is empty'], ['script', 'script returns true']];
+
+// ---------------------------------------------------------------- model helpers
+
+const get = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+
+function set(obj, path, value) {
+  const keys = path.split('.');
+  let o = obj;
+  for (const k of keys.slice(0, -1)) o = o[k] ??= {};
+  const last = keys.at(-1);
+  if (value === undefined || value === '') delete o[last]; else o[last] = value;
+}
+
+const clone = (o) => structuredClone(o);
+
+/** Keeps the fields every source or destination has (name, filter, queue...) when its type changes. */
+function retype(old, template, common) {
+  const next = clone(template);
+  for (const k of common) if (old[k] !== undefined) next[k] = old[k];
+  return next;
+}
+
+function codeArea(value, onInput, rows = 6, label) {
+  const area = h('textarea', { class: 'code-input', rows, spellcheck: 'false', 'aria-label': label }, value ?? '');
+  area.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); area.setRangeText('  ', area.selectionStart, area.selectionEnd, 'end'); area.dispatchEvent(new Event('input')); }
+  });
+  area.addEventListener('input', () => onInput(area.value));
+  return area;
+}
+
+// ---------------------------------------------------------------- field rendering
+
+function control(obj, spec, ctx, changed) {
+  const value = get(obj, spec.key);
+  const id = `f-${Math.random().toString(36).slice(2, 9)}`;
+  const write = (v) => { set(obj, spec.key, v); changed(); };
+  const kind = spec.kind ?? 'text';
+
+  if (kind === 'bool') {
+    const input = h('input', { type: 'checkbox', id, checked: (value ?? spec.default ?? false) || null, onchange: () => write(input.checked === (spec.default ?? false) ? undefined : input.checked) });
+    return h('label', { class: 'check wide', for: id }, input, spec.label);
+  }
+
+  let input;
+  if (kind === 'number') {
+    input = h('input', { type: 'number', id, value: value ?? '', placeholder: spec.placeholder ?? '', required: spec.required || null, inputmode: 'numeric',
+      oninput: () => write(input.value === '' ? undefined : Number(input.value)) });
+  } else if (kind === 'select' || kind === 'channel' || kind === 'lookup') {
+    const options = kind === 'channel' ? ctx.channels.filter((c) => c.id !== ctx.selfId).map((c) => [c.id, c.name])
+      : kind === 'lookup' ? ctx.lookups.map((l) => [l, l])
+      : spec.options.map((o) => (Array.isArray(o) ? o : [o, o]));
+    input = h('select', { id, onchange: () => write(input.value || undefined) },
+      spec.required ? null : h('option', { value: '' }, spec.placeholder ? `Default (${spec.placeholder})` : 'None'),
+      options.map(([v, l]) => h('option', { value: v, selected: value === v || null }, l)),
+      value && !options.some(([v]) => v === value) ? h('option', { value, selected: true }, `${value} (not found)`) : null);
+  } else if (kind === 'code') {
+    input = codeArea(value, (v) => write(v || undefined), spec.lang === 'sql' ? 4 : 7, spec.label);
+    input.id = id;
+  } else if (kind === 'kv') {
+    return h('div', { class: 'field wide' }, h('span', { class: 'label' }, spec.label), kvEditor(obj, spec, changed), spec.hint ? h('span', { class: 'hint' }, spec.hint) : null);
+  } else {
+    input = h('input', { type: kind === 'secret' ? 'password' : 'text', id, value: value ?? '', placeholder: spec.placeholder ?? '', required: spec.required || null, readonly: spec.readonly || null,
+      autocomplete: kind === 'secret' ? 'new-password' : 'off', spellcheck: 'false', oninput: () => write(input.value) });
+  }
+  const wide = spec.wide || kind === 'code';
+  return h('div', { class: 'field' + (wide ? ' wide' : '') },
+    h('label', { for: id, class: 'label' }, spec.label, spec.required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null),
+    spec.prefix ? h('div', { class: 'prefixed' }, h('span', {}, spec.prefix), input) : input,
+    spec.hint ? h('span', { class: 'hint' }, spec.hint) : null);
+}
+
+function fields(obj, specs, ctx, changed) {
+  return h('div', { class: 'form-grid' }, specs.map((s) => control(obj, s, ctx, changed)));
+}
+
+function kvEditor(obj, spec, changed) {
+  const box = h('div', { class: 'kv-edit' });
+  const draw = () => {
+    const entries = Object.entries(get(obj, spec.key) ?? {});
+    const commit = (list) => { set(obj, spec.key, list.length ? Object.fromEntries(list) : undefined); changed(); };
+    fill(box, entries.map(([k, v], i) => {
+      const key = h('input', { type: 'text', value: k, 'aria-label': spec.keyLabel, placeholder: spec.keyLabel, spellcheck: 'false' });
+      const val = h('input', { type: 'text', value: v, 'aria-label': spec.valueLabel, placeholder: spec.valueLabel, spellcheck: 'false' });
+      const update = () => { const list = Object.entries(get(obj, spec.key) ?? {}); list[i] = [key.value, val.value]; commit(list); };
+      key.addEventListener('change', update);
+      val.addEventListener('input', update);
+      return h('div', { class: 'kv-row' }, key, val, h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': `Remove ${k || 'row'}`, onclick: () => { commit(entries.filter((_, j) => j !== i)); draw(); } }, '✕'));
+    }), h('button', { type: 'button', class: 'btn small', onclick: () => { commit([...entries, [`key${entries.length + 1}`, '']]); draw(); } }, 'Add row'));
+  };
+  draw();
+  return box;
+}
+
+// ---------------------------------------------------------------- filter and steps
+
+function filterEditor(owner, changed, isHl7) {
+  const box = h('div', { class: 'rules' });
+  const draw = () => {
+    const filter = owner.filter;
+    const rules = filter?.rules ?? [];
+    const ensure = () => (owner.filter ??= { rules: [] });
+    const rows = rules.map((rule, i) => {
+      const op = rule.op ?? 'equals';
+      const field = h('input', { type: 'text', value: rule.field ?? '', placeholder: isHl7 ? 'MSH-9.1' : 'patient.ward', 'aria-label': 'Field', spellcheck: 'false', oninput: () => { set(rule, 'field', field.value); changed(); } });
+      const opSel = h('select', { 'aria-label': 'Condition', onchange: () => {
+        set(rule, 'op', opSel.value === 'equals' ? undefined : opSel.value);
+        if (['in', 'notIn'].includes(opSel.value)) { rule.values = rule.values ?? (rule.value ? [rule.value] : []); delete rule.value; }
+        else if (rule.values) { rule.value = rule.values[0]; delete rule.values; }
+        changed(); draw();
+      } }, OPERATORS.map(([v, l]) => h('option', { value: v, selected: op === v || null }, l)));
+      let value = null;
+      if (op === 'script') {
+        value = codeArea(rule.script, (v) => { set(rule, 'script', v); changed(); }, 3, 'Filter script');
+      } else if (['in', 'notIn'].includes(op)) {
+        const input = h('input', { type: 'text', value: (rule.values ?? []).join(', '), placeholder: 'A01, A04, A08', 'aria-label': 'Values, comma-separated', spellcheck: 'false',
+          oninput: () => { rule.values = input.value.split(',').map((s) => s.trim()).filter(Boolean); changed(); } });
+        value = input;
+      } else if (!['exists', 'notExists'].includes(op)) {
+        const input = h('input', { type: 'text', value: rule.value ?? '', 'aria-label': 'Value', spellcheck: 'false', oninput: () => { set(rule, 'value', input.value); changed(); } });
+        value = input;
+      }
+      return h('div', { class: 'rule' + (op === 'script' ? ' script' : '') },
+        op === 'script' ? null : field, opSel, value,
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: rule.negate || null, onchange: (e) => { set(rule, 'negate', e.target.checked || undefined); changed(); } }), 'not'),
+        h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': 'Remove rule', onclick: () => {
+          ensure().rules.splice(i, 1);
+          if (!owner.filter.rules.length) delete owner.filter;
+          changed(); draw();
+        } }, '✕'));
+    });
+    const mode = h('select', { 'aria-label': 'Combine rules', onchange: () => { set(ensure(), 'mode', mode.value === 'all' ? undefined : mode.value); changed(); } },
+      h('option', { value: 'all', selected: (filter?.mode ?? 'all') === 'all' || null }, 'all rules'), h('option', { value: 'any', selected: filter?.mode === 'any' || null }, 'any rule'));
+    fill(box,
+      rules.length ? h('p', { class: 'form-note' }, 'Accept the message when ', mode, ' match.') : h('p', { class: 'form-note' }, 'No filter: every message is accepted.'),
+      rows,
+      h('button', { type: 'button', class: 'btn small', onclick: () => { ensure().rules.push({ field: '', value: '' }); changed(); draw(); } }, 'Add rule'));
+  };
+  draw();
+  return box;
+}
+
+function stepsEditor(owner, key, ctx, changed, emptyText) {
+  const box = h('div', { class: 'steps' });
+  const draw = () => {
+    const steps = owner[key] ?? [];
+    const commit = (list) => { if (list.length) owner[key] = list; else delete owner[key]; changed(); draw(); };
+    fill(box, steps.length ? null : h('p', { class: 'form-note' }, emptyText),
+      steps.map((step, i) => {
+        const spec = STEPS[step.type] ?? { label: step.type, fields: [] };
+        const type = h('select', { 'aria-label': 'Step type', onchange: () => { const list = [...steps]; list[i] = retype(step, STEPS[type.value].template, ['name', 'enabled']); commit(list); } },
+          Object.entries(STEPS).map(([t, s]) => h('option', { value: t, selected: step.type === t || null }, s.label)));
+        const move = (d) => { const list = [...steps]; [list[i], list[i + d]] = [list[i + d], list[i]]; commit(list); };
+        return h('div', { class: 'step' + (step.enabled === false ? ' off' : '') },
+          h('div', { class: 'step-head' }, h('span', { class: 'step-n' }, i + 1), type,
+            h('input', { type: 'text', value: step.name ?? '', placeholder: 'Describe this step (optional)', 'aria-label': 'Step name', oninput: (e) => { set(step, 'name', e.target.value); changed(); } }),
+            h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: step.enabled !== false || null, onchange: (e) => { set(step, 'enabled', e.target.checked ? undefined : false); changed(); draw(); } }), 'on'),
+            h('span', { class: 'step-tools' },
+              h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': 'Move up', disabled: i === 0 || null, onclick: () => move(-1) }, '↑'),
+              h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': 'Move down', disabled: i === steps.length - 1 || null, onclick: () => move(1) }, '↓'),
+              h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': 'Remove step', onclick: () => commit(steps.filter((_, j) => j !== i)) }, '✕'))),
+          fields(step, spec.fields, ctx, changed));
+      }),
+      h('button', { type: 'button', class: 'btn small', onclick: () => commit([...steps, clone(STEPS.set.template)]) }, 'Add step'));
+  };
+  draw();
+  return box;
+}
+
+// ---------------------------------------------------------------- sections
+
+const SECTIONS = [['general', 'General'], ['source', 'Source'], ['filter', 'Filter and transformer'], ['destinations', 'Destinations'], ['scripts', 'Scripts'], ['storage', 'Metadata and storage']];
+
+function general(model, ctx, changed) {
+  return [
+    fields(model, [
+      { key: 'id', label: 'Id', required: true, readonly: !ctx.isNew, hint: ctx.isNew ? 'Lower-case letters, digits and dashes. It becomes the file name.' : 'The file name. Clone the channel to change it.' },
+      { key: 'name', label: 'Name', required: true },
+      { key: 'description', label: 'Description', wide: true },
+      { key: 'dataType', label: 'Message format', kind: 'select', options: DATA_TYPES, placeholder: 'HL7 v2' },
+      { key: 'enabled', label: 'Start when deployed', kind: 'bool', default: true },
+    ], ctx, changed),
+    (() => {
+      const input = h('input', { type: 'text', value: (model.tags ?? []).join(', '), placeholder: 'adt, lab', spellcheck: 'false',
+        oninput: () => { const tags = input.value.split(',').map((t) => t.trim()).filter(Boolean); set(model, 'tags', tags.length ? tags : undefined); changed(); } });
+      return h('div', { class: 'form-grid' }, h('div', { class: 'field' }, h('span', { class: 'label' }, 'Tags'), input, h('span', { class: 'hint' }, 'Alert rules can target tags.')));
+    })(),
+  ];
+}
+
+function source(model, ctx, changed, redraw) {
+  const src = model.source ?? (model.source = clone(SOURCES.mllp.template));
+  const spec = SOURCES[src.type] ?? { fields: [] };
+  const responders = [['', 'Automatic ACK'], ...(model.destinations ?? []).map((d) => [d.name, `Destination ${d.name}`]), ...(model.postprocessor ? [['postprocessor', 'Postprocessor']] : [])];
+  return [
+    h('div', { class: 'type-cards', role: 'radiogroup', 'aria-label': 'Source type' }, Object.entries(SOURCES).map(([t, s]) =>
+      h('button', { type: 'button', role: 'radio', 'aria-checked': String(src.type === t), class: 'type-card', onclick: () => {
+        if (src.type === t) return;
+        model.source = retype(src, s.template, ['response', 'respondFrom']);
+        changed(); redraw();
+      } }, h('strong', {}, s.label), h('span', {}, s.blurb)))),
+    src.type === 'channel' ? h('p', { class: 'form-note' }, 'Point a channel destination in another channel at ', h('code', {}, model.id), ' to send messages here.') : fields(src, spec.fields, ctx, changed),
+    h('h4', {}, 'Response'),
+    fields(src, [
+      { key: 'response', label: 'Answer the sender', kind: 'select', options: [['afterProcessing', 'After processing'], ['onReceive', 'As soon as it is stored'], ['none', 'Never']], placeholder: 'after processing' },
+      { key: 'respondFrom', label: 'Reply with', kind: 'select', options: responders.slice(1), placeholder: 'automatic ACK', hint: 'Forward a destination\'s reply, e.g. the ACK of the receiving system.' },
+    ], ctx, changed),
+  ];
+}
+
+function filterSection(model, ctx, changed) {
+  const hl7 = (model.dataType ?? 'hl7v2') === 'hl7v2';
+  return [
+    h('h4', {}, 'Filter'), h('p', { class: 'form-note' }, 'Filtered messages are stored with the reason and go nowhere.'),
+    filterEditor(model, changed, hl7),
+    h('h4', {}, 'Transformer'), h('p', { class: 'form-note' }, 'Steps run in order. Fields use HL7 paths (PID-5.1, OBX[2]-5) or dotted JSON paths.'),
+    stepsEditor(model, 'transformer', ctx, changed, 'No steps: the message passes through unchanged.'),
+  ];
+}
+
+function destinations(model, ctx, changed, redraw, open) {
+  const list = model.destinations ?? (model.destinations = []);
+  const common = ['name', 'enabled', 'filter', 'transformer', 'queue', 'timeoutSeconds', 'outboundDataType', 'responseTransformer'];
+  const items = list.map((d, i) => {
+    const spec = DESTINATIONS[d.type] ?? { fields: [] };
+    const type = h('select', { 'aria-label': 'Destination type', onchange: () => { list[i] = retype(d, DESTINATIONS[type.value].template, common); changed(); redraw(); } },
+      Object.entries(DESTINATIONS).map(([t, s]) => h('option', { value: t, selected: d.type === t || null }, s.label)));
+    const move = (delta) => { [list[i], list[i + delta]] = [list[i + delta], list[i]]; open.dest = i + delta; changed(); redraw(); };
+    const details = h('details', { class: 'dest', open: open.dest === i || null, ontoggle: (e) => { if (e.target.open) open.dest = i; } },
+      h('summary', {}, h('span', { class: 'dest-n' }, i + 1), h('strong', {}, d.name || '(no name)'), h('span', { class: 'muted' }, spec.label ?? d.type), d.enabled === false ? h('span', { class: 'tag' }, 'disabled') : null,
+        d.queue?.mode === 'never' ? null : h('span', { class: 'tag' }, d.queue?.mode === 'always' ? 'queued' : 'queue on failure')),
+      h('div', { class: 'dest-body' },
+        h('div', { class: 'dest-tools' }, type,
+          h('button', { type: 'button', class: 'btn small', disabled: i === 0 || null, onclick: () => move(-1) }, 'Move up'),
+          h('button', { type: 'button', class: 'btn small', disabled: i === list.length - 1 || null, onclick: () => move(1) }, 'Move down'),
+          h('button', { type: 'button', class: 'btn small danger', onclick: () => { if (confirm(`Remove destination ${d.name}?`)) { list.splice(i, 1); open.dest = -1; changed(); redraw(); } } }, 'Remove')),
+        fields(d, [{ key: 'name', label: 'Name', required: true }, { key: 'enabled', label: 'Enabled', kind: 'bool', default: true }], ctx, () => { changed(); }),
+        fields(d, spec.fields, ctx, changed),
+        h('h4', {}, 'Queue'),
+        fields(d, [
+          { key: 'queue.mode', label: 'Queue', kind: 'select', options: [['onFailure', 'When sending fails'], ['always', 'Always (answer first, send after)'], ['never', 'Never (fail the message)']], placeholder: 'when sending fails' },
+          { key: 'queue.retryIntervalSeconds', label: 'Retry every (s)', kind: 'number', placeholder: '10' },
+          { key: 'queue.maxRetries', label: 'Give up after', kind: 'number', placeholder: 'never', hint: 'Empty retries until it works: nothing is dropped silently.' },
+          { key: 'timeoutSeconds', label: 'Timeout (s)', kind: 'number', placeholder: '30' },
+          { key: 'outboundDataType', label: 'Send as', kind: 'select', options: DATA_TYPES, placeholder: 'same as channel' },
+        ], ctx, changed),
+        h('h4', {}, 'Filter'), filterEditor(d, changed, (d.outboundDataType ?? model.dataType ?? 'hl7v2') === 'hl7v2'),
+        h('h4', {}, 'Transformer'), stepsEditor(d, 'transformer', ctx, changed, 'Sends the channel\'s transformed message as it is.'),
+        h('h4', {}, 'Response transformer'), h('p', { class: 'form-note' }, 'Runs on the reply (ACK, HTTP body). Save values to the response map, or throw to fail the delivery.'),
+        stepsEditor(d, 'responseTransformer', ctx, changed, 'The reply is stored as received.')));
+    return details;
+  });
+  const add = h('select', { 'aria-label': 'Add a destination', onchange: () => {
+    if (!add.value) return;
+    const t = clone(DESTINATIONS[add.value].template);
+    let n = 1; while (list.some((d) => d.name === (n === 1 ? t.name : `${t.name}-${n}`))) n++;
+    if (n > 1) t.name = `${t.name}-${n}`;
+    list.push(t); open.dest = list.length - 1; changed(); redraw();
+  } }, h('option', { value: '' }, 'Add a destination…'), Object.entries(DESTINATIONS).map(([t, s]) => h('option', { value: t }, s.label)));
+  return [list.length ? null : h('p', { class: 'form-note' }, 'No destinations: messages are stored and go nowhere.'), items, h('div', { style: 'margin-top:10px' }, add)];
+}
+
+function scripts(model, ctx, changed) {
+  const block = (key, title, text) => h('div', { class: 'script-block' }, h('h4', {}, title), h('p', { class: 'form-note' }, text),
+    codeArea(model[key], (v) => { set(model, key, v || undefined); changed(); }, 6, title));
+  return [
+    block('preprocessor', 'Preprocessor', 'Runs on the raw text before it is parsed. Return the text to use, e.g. to strip a vendor prefix.'),
+    block('postprocessor', 'Postprocessor', 'Runs after every destination. responseMap holds their replies; return a string to reply with it (Reply with: Postprocessor).'),
+    block('deployScript', 'Deploy', 'Runs once when the channel starts, e.g. to fill globalChannelMap.'),
+    block('undeployScript', 'Undeploy', 'Runs when the channel stops.'),
+  ];
+}
+
+function storage(model, ctx, changed) {
+  const box = h('div', { class: 'rules' });
+  const draw = () => {
+    const cols = model.metadata ?? [];
+    const commit = () => { if (!cols.length) delete model.metadata; changed(); };
+    fill(box, cols.map((c, i) => h('div', { class: 'rule' },
+      h('input', { type: 'text', value: c.name, placeholder: 'mrn', 'aria-label': 'Column name', spellcheck: 'false', oninput: (e) => { c.name = e.target.value; changed(); } }),
+      h('input', { type: 'text', value: c.field, placeholder: 'PID-3.1', 'aria-label': 'Field or template', spellcheck: 'false', oninput: (e) => { c.field = e.target.value; changed(); } }),
+      h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': `Remove column ${c.name}`, onclick: () => { cols.splice(i, 1); commit(); draw(); } }, '✕'))),
+    h('button', { type: 'button', class: 'btn small', onclick: () => { (model.metadata ??= []).push({ name: '', field: '' }); changed(); draw(); } }, 'Add column'));
+  };
+  draw();
+  return [
+    h('h4', {}, 'Metadata columns'),
+    h('p', { class: 'form-note' }, 'Values saved with every message, shown in the message browser and searchable with meta.name=value. A field path, a map value or a template like ${PID-5.1} ${PID-5.2}.'),
+    box,
+    h('h4', {}, 'Storage'),
+    fields(model, [
+      { key: 'storage.retainDays', label: 'Keep messages for (days)', kind: 'number', placeholder: '30', hint: '0 keeps them forever.' },
+      { key: 'storage.storeContent', label: 'Store message content', kind: 'bool', default: true, hint: 'Off keeps only status and metadata, for channels carrying data you may not retain.' },
+    ], ctx, changed),
+  ];
+}
+
+/**
+ * Renders the form into container. ctx: { channels: [{id, name}], lookups: [name], isNew, selfId }.
+ * onChange is called after every edit with the (mutated) model.
+ */
+export function channelForm(container, model, ctx, onChange, initial = 'general') {
+  let section = initial;
+  const open = { dest: 0 };
+  const nav = h('div', { class: 'form-nav', role: 'tablist', 'aria-label': 'Channel sections' });
+  const body = h('div', { class: 'form-body' });
+  const changed = () => onChange(model);
+  const redraw = () => {
+    fill(nav, SECTIONS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(key === section), onclick: () => { section = key; redraw(); } },
+      label, key === 'destinations' ? h('span', { class: 'n' }, (model.destinations ?? []).length) : null)));
+    const content = {
+      general: () => general(model, ctx, changed),
+      source: () => source(model, ctx, changed, redraw),
+      filter: () => filterSection(model, ctx, changed),
+      destinations: () => destinations(model, ctx, changed, redraw, open),
+      scripts: () => scripts(model, ctx, changed),
+      storage: () => storage(model, ctx, changed),
+    }[section]();
+    fill(body, content);
+  };
+  redraw();
+  fill(container, nav, body);
+  return { show: (s) => { section = s; redraw(); } };
+}
