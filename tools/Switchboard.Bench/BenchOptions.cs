@@ -9,6 +9,7 @@ public sealed record BenchOptions
     public int Warmup { get; init; } = 2_000;
     public IReadOnlyList<string> Scenarios { get; init; } = [Bench.Scenarios.TransformScript];
     public bool Json { get; init; }
+    public bool Help { get; init; }
 
     public const string Usage = """
         Usage: Switchboard.Bench [options]
@@ -18,6 +19,7 @@ public sealed record BenchOptions
           --warmup <n>         messages sent first and not measured (default 2000)
           --scenario <name>    passthrough, transform, transform+script, queued or all (default transform+script)
           --json               print the results as JSON instead of a table
+          --help               show this help
         """;
 
     /// <exception cref="ArgumentException">An option is unknown, missing its value or out of range.</exception>
@@ -34,6 +36,7 @@ public sealed record BenchOptions
                 "--warmup" => options with { Warmup = Number("--warmup", Value(), min: 0) },
                 "--scenario" => options with { Scenarios = ScenarioList(Value()) },
                 "--json" => options with { Json = true },
+                "--help" or "-h" => options with { Help = true },
                 var other => throw new ArgumentException($"Unknown option '{other}'."),
             };
         }

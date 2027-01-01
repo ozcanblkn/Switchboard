@@ -15,6 +15,12 @@ catch (ArgumentException ex)
     return 2;
 }
 
+if (options.Help)
+{
+    Console.WriteLine(BenchOptions.Usage);
+    return 0;
+}
+
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {

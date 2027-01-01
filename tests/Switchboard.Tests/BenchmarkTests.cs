@@ -52,10 +52,32 @@ public class BenchmarkTests
         Assert.Equal(0, o.Warmup);
         Assert.Equal(Scenarios.All, o.Scenarios);
         Assert.True(o.Json);
+        Assert.False(o.Help);
+        Assert.True(BenchOptions.Parse(["--help"]).Help);
         Assert.Throws<ArgumentException>(() => BenchOptions.Parse(["--connections", "0"]));
         Assert.Throws<ArgumentException>(() => BenchOptions.Parse(["--scenario", "fastest"]));
         Assert.Throws<ArgumentException>(() => BenchOptions.Parse(["--messages"]));
         Assert.Throws<ArgumentException>(() => BenchOptions.Parse(["--verbose"]));
+    }
+
+    [Fact]
+    public async Task The_harness_rejects_a_scenario_it_does_not_know()
+    {
+        // Scenarios.Build would otherwise deploy the transform channel and report it under the wrong name
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            BenchmarkHarness.RunAsync("fastest", new BenchOptions { Messages = 1, Warmup = 0 }, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Waiting_for_deliveries_stops_when_cancelled()
+    {
+        // The test run and Ctrl+C in the tool cancel the token; the wait must not hold on for the full drain timeout
+        await using var receiver = new AckingReceiver();
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        var wait = receiver.WaitForAsync(1, TimeSpan.FromMinutes(5), cts.Token);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 
     [Fact]

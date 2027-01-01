@@ -28,14 +28,15 @@ public sealed class AckingReceiver : IAsyncDisposable
 
     public long Received => Interlocked.Read(ref _received);
 
-    /// <summary>Waits until <paramref name="count"/> messages have arrived in total, polling briefly.</summary>
-    public async Task<bool> WaitForAsync(long count, TimeSpan timeout)
+    /// <summary>Waits until <paramref name="count"/> messages have arrived in total, polling briefly. Returns false
+    /// when <paramref name="timeout"/> passes first.</summary>
+    public async Task<bool> WaitForAsync(long count, TimeSpan timeout, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (Received < count)
         {
             if (DateTime.UtcNow > deadline) return false;
-            await Task.Delay(5).ConfigureAwait(false);
+            await Task.Delay(5, ct).ConfigureAwait(false);
         }
         return true;
     }

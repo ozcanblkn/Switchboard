@@ -20,8 +20,10 @@ public static class BenchmarkHarness
 {
     private static readonly TimeSpan DrainTimeout = TimeSpan.FromMinutes(5);
 
+    /// <exception cref="ArgumentException"><paramref name="scenario"/> is not one of <see cref="Scenarios.All"/>.</exception>
     public static async Task<BenchResult> RunAsync(string scenario, BenchOptions options, CancellationToken ct)
     {
+        if (!Scenarios.All.Contains(scenario)) throw new ArgumentException($"Unknown scenario '{scenario}'.", nameof(scenario));
         var dir = Path.Combine(Path.GetTempPath(), "switchboard-bench", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var store = new SqliteMessageStore(Path.Combine(dir, "messages.db"));
@@ -44,7 +46,7 @@ public static class BenchmarkHarness
 
                 // warm-up: JIT, script cache, SQLite page cache and connection pool, TCP connections, then let a queue drain
                 await DriveAsync(clients, options.Warmup, firstSequence: 0, latencies: null, ct).ConfigureAwait(false);
-                if (!await receiver.WaitForAsync(options.Warmup, DrainTimeout).ConfigureAwait(false))
+                if (!await receiver.WaitForAsync(options.Warmup, DrainTimeout, ct).ConfigureAwait(false))
                     throw new TimeoutException("The receiver did not get the warm-up messages.");
 
                 var latencies = new long[options.Messages];
@@ -56,7 +58,7 @@ public static class BenchmarkHarness
                 if (scenario == Scenarios.Queued)
                 {
                     // ACKs only say the message is stored; delivery finishes when the queue worker has sent everything
-                    if (!await receiver.WaitForAsync(options.Warmup + options.Messages, DrainTimeout).ConfigureAwait(false))
+                    if (!await receiver.WaitForAsync(options.Warmup + options.Messages, DrainTimeout, ct).ConfigureAwait(false))
                         throw new TimeoutException($"The queue did not drain within {DrainTimeout.TotalMinutes} minutes.");
                     drain = Stopwatch.GetElapsedTime(started).TotalSeconds;
                 }
