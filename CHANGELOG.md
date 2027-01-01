@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 
-- Channel definitions, channel exports and alert rules returned to non-administrators have passwords, API keys, tokens, authorization headers, connection string passwords and URL credentials redacted. HTTP destination endpoints in status and logs no longer include URL credentials.
+- Channel definitions, channel exports and alert rules returned to non-administrators have passwords, API keys, tokens, authorization headers, connection string passwords, URL credentials and the paths of alert webhook URLs redacted. HTTP destination endpoints in status and logs no longer include URL credentials.
 
 ## [0.1.0] - 2027-01-01
 
