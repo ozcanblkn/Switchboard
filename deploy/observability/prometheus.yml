@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Switchboard's own /metrics: message totals by status, queue depth, channel state, time since the last message.
+  # Point the target at wherever Switchboard runs; host.docker.internal is the machine running Docker.
+  - job_name: switchboard
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:8080"]

@@ -261,6 +261,17 @@ Rules live in `config/alerts.json` and reload like channels. The console lists t
 
 Errors within the throttle window are counted and reported together. Queue and inactivity alerts send one notice when the condition starts, a reminder per throttle window while it lasts, and a "resolved" notice when it clears. E-mail uses `Switchboard:Smtp` (`Host`, `Port`, `Security`, `Username`, `Password`, `From`).
 
+### Traces and metrics
+
+Switchboard can export OpenTelemetry traces and metrics over OTLP. Every message gets a span with a child span for each filter and transformer stage and each send attempt. A message routed to another channel stays in the same trace, and an HTTP source continues the caller's `traceparent`. The console shows each message's trace id and can link it to your trace viewer.
+
+```jsonc
+"Telemetry": { "Enabled": true, "OtlpEndpoint": "http://localhost:4317",
+               "TraceUrlTemplate": "http://localhost:16686/trace/{traceId}" }
+```
+
+Telemetry is off by default and costs nothing while it is off. `deploy/observability` runs an OpenTelemetry Collector, Jaeger, Prometheus and Grafana with a ready-made Switchboard dashboard. [docs/observability.md](docs/observability.md) lists every span, attribute and metric.
+
 ## If you know Mirth Connect
 
 | Mirth Connect | Switchboard |
@@ -307,6 +318,7 @@ src/Switchboard.Server          Host, REST API, auth, metrics, web console (vani
 tests/Switchboard.Tests         Unit, pipeline, scripting and in-memory server tests.
 samples/config                  Channels, templates and lookups that run out of the box.
 docs/                           Architecture, decision records, screenshots.
+deploy/observability            Collector, Jaeger, Prometheus and Grafana for local tracing and dashboards.
 ```
 
 Read [docs/architecture.md](docs/architecture.md) for the message lifecycle, threading model and storage schema, and [docs/adr](docs/adr) for the reasoning behind the main design choices.

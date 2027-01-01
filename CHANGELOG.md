@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- OpenTelemetry traces and metrics: a span per message with child spans for each stage and send attempt, trace context carried across channels and HTTP, pipeline counters and histograms, OTLP export, trace links in the console, and a Jaeger, Prometheus and Grafana stack in `deploy/observability`.
+
 ## [0.1.0] - 2027-01-01
 
 First public release.
