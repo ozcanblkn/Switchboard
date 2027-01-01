@@ -481,10 +481,6 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
-# OpenBedside runtime data (persisted outbound HL7 queue)
-src/OpenBedside.Gateway/data/
-data/
-
 # Switchboard runtime output
 .data/
 **/out/
