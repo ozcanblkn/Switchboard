@@ -1,0 +1,680 @@
+using Switchboard.Channels;
+using Switchboard.Migration;
+
+namespace Switchboard.Tests;
+
+/// <summary>The importer against hand-written, synthetic Mirth exports (see Fixtures/) and small inline channels.</summary>
+public sealed class MirthImportTests
+{
+    // the file reader fixture uses windows-1254, which .NET knows only with the code page provider the server registers
+    static MirthImportTests() => System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+
+    internal static string Fixture(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+
+    private static readonly Lazy<MirthImportResult> Adt = new(() => MirthImporter.Import(Fixture("mirth-adt-channel.xml")));
+    private static readonly Lazy<MirthImportResult> Server = new(() => MirthImporter.Import(Fixture("mirth-server-export.xml")));
+
+    private static ImportedChannel AdtChannel => Adt.Value.Channels.Single();
+    private static ChannelDefinition AdtDefinition => AdtChannel.Definition!;
+    private static ImportedChannel ServerChannel(string id) => Server.Value.Channels.Single(c => c.Id == id);
+
+    private static ImportFinding Finding(ImportedChannel channel, FindingLevel level, string element, string text) =>
+        Assert.Single(channel.Findings, f => f.Level == level && f.Element == element && f.Message.Contains(text, StringComparison.Ordinal));
+
+    // ---------------------------------------------------------------- single channel export
+
+    [Fact]
+    public void Single_channel_export_keeps_name_description_and_state()
+    {
+        Assert.Equal("north-adt-inbound", AdtChannel.Id);
+        Assert.Equal("6a1f0c52-3b7e-4d1a-9c55-0f4e2b7d9a11", AdtChannel.MirthId);
+        Assert.Equal("NORTH ADT Inbound", AdtDefinition.Name);
+        Assert.Equal("Admissions from the NORTH patient administration system.", AdtDefinition.Description);
+        Assert.True(AdtDefinition.Enabled);
+        Assert.Equal(DataType.Hl7v2, AdtDefinition.DataType);
+        Assert.Empty(Adt.Value.Findings);
+    }
+
+    [Fact]
+    public void Tcp_listener_in_mllp_mode_becomes_an_mllp_source()
+    {
+        var source = Assert.IsType<MllpSource>(AdtDefinition.Source);
+        Assert.Equal(6681, source.Port);
+        Assert.Equal("0.0.0.0", source.Host);
+        Assert.Equal("iso-8859-1", source.Encoding);
+        Assert.Equal(20, source.MaxConnections);
+        Assert.Equal(ResponseMode.AfterProcessing, source.Response);
+        Assert.Null(source.RespondFrom);
+    }
+
+    [Fact]
+    public void Rule_builder_rules_become_declarative_filter_rules()
+    {
+        var filter = AdtDefinition.Filter!;
+        Assert.Equal(FilterMode.All, filter.Mode);
+        var declarative = filter.Rules.Where(r => r.Op != FilterOperator.Script)
+            .Select(r => (r.Name, r.Field, r.Op, r.Value, Values: r.Values is null ? null : string.Join(",", r.Values), r.Negate));
+        Assert.Equal(
+        [
+            ("ADT only", "MSH-9.1", FilterOperator.Equals, "ADT", null, false),
+            ("Admit, transfer, update", "MSH-9.2", FilterOperator.In, null, "A01,A02,A08", false),
+            ("Has MRN", "PID-3.1", FilterOperator.Exists, null, null, false),
+            ("Not a test patient", "PID-5.1", FilterOperator.Contains, "TEST", null, true),
+            ("Not from the training ward", "PV1-3.1", FilterOperator.NotEquals, "TRAIN", null, false),
+            ("No merge marker", "MRG-1.1", FilterOperator.NotExists, null, null, false),
+            ("Inpatient wards", "PV1-2", FilterOperator.Contains, "I", null, false),
+        ], declarative);
+    }
+
+    [Fact]
+    public void Rules_on_other_expressions_become_script_rules_and_disabled_rules_are_dropped()
+    {
+        var rule = AdtDefinition.Filter!.Rules.Single(r => r.Op == FilterOperator.Script);
+        Assert.Equal("Known facility", rule.Name);
+        Assert.Equal("var value = String($('facility'));\nreturn ['NORTH'].some(function (v) { return value == v; });", rule.Script);
+        Finding(AdtChannel, FindingLevel.Info, "source filter rule 8 'Known facility'", "converted to a script rule");
+
+        Assert.DoesNotContain(AdtDefinition.Filter.Rules, r => r.Name == "Old rule");
+        Finding(AdtChannel, FindingLevel.Info, "source filter rule 9 'Old rule'", "disabled in Mirth");
+    }
+
+    [Fact]
+    public void Mapper_and_message_builder_steps_become_declarative_steps()
+    {
+        var steps = AdtDefinition.Transformer;
+
+        var toMap = Assert.IsType<ToMapStep>(steps[0]);
+        Assert.Equal(("Keep MRN", "mrn", "PID-3.1", "channel"), (toMap.Name, toMap.Key, toMap.Field, toMap.Map));
+
+        // a default value needs code: the mapper becomes a script that writes to the right map
+        var withDefault = Assert.IsType<ScriptStep>(steps[1]);
+        Assert.Equal("Ward or unknown", withDefault.Name);
+        Assert.Contains("var value = msg.get('PV1-3.1');", withDefault.Code, StringComparison.Ordinal);
+        Assert.Contains("value = 'UNKNOWN';", withDefault.Code, StringComparison.Ordinal);
+        Assert.EndsWith("globalChannelMap.put('ward', value);", withDefault.Code, StringComparison.Ordinal);
+
+        var set = Assert.IsType<SetStep>(steps[2]);
+        Assert.Equal(("Receiving application", "MSH-5", "EMR"), (set.Name, set.Field, set.Value));
+
+        var copy = Assert.IsType<CopyStep>(steps[3]);
+        Assert.Equal(("Copy ward", "PV1-3.1", "PV1-3.9"), (copy.Name, copy.From, copy.To));
+
+        // replacements on the field itself: one replace step, still disabled like in Mirth
+        var replace = Assert.IsType<ReplaceStep>(steps[4]);
+        Assert.Equal(("Strip dashes from phone", "PID-13.1", "-", "", false), (replace.Name, replace.Field, replace.Pattern, replace.Replacement, replace.Enabled));
+
+        var fromMap = Assert.IsType<SetStep>(steps[5]);
+        Assert.Equal(("PV1-7.1", "${attending}"), (fromMap.Field, fromMap.Value));
+    }
+
+    [Fact]
+    public void JavaScript_steps_are_rewritten_and_remaining_e4x_is_listed()
+    {
+        var script = Assert.IsType<ScriptStep>(AdtDefinition.Transformer[6]);
+        Assert.Equal("Normalise sex and notes", script.Name);
+        Assert.Contains("var sex = msg.get('PID-8');", script.Code, StringComparison.Ordinal);
+        Assert.Contains("msg.set('PID-8', 'F');", script.Code, StringComparison.Ordinal);
+        Assert.Contains("channelMap.put('sex', sex);", script.Code, StringComparison.Ordinal);
+        Assert.Contains("i < msg.count('OBX')", script.Code, StringComparison.Ordinal);
+        Assert.Contains("msg.get('OBX[' + (i + 1) + ']-3.1')", script.Code, StringComparison.Ordinal);
+        Assert.Contains("for each (var nte in msg.NTE)", script.Code, StringComparison.Ordinal);
+
+        const string element = "source transformer step 7 'Normalise sex and notes'";
+        Finding(AdtChannel, FindingLevel.Info, element, "5 E4X expressions were rewritten");
+        Finding(AdtChannel, FindingLevel.Manual, element, "line 10: for each (var nte in msg.NTE)");
+    }
+
+    [Fact]
+    public void Unsupported_step_types_are_left_out_with_a_manual_finding()
+    {
+        Assert.Equal(7, AdtDefinition.Transformer.Count);
+        Finding(AdtChannel, FindingLevel.Manual, "source transformer step 8 'Legacy XSLT'", "XsltStep step type is not supported");
+    }
+
+    [Fact]
+    public void Tcp_sender_becomes_mllp_with_queue_timeout_and_response_transformer()
+    {
+        var emr = Assert.IsType<MllpDestination>(AdtDefinition.Destinations[0]);
+        Assert.Equal(("EMR", "emr.north.example", 6670), (emr.Name, emr.Host, emr.Port));
+        Assert.True(emr.RequireAck);
+        Assert.True(emr.KeepConnectionOpen);
+        Assert.Equal(20, emr.TimeoutSeconds);
+        Assert.Equal(new QueueSettings { Mode = QueueMode.OnFailure, RetryIntervalSeconds = 15, MaxRetries = 0 }, emr.Queue);
+        var ack = Assert.IsType<ToMapStep>(Assert.Single(emr.ResponseTransformer));
+        Assert.Equal(("emrAck", "MSA-1", "response"), (ack.Key, ack.Field, ack.Map));
+    }
+
+    [Fact]
+    public void Http_sender_keeps_method_headers_and_translates_velocity_variables()
+    {
+        var http = Assert.IsType<HttpDestination>(AdtDefinition.Destinations[1]);
+        Assert.Equal("https://index.north.example/api/patients/${mrn}?at=${date:yyyyMMddHHmmss}", http.Url);
+        Assert.Equal("PUT", http.Method);
+        Assert.Equal("application/json", http.ContentType);
+        Assert.Equal("switchboard-import", http.Headers["X-Source"]);
+        Assert.Equal("${channelId}", http.Headers["X-Channel"]);
+        Assert.Equal(45, http.TimeoutSeconds);
+        Assert.Equal(QueueMode.Always, http.Queue.Mode);
+        Assert.Equal(30, http.Queue.RetryIntervalSeconds);
+        Assert.Equal(DataType.Json, http.OutboundDataType);
+
+        var rule = Assert.Single(http.Filter!.Rules);
+        Assert.Equal(FilterOperator.Script, rule.Op);
+        Assert.StartsWith("var event = msg.get('MSH-9.2');", rule.Script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void File_writer_becomes_a_file_destination_and_keeps_being_disabled()
+    {
+        var file = Assert.IsType<FileDestination>(AdtDefinition.Destinations[2]);
+        Assert.False(file.Enabled);
+        Assert.Equal("/var/north/audit", file.Directory);
+        Assert.Equal("${date:yyyyMMdd}-${messageId}.hl7", file.FileName);
+        Assert.True(file.Append);
+        Assert.Equal(QueueMode.Never, file.Queue.Mode);
+    }
+
+    [Fact]
+    public void JavaScript_writer_becomes_a_script_destination_and_retries_go_through_the_queue()
+    {
+        var script = Assert.IsType<ScriptDestination>(AdtDefinition.Destinations[3]);
+        Assert.Equal("var bed = msg.get('PV1-3.3');\nglobalChannelMap.put('lastBed', bed);\nreturn 'bed ' + bed;", script.Code);
+        // two retries without a queue are three attempts in all
+        Assert.Equal(new QueueSettings { Mode = QueueMode.OnFailure, RetryIntervalSeconds = 5, MaxRetries = 3 }, script.Queue);
+        Finding(AdtChannel, FindingLevel.Info, "destination 'Bed board' (JavaScript Writer)", "3 attempts in all");
+    }
+
+    [Fact]
+    public void Channel_scripts_are_copied_empty_ones_dropped_and_mirth_apis_flagged()
+    {
+        Assert.Null(AdtDefinition.Preprocessor);
+        Assert.Null(AdtDefinition.Postprocessor);
+        Assert.Equal("globalChannelMap.remove('deployedAt');", AdtDefinition.UndeployScript);
+        Assert.Contains("DatabaseConnectionFactory.createDatabaseConnection", AdtDefinition.DeployScript, StringComparison.Ordinal);
+        Finding(AdtChannel, FindingLevel.Manual, "deploy script", "Uses DatabaseConnectionFactory, DateUtil");
+    }
+
+    [Fact]
+    public void Custom_metadata_columns_and_pruning_are_kept()
+    {
+        var column = Assert.Single(AdtDefinition.Metadata);
+        Assert.Equal(("mrn", "${mrn}"), (column.Name, column.Field));
+        Assert.Equal(45, AdtDefinition.Storage.RetainDays);
+        Assert.True(AdtDefinition.Storage.StoreContent);
+        Finding(AdtChannel, FindingLevel.Info, "storage", "content after 15 days");
+    }
+
+    [Fact]
+    public void The_validator_catches_what_the_rewrite_could_not_fix()
+    {
+        var errors = MirthImportReport.Validate([AdtDefinition], [])[AdtDefinition.Id];
+
+        Assert.Equal("transformer[6].code: Line 10: Unexpected identifier 'each'", Assert.Single(errors));
+    }
+
+    // ---------------------------------------------------------------- server export
+
+    [Fact]
+    public void Server_export_converts_every_channel_once_and_reports_what_is_left()
+    {
+        Assert.Equal(["lab-results-router", "lab-archive", "outbox-poller", "inbound-files", "sftp-pickup", "census-poller", "imaging-gateway"],
+            Server.Value.Channels.Select(c => c.Id));
+        Assert.Equal(["code templates", "alerts", "configuration map"], Server.Value.Findings.Select(f => f.Element));
+        Assert.Equal([FindingLevel.Manual, FindingLevel.Manual, FindingLevel.Warning], Server.Value.Findings.Select(f => f.Level));
+    }
+
+    [Fact]
+    public void Http_listener_becomes_an_http_source_responding_from_a_destination()
+    {
+        var channel = ServerChannel("lab-results-router");
+        var source = Assert.IsType<HttpSource>(channel.Definition!.Source);
+        Assert.Equal("lab/results", source.Path);
+        Assert.Equal("application/hl7-v2", source.ResponseContentType);
+        Assert.Equal("Results table", source.RespondFrom);
+        Finding(channel, FindingLevel.Info, "source (HTTP Listener)", "/in/lab/results, not on port 8090");
+        Finding(channel, FindingLevel.Manual, "source (HTTP Listener)", "required authentication");
+        Assert.Equal(FilterMode.Any, channel.Definition.Filter!.Mode);
+    }
+
+    [Fact]
+    public void Channel_writer_targets_are_resolved_within_the_export()
+    {
+        var channel = ServerChannel("lab-results-router");
+        var destinations = channel.Definition!.Destinations;
+        Assert.Equal(["To archive", "Results table", "Critical e-mail", "Research feed"], destinations.Select(d => d.Name));
+
+        Assert.Equal("lab-archive", Assert.IsType<ChannelDestination>(destinations[0]).ChannelId);
+        Assert.Equal(QueueMode.Always, destinations[0].Queue.Mode);
+
+        var unknown = Assert.IsType<ChannelDestination>(destinations[3]);
+        Assert.Equal("9f9f9f9f-2222-4222-8222-000000000099", unknown.ChannelId);
+        Finding(channel, FindingLevel.Manual, "destination 'Research feed' (Channel Writer)", "is not in this export");
+        Finding(channel, FindingLevel.Warning, "destination 'Research feed' (Channel Writer)", "map variables");
+        Finding(channel, FindingLevel.Manual, "destination 'Legacy SOAP' (Web Service Sender)", "left out");
+    }
+
+    [Fact]
+    public void Database_writer_gets_a_connection_string_named_parameters_and_no_password()
+    {
+        var channel = ServerChannel("lab-results-router");
+        var db = Assert.IsType<DatabaseDestination>(channel.Definition!.Destinations[1]);
+        Assert.Equal(DatabaseDriver.SqlServer, db.Driver);
+        Assert.Equal("Server=sql01.north.example,1433;Database=LabResults;Application Name=mirth;User Id=lab_writer;Password=${env:LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD}", db.ConnectionString);
+        Assert.Equal("INSERT INTO results (mrn, message_id, body) VALUES (@mrn, @messageId, @p3)", db.Statement);
+        Assert.Equal(new Dictionary<string, string> { ["mrn"] = "${mrn}", ["messageId"] = "${messageId}", ["p3"] = "${message.rawData}" }, db.Parameters);
+        Assert.Equal(new QueueSettings { Mode = QueueMode.OnFailure, RetryIntervalSeconds = 5, MaxRetries = 4 }, db.Queue);
+
+        Finding(channel, FindingLevel.Manual, "destination 'Results table' (Database Writer)", "${message.rawData} cannot be resolved");
+        Finding(channel, FindingLevel.Warning, "destination 'Results table' (Database Writer)", "LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD");
+        Finding(channel, FindingLevel.Info, "destination 'Results table' transformer step 1 'mrn'", "connector map");
+        Assert.DoesNotContain("not-a-real-password", Switchboard.Channels.ChannelJson.Serialize(channel.Definition), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Smtp_sender_becomes_an_smtp_destination()
+    {
+        var channel = ServerChannel("lab-results-router");
+        var smtp = Assert.IsType<SmtpDestination>(channel.Definition!.Destinations[2]);
+        Assert.Equal(("smtp.north.example", 587, SmtpSecurity.StartTls), (smtp.Host, smtp.Port, smtp.Security));
+        Assert.Equal(("lab-alerts", "${env:LAB_RESULTS_ROUTER_DEST_CRITICAL_E_MAIL_PASSWORD}"), (smtp.Username, smtp.Password));
+        Assert.Equal(("switchboard@north.example", "lab-on-call@north.example", "Critical result for ${mrn}"), (smtp.From, smtp.To, smtp.Subject));
+        Assert.Null(smtp.Body);
+        Assert.Null(smtp.Cc);
+        Assert.Equal(5, smtp.TimeoutSeconds);
+        Finding(channel, FindingLevel.Warning, "destination 'Critical e-mail' (SMTP Sender)", "BCC");
+        Finding(channel, FindingLevel.Info, "destination 'Critical e-mail' (SMTP Sender)", "retried 2 times before queueing");
+    }
+
+    [Fact]
+    public void Channel_reader_disabled_channel_and_sftp_writer()
+    {
+        var channel = ServerChannel("lab-archive");
+        var definition = channel.Definition!;
+        Assert.IsType<ChannelSource>(definition.Source);
+        Assert.False(definition.Enabled);
+        Assert.False(definition.Storage.StoreContent);
+
+        var sftp = Assert.IsType<SftpDestination>(Assert.Single(definition.Destinations));
+        Assert.Equal(("sftp.north.example", 2222, "archiver"), (sftp.Connection.Host, sftp.Connection.Port, sftp.Connection.Username));
+        Assert.Equal("${env:LAB_ARCHIVE_DEST_PARTNER_SFTP_PASSWORD}", sftp.Connection.Password);
+        Assert.True(sftp.Connection.TrustAnyHostKey);
+        Assert.Equal("/archive/lab", sftp.Directory);
+        Assert.Equal("${messageId}.hl7", sftp.FileName);
+
+        Finding(channel, FindingLevel.Manual, "destination 'Warehouse' (Database Writer)", "not supported; the destination was left out");
+        Finding(channel, FindingLevel.Warning, "destination 'Warehouse' (Database Writer)", "no driver for 'oracle'");
+        // disabled already, so the stopped initial state needs no warning
+        Assert.DoesNotContain(channel.Findings, f => f.Element == "channel");
+    }
+
+    [Fact]
+    public void Database_reader_polls_with_a_converted_update_statement()
+    {
+        var channel = ServerChannel("outbox-poller");
+        var source = Assert.IsType<DatabaseSource>(channel.Definition!.Source);
+        Assert.Equal(DatabaseDriver.Postgres, source.Driver);
+        Assert.Equal("Database=interface;Host=pg.north.example;Port=5433;SSL Mode=Require;Application Name=mirth;Username=poller;Password=${env:OUTBOX_POLLER_SOURCE_PASSWORD}", source.ConnectionString);
+        Assert.Equal("SELECT id, hl7 FROM outbox WHERE sent = false ORDER BY id", source.Query);
+        Assert.Equal("UPDATE outbox SET sent = true WHERE id = @id", source.AfterRead);
+        Assert.Equal(15, source.PollSeconds);
+        // rows arrive as JSON objects, not Mirth's XML
+        Assert.Equal(DataType.Json, channel.Definition.DataType);
+        Finding(channel, FindingLevel.Warning, "source (Database Reader)", "delivered each row as XML");
+
+        var lis = Assert.IsType<MllpDestination>(Assert.Single(channel.Definition.Destinations));
+        Assert.False(lis.RequireAck);
+        Assert.Equal(DataType.Hl7v2, lis.OutboundDataType);
+        Finding(channel, FindingLevel.Manual, "destination 'To lab system' (TCP Sender)", "custom template (${message.rawData})");
+    }
+
+    [Fact]
+    public void Local_file_reader_becomes_a_file_source()
+    {
+        var channel = ServerChannel("inbound-files");
+        var source = Assert.IsType<FileSource>(channel.Definition!.Source);
+        Assert.Equal(("/var/north/inbound", "*.hl7", 2, 4), (source.Directory, source.Pattern, source.PollSeconds, source.MinAgeSeconds));
+        Assert.Equal("/var/north/errors", source.ErrorDirectory);
+        Assert.Equal("windows-1254", source.Encoding);
+        Assert.True(source.SplitBatch);
+        // Mirth left files where they were; deleting them would lose data, so they are moved aside
+        Assert.Equal("/var/north/inbound/processed", source.MoveTo);
+        Finding(channel, FindingLevel.Warning, "source (File Reader)", "left read files in place");
+    }
+
+    [Fact]
+    public void Sftp_file_reader_becomes_an_sftp_source_with_key_authentication()
+    {
+        var channel = ServerChannel("sftp-pickup");
+        var source = Assert.IsType<SftpSource>(channel.Definition!.Source);
+        Assert.Equal(("partner.north.example", 22, "north"), (source.Connection.Host, source.Connection.Port, source.Connection.Username));
+        Assert.Equal("/opt/keys/north_pickup", source.Connection.PrivateKeyPath);
+        Assert.Equal("${env:SFTP_PICKUP_SOURCE_KEY_PASSWORD}", source.Connection.PrivateKeyPassphrase);
+        Assert.Null(source.Connection.Password);
+        Assert.False(source.Connection.TrustAnyHostKey);
+        Assert.Equal(("/outgoing", "/outgoing/done", 60, 0), (source.Directory, source.MoveTo, source.PollSeconds, source.MinAgeSeconds));
+        Assert.Equal("*", source.Pattern);
+
+        Finding(channel, FindingLevel.Manual, "source (File Reader)", "is a regular expression");
+        Finding(channel, FindingLevel.Manual, "source (File Reader)", "hostKeyFingerprint");
+        Finding(channel, FindingLevel.Warning, "source (File Reader)", "polled on a schedule (time)");
+    }
+
+    [Fact]
+    public void JavaScript_reader_becomes_a_script_source()
+    {
+        var channel = ServerChannel("census-poller");
+        var source = Assert.IsType<ScriptSource>(channel.Definition!.Source);
+        Assert.Equal(60, source.PollSeconds);
+        Assert.StartsWith("var count = globalChannelMap.get('census') || 0;\nglobalChannelMap.put('census', count + 1);", source.Code, StringComparison.Ordinal);
+        Assert.Equal(DataType.Raw, channel.Definition.DataType);
+    }
+
+    [Fact]
+    public void A_source_switchboard_does_not_have_means_no_definition()
+    {
+        var channel = ServerChannel("imaging-gateway");
+        Assert.Null(channel.Definition);
+        Finding(channel, FindingLevel.Manual, "source (DICOM Listener)", "was not converted");
+    }
+
+    [Fact]
+    public void Only_the_channel_missing_a_host_key_fails_validation()
+    {
+        var definitions = Server.Value.Channels.Select(c => c.Definition).OfType<ChannelDefinition>();
+        var invalid = MirthImportReport.Validate(definitions, []).Where(v => v.Value.Count > 0).ToList();
+
+        var (id, errors) = Assert.Single(invalid);
+        Assert.Equal("sftp-pickup", id);
+        Assert.Contains("hostKeyFingerprint is required", Assert.Single(errors), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_text_report_lists_findings_by_channel_with_a_summary()
+    {
+        var definitions = Server.Value.Channels.Select(c => c.Definition).OfType<ChannelDefinition>();
+        var report = MirthImportReport.Format(Server.Value, MirthImportReport.Validate(definitions, []));
+
+        Assert.Contains("Lab Results Router  ->  lab-results-router.json", report, StringComparison.Ordinal);
+        Assert.Contains("Imaging Gateway  (not converted)", report, StringComparison.Ordinal);
+        Assert.Contains("  manual   source (DICOM Listener): ", report, StringComparison.Ordinal);
+        Assert.Contains("  invalid  source.connection.hostKeyFingerprint", report, StringComparison.Ordinal);
+        Assert.Contains("6 of 7 channels converted", report, StringComparison.Ordinal);
+        Assert.Contains("1 channel does not pass validation yet.", report, StringComparison.Ordinal);
+    }
+
+    // ---------------------------------------------------------------- inline channels
+
+    private static string Channel(string name, string transport, string properties, string destinations = "", string filter = "",
+        string transformer = "", string extra = "", string dataType = "HL7V2") => $"""
+        <channel version="4.4.0">
+          <id>{Guid.NewGuid()}</id>
+          <name>{name}</name>
+          <sourceConnector version="4.4.0">
+            <metaDataId>0</metaDataId>
+            <properties>{properties}</properties>
+            <transformer><elements>{transformer}</elements><inboundDataType>{dataType}</inboundDataType><outboundDataType>{dataType}</outboundDataType></transformer>
+            <filter>{filter}</filter>
+            <transportName>{transport}</transportName>
+          </sourceConnector>
+          <destinationConnectors>{destinations}</destinationConnectors>
+          {extra}
+        </channel>
+        """;
+
+    private static string Listener(int port = 6661, string response = "Auto-generate (Destinations completed)", bool afterProcessing = true) => $"""
+        <listenerConnectorProperties><host>0.0.0.0</host><port>{port}</port></listenerConnectorProperties>
+        <sourceConnectorProperties><responseVariable>{response}</responseVariable><respondAfterProcessing>{afterProcessing.ToString().ToLowerInvariant()}</respondAfterProcessing></sourceConnectorProperties>
+        <transmissionModeProperties><pluginPointName>MLLP</pluginPointName></transmissionModeProperties>
+        """;
+
+    private static string ScriptDestination(string name, string queue = "<queueEnabled>false</queueEnabled>", int id = 1, string script = "return 'ok';") => $"""
+        <connector>
+          <metaDataId>{id}</metaDataId>
+          <name>{name}</name>
+          <properties><destinationConnectorProperties>{queue}</destinationConnectorProperties><script>{script}</script></properties>
+          <transportName>JavaScript Writer</transportName>
+          <enabled>true</enabled>
+        </connector>
+        """;
+
+    private static ImportedChannel One(string xml) => MirthImporter.Import(xml).Channels.Single();
+
+    [Theory]
+    [InlineData("None", true, ResponseMode.None, null)]
+    [InlineData("Auto-generate (Before processing)", true, ResponseMode.OnReceive, null)]
+    [InlineData("Auto-generate (Destinations completed)", false, ResponseMode.OnReceive, null)]
+    [InlineData("Auto-generate (After source transformer)", true, ResponseMode.AfterProcessing, null)]
+    [InlineData("Auto-generate (Destinations completed)", true, ResponseMode.AfterProcessing, null)]
+    [InlineData("d1", true, ResponseMode.AfterProcessing, "Reply")]
+    [InlineData("Postprocessor", true, ResponseMode.AfterProcessing, "postprocessor")]
+    public void Response_settings_map_to_response_and_respond_from(string variable, bool afterProcessing, ResponseMode mode, string? respondFrom)
+    {
+        var channel = One(Channel("Responses", "TCP Listener", Listener(response: variable, afterProcessing: afterProcessing), ScriptDestination("Reply"),
+            extra: "<postprocessingScript>return responseMap.get('Reply');</postprocessingScript>"));
+
+        Assert.Equal(mode, channel.Definition!.Source.Response);
+        Assert.Equal(respondFrom, channel.Definition.Source.RespondFrom);
+    }
+
+    [Fact]
+    public void Responding_with_a_response_map_entry_adds_a_postprocessor()
+    {
+        var channel = One(Channel("Custom reply", "TCP Listener", Listener(response: "customAck"), ScriptDestination("Reply")));
+
+        Assert.Equal("postprocessor", channel.Definition!.Source.RespondFrom);
+        Assert.Equal("return responseMap.get('customAck');", channel.Definition.Postprocessor);
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Theory]
+    [InlineData(false, false, 0, QueueMode.Never, 0)]
+    [InlineData(false, false, 4, QueueMode.OnFailure, 5)]
+    [InlineData(true, true, 0, QueueMode.OnFailure, 0)]
+    [InlineData(true, true, 3, QueueMode.OnFailure, 0)]
+    [InlineData(true, false, 0, QueueMode.Always, 0)]
+    public void Queue_settings_map_to_queue_mode_and_retries(bool queueEnabled, bool sendFirst, int retries, QueueMode mode, int maxRetries)
+    {
+        var queue = $"<queueEnabled>{queueEnabled.ToString().ToLowerInvariant()}</queueEnabled><sendFirst>{sendFirst.ToString().ToLowerInvariant()}</sendFirst><retryCount>{retries}</retryCount><retryIntervalMillis>2500</retryIntervalMillis>";
+        var destination = One(Channel("Queues", "Channel Reader", "", ScriptDestination("Out", queue))).Definition!.Destinations.Single();
+
+        Assert.Equal(new QueueSettings { Mode = mode, MaxRetries = maxRetries, RetryIntervalSeconds = 3 }, destination.Queue);
+    }
+
+    [Theory]
+    [InlineData("HL7V2", DataType.Hl7v2)]
+    [InlineData("JSON", DataType.Json)]
+    [InlineData("XML", DataType.Xml)]
+    [InlineData("RAW", DataType.Raw)]
+    [InlineData("DELIMITED", DataType.Raw)]
+    public void Data_types_map_to_the_channel_data_type(string mirth, DataType expected)
+    {
+        var channel = One(Channel("Types", "Channel Reader", "", ScriptDestination("Out"), dataType: mirth));
+
+        Assert.Equal(expected, channel.Definition!.DataType);
+        Assert.Equal(mirth == "DELIMITED", channel.Findings.Any(f => f.Level == FindingLevel.Warning && f.Message.Contains("DELIMITED", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Mixed_and_or_rules_are_combined_with_and_and_flagged()
+    {
+        const string filter = """
+            <elements>
+              <com.mirth.connect.plugins.rulebuilder.RuleBuilderRule><name>a</name><sequenceNumber>0</sequenceNumber><operator>NONE</operator><field>msg['MSH']['MSH.3'].toString()</field><condition>EXISTS</condition><values/></com.mirth.connect.plugins.rulebuilder.RuleBuilderRule>
+              <com.mirth.connect.plugins.rulebuilder.RuleBuilderRule><name>b</name><sequenceNumber>1</sequenceNumber><operator>AND</operator><field>msg['MSH']['MSH.4'].toString()</field><condition>EXISTS</condition><values/></com.mirth.connect.plugins.rulebuilder.RuleBuilderRule>
+              <com.mirth.connect.plugins.rulebuilder.RuleBuilderRule><name>c</name><sequenceNumber>2</sequenceNumber><operator>OR</operator><field>msg['MSH']['MSH.5'].toString()</field><condition>EXISTS</condition><values/></com.mirth.connect.plugins.rulebuilder.RuleBuilderRule>
+            </elements>
+            """;
+        var channel = One(Channel("Mixed", "Channel Reader", "", ScriptDestination("Out"), filter: filter));
+
+        Assert.Equal(FilterMode.All, channel.Definition!.Filter!.Mode);
+        Assert.Equal(3, channel.Definition.Filter.Rules.Count);
+        Finding(channel, FindingLevel.Manual, "source filter", "mix AND and OR");
+    }
+
+    [Fact]
+    public void Rules_with_several_contains_values_become_scripts_and_e4x_script_rules_are_flagged()
+    {
+        const string filter = """
+            <elements>
+              <com.mirth.connect.plugins.rulebuilder.RuleBuilderRule><name>Wards</name><sequenceNumber>0</sequenceNumber><operator>NONE</operator><field>msg['PV1']['PV1.3']['PV1.3.1'].toString()</field><condition>CONTAINS</condition><values><string>'ICU'</string><string>'CCU'</string></values></com.mirth.connect.plugins.rulebuilder.RuleBuilderRule>
+              <com.mirth.connect.plugins.javascriptrule.JavaScriptRule><name>Has notes</name><sequenceNumber>1</sequenceNumber><operator>AND</operator><script>return msg['NTE'].length() &gt; 0 &amp;&amp; msg.children().length() &gt; 2;</script></com.mirth.connect.plugins.javascriptrule.JavaScriptRule>
+            </elements>
+            """;
+        var channel = One(Channel("Contains", "Channel Reader", "", ScriptDestination("Out"), filter: filter));
+        var rules = channel.Definition!.Filter!.Rules;
+
+        Assert.Equal("var value = String(msg.get('PV1-3.1'));\nreturn ['ICU', 'CCU'].some(function (v) { return value.indexOf(v) >= 0; });", rules[0].Script);
+        Assert.Equal("return msg.count('NTE') > 0 && msg.children().length() > 2;", rules[1].Script);
+        Finding(channel, FindingLevel.Manual, "source filter rule 2 'Has notes'", "line 1: return msg.count('NTE')");
+    }
+
+    [Fact]
+    public void Message_builder_with_replacements_becomes_set_and_replace_steps()
+    {
+        const string steps = """
+            <com.mirth.connect.plugins.messagebuilder.MessageBuilderStep>
+              <name>Facility</name><sequenceNumber>0</sequenceNumber><enabled>true</enabled>
+              <messageSegment>msg['MSH']['MSH.4']['MSH.4.1']</messageSegment>
+              <mapping>'NORTH-MAIN'</mapping><defaultValue></defaultValue>
+              <replacements><org.apache.commons.lang3.tuple.ImmutablePair><left>'-MAIN'</left><right>''</right></org.apache.commons.lang3.tuple.ImmutablePair></replacements>
+            </com.mirth.connect.plugins.messagebuilder.MessageBuilderStep>
+            <com.mirth.connect.plugins.messagebuilder.MessageBuilderStep>
+              <name>Computed</name><sequenceNumber>1</sequenceNumber><enabled>true</enabled>
+              <messageSegment>msg['PID']['PID.19']</messageSegment>
+              <mapping>formatSsn($('ssn'))</mapping><defaultValue>'000'</defaultValue><replacements/>
+            </com.mirth.connect.plugins.messagebuilder.MessageBuilderStep>
+            """;
+        var transformer = One(Channel("Builder", "Channel Reader", "", ScriptDestination("Out"), transformer: steps)).Definition!.Transformer;
+
+        Assert.Equal(("Facility", "MSH-4.1", "NORTH-MAIN"), (transformer[0].Name, ((SetStep)transformer[0]).Field, ((SetStep)transformer[0]).Value));
+        var replace = Assert.IsType<ReplaceStep>(transformer[1]);
+        Assert.Equal(("Facility", "MSH-4.1", "-MAIN", ""), (replace.Name, replace.Field, replace.Pattern, replace.Replacement));
+        var computed = Assert.IsType<ScriptStep>(transformer[2]);
+        Assert.Equal("var value = formatSsn($('ssn'));\nif (value === undefined || value === null || String(value) === '') value = '000';\nmsg.set('PID-19', value);", computed.Code);
+    }
+
+    [Theory]
+    [InlineData("sftp.north.example/home/north/out", "sftp.north.example", 22, "/home/north/out")]
+    [InlineData("sftp.north.example:2022/", "sftp.north.example", 2022, "/")]
+    [InlineData("sftp.north.example", "sftp.north.example", 22, ".")]
+    public void Sftp_paths_are_absolute_like_the_uri_mirth_builds(string address, string host, int port, string directory)
+    {
+        var destination = $"""
+            <connector>
+              <metaDataId>1</metaDataId><name>Partner</name>
+              <properties>
+                <destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties>
+                <scheme>SFTP</scheme>
+                <schemeProperties><hostKeyChecking>no</hostKeyChecking></schemeProperties>
+                <host>{address}</host><username>north</username>
+              </properties>
+              <transportName>File Writer</transportName>
+            </connector>
+            """;
+        var sftp = Assert.IsType<SftpDestination>(One(Channel("Remote", "Channel Reader", "", destination)).Definition!.Destinations.Single());
+
+        Assert.Equal((host, port, directory), (sftp.Connection.Host, sftp.Connection.Port, sftp.Directory));
+    }
+
+    [Fact]
+    public void Mapper_defaults_apply_before_replacements_as_in_mirth()
+    {
+        const string steps = """
+            <com.mirth.connect.plugins.mapper.MapperStep>
+              <name>Ward</name><sequenceNumber>0</sequenceNumber><enabled>true</enabled>
+              <variable>ward</variable><mapping>msg['PV1']['PV1.3']['PV1.3.1'].toString()</mapping>
+              <defaultValue>'NORTH-UNKNOWN'</defaultValue>
+              <replacements><org.apache.commons.lang3.tuple.ImmutablePair><left>'NORTH-'</left><right>''</right></org.apache.commons.lang3.tuple.ImmutablePair></replacements>
+              <scope>CHANNEL</scope>
+            </com.mirth.connect.plugins.mapper.MapperStep>
+            """;
+        var step = Assert.IsType<ScriptStep>(One(Channel("Wards", "Channel Reader", "", ScriptDestination("Out"), transformer: steps)).Definition!.Transformer.Single());
+
+        Assert.Equal(
+            "var value = msg.get('PV1-3.1');\n" +
+            "if (value === undefined || value === null || String(value) === '') value = 'NORTH-UNKNOWN';\n" +
+            "value = String(value).replace(new RegExp('NORTH-', 'g'), '');\n" +
+            "channelMap.put('ward', value);", step.Code);
+    }
+
+    [Fact]
+    public void Credentials_in_http_headers_move_to_environment_variables()
+    {
+        const string destination = """
+            <connector>
+              <metaDataId>1</metaDataId><name>Registry</name>
+              <properties>
+                <destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties>
+                <host>https://registry.north.example/hl7</host><method>post</method>
+                <headers class="linked-hash-map">
+                  <entry><string>Authorization</string><list><string>Basic bm9ydGg6czNjcmV0</string></list></entry>
+                  <entry><string>X-Api-Key</string><string>k-12345</string></entry>
+                  <entry><string>X-Registry-Token</string><list><string>${registryToken}</string></list></entry>
+                  <entry><string>X-Source</string><list><string>north</string></list></entry>
+                </headers>
+              </properties>
+              <transportName>HTTP Sender</transportName>
+            </connector>
+            """;
+        var channel = One(Channel("Registry feed", "Channel Reader", "", destination));
+        var http = Assert.IsType<HttpDestination>(channel.Definition!.Destinations.Single());
+
+        Assert.Equal("${env:REGISTRY_FEED_DEST_REGISTRY_AUTHORIZATION}", http.Headers["Authorization"]);
+        Assert.Equal("${env:REGISTRY_FEED_DEST_REGISTRY_X_API_KEY}", http.Headers["X-Api-Key"]);
+        Assert.Equal("${registryToken}", http.Headers["X-Registry-Token"]);
+        Assert.Equal("north", http.Headers["X-Source"]);
+        Assert.DoesNotContain("bm9ydGg6czNjcmV0", ChannelJson.Serialize(channel.Definition), StringComparison.Ordinal);
+        Assert.DoesNotContain(channel.Findings, f => f.Message.Contains("bm9ydGg6czNjcmV0", StringComparison.Ordinal) || f.Message.Contains("k-12345", StringComparison.Ordinal));
+        Finding(channel, FindingLevel.Warning, "destination 'Registry' (HTTP Sender)", "REGISTRY_FEED_DEST_REGISTRY_AUTHORIZATION");
+    }
+
+    [Fact]
+    public void Filters_and_transformers_from_before_mirth_3_5_are_reported()
+    {
+        var channel = One(Channel("Old", "Channel Reader", "", ScriptDestination("Out"),
+            filter: "<rules><rule><sequenceNumber>0</sequenceNumber></rule></rules>",
+            extra: ""));
+
+        Finding(channel, FindingLevel.Manual, "source filter", "before Mirth 3.5");
+        Assert.Null(channel.Definition!.Filter);
+    }
+
+    [Fact]
+    public void Tcp_listener_without_mllp_cannot_be_converted()
+    {
+        var properties = Listener().Replace("<pluginPointName>MLLP</pluginPointName>", "<pluginPointName>Basic</pluginPointName>", StringComparison.Ordinal);
+        var channel = One(Channel("Raw TCP", "TCP Listener", properties, ScriptDestination("Out")));
+
+        Assert.Null(channel.Definition);
+        Finding(channel, FindingLevel.Manual, "source (TCP Listener)", "Basic transmission mode");
+    }
+
+    [Fact]
+    public void Ids_come_from_names_and_are_unique()
+    {
+        var xml = "<list>" + Channel("ADT Feed", "Channel Reader", "") + Channel("ADT Feed", "Channel Reader", "") + Channel("Çağrı Merkezi / İzmir", "Channel Reader", "") + Channel("!!!", "Channel Reader", "") + "</list>";
+
+        Assert.Equal(["adt-feed", "adt-feed-2", "cagri-merkezi-izmir", "channel"], MirthImporter.Import(xml).Channels.Select(c => c.Id));
+        Assert.Equal(new string('a', 60), MirthImporter.Slug(new string('A', 80)));
+    }
+
+    [Fact]
+    public void A_channel_listed_twice_with_differently_cased_ids_is_imported_once()
+    {
+        var channel = Channel("ADT Feed", "Channel Reader", "");
+        var id = channel[(channel.IndexOf("<id>", StringComparison.Ordinal) + 4)..channel.IndexOf("</id>", StringComparison.Ordinal)];
+        var xml = "<list>" + channel + channel.Replace(id, id.ToUpperInvariant(), StringComparison.Ordinal) + "</list>";
+
+        Assert.Equal(["adt-feed"], MirthImporter.Import(xml).Channels.Select(c => c.Id));
+    }
+
+    [Fact]
+    public void Files_without_channels_or_with_broken_xml_are_rejected()
+    {
+        Assert.Contains("not valid XML", Assert.Throws<MirthImportException>(() => MirthImporter.Import("<channel>")).Message, StringComparison.Ordinal);
+        Assert.Contains("holds no Mirth channel", Assert.Throws<MirthImportException>(() => MirthImporter.Import("<codeTemplateLibrary/>")).Message, StringComparison.Ordinal);
+        // external entities are never resolved
+        const string entity = "<!DOCTYPE channel [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><channel><name>&x;</name></channel>";
+        Assert.Throws<MirthImportException>(() => MirthImporter.Import(entity));
+    }
+}

@@ -12,6 +12,7 @@ using Switchboard.Pipeline;
 using Switchboard.Scripting;
 using Switchboard.Server.Api;
 using Switchboard.Server.Hosting;
+using Switchboard.Server.Migration;
 using Switchboard.Server.Security;
 using Switchboard.Storage;
 using Switchboard.Storage.Sqlite;
@@ -19,6 +20,12 @@ using Switchboard.Storage.Sqlite;
 if (args is ["hash-password", var plain])
 {
     Console.WriteLine(Passwords.Hash(plain));
+    return;
+}
+
+if (args is ["import-mirth", .. var importArgs])
+{
+    Environment.ExitCode = MirthImportCommand.Run(importArgs, Console.Out, Console.Error);
     return;
 }
 
@@ -122,6 +129,7 @@ app.MapHttpSources();
 app.MapMetrics();
 app.MapAlerts();
 app.MapOperations();
+app.MapImport();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready") }).AllowAnonymous();
 app.MapFallbackToFile("index.html").AllowAnonymous();

@@ -1,0 +1,831 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic server configuration export, written by hand after the public structure of Mirth 3.x/4.x exports.
+     Connector properties are trimmed to the settings the importer reads. NORTH is a fictional hospital. -->
+<serverConfiguration version="3.12.0">
+  <date>2027-01-01 09:00:00</date>
+  <channelGroups>
+    <channelGroup version="3.12.0">
+      <id>1b0f3c1e-0000-4000-8000-00000000aa01</id>
+      <name>Laboratory</name>
+      <revision>1</revision>
+      <description></description>
+      <channels>
+        <channel version="3.12.0">
+          <id>2c1d0a00-1111-4111-8111-000000000001</id>
+          <revision>0</revision>
+        </channel>
+        <channel version="3.12.0">
+          <id>2c1d0a00-1111-4111-8111-000000000002</id>
+          <revision>0</revision>
+        </channel>
+      </channels>
+    </channelGroup>
+  </channelGroups>
+  <channels>
+    <!-- HTTP in, routed to another channel in this export, a database, e-mail and an unknown channel -->
+    <channel version="3.12.0">
+      <id>2c1d0a00-1111-4111-8111-000000000001</id>
+      <nextMetaDataId>6</nextMetaDataId>
+      <name>Lab Results Router</name>
+      <description></description>
+      <revision>3</revision>
+      <sourceConnector version="3.12.0">
+        <metaDataId>0</metaDataId>
+        <name>sourceConnector</name>
+        <properties class="com.mirth.connect.connectors.http.HttpReceiverProperties" version="3.12.0">
+          <pluginProperties>
+            <com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties version="3.12.0">
+              <authType>BASIC</authType>
+              <realm>North</realm>
+            </com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties>
+          </pluginProperties>
+          <listenerConnectorProperties version="3.12.0">
+            <host>0.0.0.0</host>
+            <port>8090</port>
+          </listenerConnectorProperties>
+          <sourceConnectorProperties version="3.12.0">
+            <responseVariable>d2</responseVariable>
+            <respondAfterProcessing>true</respondAfterProcessing>
+            <processBatch>false</processBatch>
+          </sourceConnectorProperties>
+          <xmlBody>false</xmlBody>
+          <parseMultipart>true</parseMultipart>
+          <includeMetadata>false</includeMetadata>
+          <responseContentType>application/hl7-v2</responseContentType>
+          <responseDataTypeBinary>false</responseDataTypeBinary>
+          <responseStatusCode></responseStatusCode>
+          <charset>UTF-8</charset>
+          <contextPath>/lab/results</contextPath>
+          <timeout>30000</timeout>
+        </properties>
+        <transformer version="3.12.0">
+          <elements/>
+          <inboundDataType>HL7V2</inboundDataType>
+          <outboundDataType>HL7V2</outboundDataType>
+        </transformer>
+        <filter version="3.12.0">
+          <elements>
+            <com.mirth.connect.plugins.rulebuilder.RuleBuilderRule version="3.12.0">
+              <name>Results</name>
+              <sequenceNumber>0</sequenceNumber>
+              <operator>NONE</operator>
+              <field>msg['MSH']['MSH.9']['MSH.9.1'].toString()</field>
+              <condition>EQUALS</condition>
+              <values>
+                <string>'ORU'</string>
+              </values>
+            </com.mirth.connect.plugins.rulebuilder.RuleBuilderRule>
+            <com.mirth.connect.plugins.rulebuilder.RuleBuilderRule version="3.12.0">
+              <name>Or orders</name>
+              <sequenceNumber>1</sequenceNumber>
+              <operator>OR</operator>
+              <field>msg['MSH']['MSH.9']['MSH.9.1'].toString()</field>
+              <condition>EQUALS</condition>
+              <values>
+                <string>'ORM'</string>
+              </values>
+            </com.mirth.connect.plugins.rulebuilder.RuleBuilderRule>
+          </elements>
+        </filter>
+        <transportName>HTTP Listener</transportName>
+        <mode>SOURCE</mode>
+        <enabled>true</enabled>
+        <waitForPrevious>true</waitForPrevious>
+      </sourceConnector>
+      <destinationConnectors>
+        <connector version="3.12.0">
+          <metaDataId>1</metaDataId>
+          <name>To archive</name>
+          <properties class="com.mirth.connect.connectors.vm.VmDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>true</queueEnabled>
+              <sendFirst>false</sendFirst>
+              <retryIntervalMillis>10000</retryIntervalMillis>
+              <retryCount>0</retryCount>
+              <rotate>false</rotate>
+              <threadCount>1</threadCount>
+            </destinationConnectorProperties>
+            <channelId>2c1d0a00-1111-4111-8111-000000000002</channelId>
+            <channelTemplate>${message.encodedData}</channelTemplate>
+            <mapVariables/>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>Channel Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+        <connector version="3.12.0">
+          <metaDataId>2</metaDataId>
+          <name>Results table</name>
+          <properties class="com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>false</queueEnabled>
+              <sendFirst>false</sendFirst>
+              <retryIntervalMillis>5000</retryIntervalMillis>
+              <retryCount>3</retryCount>
+              <rotate>false</rotate>
+              <threadCount>1</threadCount>
+            </destinationConnectorProperties>
+            <driver>com.microsoft.sqlserver.jdbc.SQLServerDriver</driver>
+            <url>jdbc:sqlserver://sql01.north.example:1433;databaseName=LabResults;applicationName=mirth</url>
+            <username>lab_writer</username>
+            <password>not-a-real-password</password>
+            <query>INSERT INTO results (mrn, message_id, body) VALUES (${mrn}, ${message.messageId}, ${message.rawData})</query>
+            <useScript>false</useScript>
+          </properties>
+          <transformer version="3.12.0">
+            <elements>
+              <com.mirth.connect.plugins.mapper.MapperStep version="3.12.0">
+                <name>mrn</name>
+                <sequenceNumber>0</sequenceNumber>
+                <variable>mrn</variable>
+                <mapping>msg['PID']['PID.3']['PID.3.1'].toString()</mapping>
+                <defaultValue></defaultValue>
+                <replacements/>
+                <scope>CONNECTOR</scope>
+              </com.mirth.connect.plugins.mapper.MapperStep>
+            </elements>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>Database Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+        <connector version="3.12.0">
+          <metaDataId>3</metaDataId>
+          <name>Critical e-mail</name>
+          <properties class="com.mirth.connect.connectors.smtp.SmtpDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>true</queueEnabled>
+              <sendFirst>true</sendFirst>
+              <retryIntervalMillis>60000</retryIntervalMillis>
+              <retryCount>2</retryCount>
+              <rotate>false</rotate>
+              <threadCount>1</threadCount>
+            </destinationConnectorProperties>
+            <smtpHost>smtp.north.example</smtpHost>
+            <smtpPort>587</smtpPort>
+            <overrideLocalBinding>false</overrideLocalBinding>
+            <timeout>5000</timeout>
+            <encryption>tls</encryption>
+            <authentication>true</authentication>
+            <username>lab-alerts</username>
+            <password>also-not-real</password>
+            <to>lab-on-call@north.example</to>
+            <from>switchboard@north.example</from>
+            <cc></cc>
+            <bcc>audit@north.example</bcc>
+            <replyTo></replyTo>
+            <headers class="linked-hash-map"/>
+            <subject>Critical result for ${mrn}</subject>
+            <charsetEncoding>UTF-8</charsetEncoding>
+            <html>false</html>
+            <body>${message.encodedData}</body>
+            <attachments/>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>SMTP Sender</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+        <connector version="3.12.0">
+          <metaDataId>4</metaDataId>
+          <name>Research feed</name>
+          <properties class="com.mirth.connect.connectors.vm.VmDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>false</queueEnabled>
+              <sendFirst>false</sendFirst>
+              <retryIntervalMillis>10000</retryIntervalMillis>
+              <retryCount>0</retryCount>
+            </destinationConnectorProperties>
+            <channelId>9f9f9f9f-2222-4222-8222-000000000099</channelId>
+            <channelTemplate>${message.encodedData}</channelTemplate>
+            <mapVariables>
+              <string>mrn</string>
+            </mapVariables>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>Channel Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+        <connector version="3.12.0">
+          <metaDataId>5</metaDataId>
+          <name>Legacy SOAP</name>
+          <properties class="com.mirth.connect.connectors.ws.WebServiceDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>false</queueEnabled>
+            </destinationConnectorProperties>
+            <wsdlUrl>http://soap.north.example/lab?wsdl</wsdlUrl>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>Web Service Sender</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+      </destinationConnectors>
+      <preprocessingScript>return message;</preprocessingScript>
+      <postprocessingScript>return;</postprocessingScript>
+      <deployScript>return;</deployScript>
+      <undeployScript>return;</undeployScript>
+      <properties version="3.12.0">
+        <clearGlobalChannelMap>true</clearGlobalChannelMap>
+        <messageStorageMode>PRODUCTION</messageStorageMode>
+        <encryptData>false</encryptData>
+        <initialState>STARTED</initialState>
+        <metaDataColumns/>
+        <attachmentProperties version="3.12.0">
+          <type>None</type>
+          <properties/>
+        </attachmentProperties>
+      </properties>
+      <exportData>
+        <metadata>
+          <enabled>true</enabled>
+          <pruningSettings>
+            <archiveEnabled>true</archiveEnabled>
+          </pruningSettings>
+        </metadata>
+      </exportData>
+    </channel>
+
+    <!-- channel reader, disabled, SFTP archive and an unsupported database -->
+    <channel version="3.12.0">
+      <id>2c1d0a00-1111-4111-8111-000000000002</id>
+      <nextMetaDataId>3</nextMetaDataId>
+      <name>Lab Archive</name>
+      <description>Keeps a copy of every result.</description>
+      <revision>2</revision>
+      <sourceConnector version="3.12.0">
+        <metaDataId>0</metaDataId>
+        <name>sourceConnector</name>
+        <properties class="com.mirth.connect.connectors.vm.VmReceiverProperties" version="3.12.0">
+          <pluginProperties/>
+          <sourceConnectorProperties version="3.12.0">
+            <responseVariable>None</responseVariable>
+            <respondAfterProcessing>true</respondAfterProcessing>
+            <processBatch>false</processBatch>
+          </sourceConnectorProperties>
+          <canBatch>true</canBatch>
+        </properties>
+        <transformer version="3.12.0">
+          <elements/>
+          <inboundDataType>HL7V2</inboundDataType>
+          <outboundDataType>HL7V2</outboundDataType>
+        </transformer>
+        <filter version="3.12.0">
+          <elements/>
+        </filter>
+        <transportName>Channel Reader</transportName>
+        <mode>SOURCE</mode>
+        <enabled>true</enabled>
+        <waitForPrevious>true</waitForPrevious>
+      </sourceConnector>
+      <destinationConnectors>
+        <connector version="3.12.0">
+          <metaDataId>1</metaDataId>
+          <name>Partner SFTP</name>
+          <properties class="com.mirth.connect.connectors.file.FileDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>true</queueEnabled>
+              <sendFirst>true</sendFirst>
+              <retryIntervalMillis>20000</retryIntervalMillis>
+              <retryCount>0</retryCount>
+            </destinationConnectorProperties>
+            <scheme>SFTP</scheme>
+            <schemeProperties class="com.mirth.connect.connectors.file.SftpSchemeProperties">
+              <passwordAuth>true</passwordAuth>
+              <keyAuth>false</keyAuth>
+              <keyFile></keyFile>
+              <passPhrase></passPhrase>
+              <hostKeyChecking>no</hostKeyChecking>
+              <knownHostsFile></knownHostsFile>
+              <configurationSettings class="linked-hash-map"/>
+            </schemeProperties>
+            <host>sftp.north.example:2222/archive/lab</host>
+            <outputPattern>${message.messageId}.hl7</outputPattern>
+            <anonymous>false</anonymous>
+            <username>archiver</username>
+            <password>archive-pass</password>
+            <timeout>10000</timeout>
+            <outputAppend>false</outputAppend>
+            <binary>false</binary>
+            <charsetEncoding>UTF-8</charsetEncoding>
+            <template>${message.encodedData}</template>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>File Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+        <connector version="3.12.0">
+          <metaDataId>2</metaDataId>
+          <name>Warehouse</name>
+          <properties class="com.mirth.connect.connectors.jdbc.DatabaseDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>false</queueEnabled>
+            </destinationConnectorProperties>
+            <driver>oracle.jdbc.driver.OracleDriver</driver>
+            <url>jdbc:oracle:thin:@dwh.north.example:1521:DWH</url>
+            <username>dwh</username>
+            <password></password>
+            <query>INSERT INTO lab (id) VALUES (${message.messageId})</query>
+            <useScript>false</useScript>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>Database Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+      </destinationConnectors>
+      <preprocessingScript></preprocessingScript>
+      <postprocessingScript></postprocessingScript>
+      <deployScript></deployScript>
+      <undeployScript></undeployScript>
+      <properties version="3.12.0">
+        <messageStorageMode>METADATA</messageStorageMode>
+        <initialState>STOPPED</initialState>
+        <metaDataColumns/>
+      </properties>
+      <exportData>
+        <metadata>
+          <enabled>false</enabled>
+        </metadata>
+      </exportData>
+    </channel>
+
+    <!-- database reader on PostgreSQL -->
+    <channel version="3.12.0">
+      <id>2c1d0a00-1111-4111-8111-000000000003</id>
+      <nextMetaDataId>2</nextMetaDataId>
+      <name>Outbox Poller</name>
+      <revision>1</revision>
+      <sourceConnector version="3.12.0">
+        <metaDataId>0</metaDataId>
+        <name>sourceConnector</name>
+        <properties class="com.mirth.connect.connectors.jdbc.DatabaseReceiverProperties" version="3.12.0">
+          <pluginProperties/>
+          <pollConnectorProperties version="3.12.0">
+            <pollingType>INTERVAL</pollingType>
+            <pollOnStart>false</pollOnStart>
+            <pollingFrequency>15000</pollingFrequency>
+          </pollConnectorProperties>
+          <sourceConnectorProperties version="3.12.0">
+            <responseVariable>None</responseVariable>
+            <respondAfterProcessing>true</respondAfterProcessing>
+            <processBatch>false</processBatch>
+          </sourceConnectorProperties>
+          <driver>org.postgresql.Driver</driver>
+          <url>jdbc:postgresql://pg.north.example:5433/interface?ssl=true&amp;ApplicationName=mirth</url>
+          <username>poller</username>
+          <password>poll-pass</password>
+          <select>SELECT id, hl7 FROM outbox WHERE sent = false ORDER BY id</select>
+          <update>UPDATE outbox SET sent = true WHERE id = ${id}</update>
+          <useScript>false</useScript>
+          <aggregateResults>false</aggregateResults>
+          <cacheResults>true</cacheResults>
+          <keepConnectionOpen>true</keepConnectionOpen>
+          <updateMode>3</updateMode>
+          <retryCount>3</retryCount>
+          <retryInterval>10000</retryInterval>
+          <fetchSize>1000</fetchSize>
+          <encoding>DEFAULT_ENCODING</encoding>
+        </properties>
+        <transformer version="3.12.0">
+          <elements/>
+          <inboundDataType>XML</inboundDataType>
+          <outboundDataType>XML</outboundDataType>
+        </transformer>
+        <filter version="3.12.0">
+          <elements/>
+        </filter>
+        <transportName>Database Reader</transportName>
+        <mode>SOURCE</mode>
+        <enabled>true</enabled>
+        <waitForPrevious>true</waitForPrevious>
+      </sourceConnector>
+      <destinationConnectors>
+        <connector version="3.12.0">
+          <metaDataId>1</metaDataId>
+          <name>To lab system</name>
+          <properties class="com.mirth.connect.connectors.tcp.TcpDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>true</queueEnabled>
+              <sendFirst>true</sendFirst>
+              <retryIntervalMillis>10000</retryIntervalMillis>
+              <retryCount>0</retryCount>
+              <threadCount>4</threadCount>
+            </destinationConnectorProperties>
+            <transmissionModeProperties class="com.mirth.connect.plugins.mllpmode.MLLPModeProperties">
+              <pluginPointName>MLLP</pluginPointName>
+              <startOfMessageBytes>0B</startOfMessageBytes>
+              <endOfMessageBytes>1C0D</endOfMessageBytes>
+              <useMLLPv2>false</useMLLPv2>
+            </transmissionModeProperties>
+            <remoteAddress>lis.north.example</remoteAddress>
+            <remotePort>7001</remotePort>
+            <keepConnectionOpen>false</keepConnectionOpen>
+            <responseTimeout>5000</responseTimeout>
+            <ignoreResponse>true</ignoreResponse>
+            <charsetEncoding>UTF-8</charsetEncoding>
+            <template>${message.rawData}</template>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>XML</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>TCP Sender</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+      </destinationConnectors>
+      <properties version="3.12.0">
+        <messageStorageMode>PRODUCTION</messageStorageMode>
+        <initialState>STARTED</initialState>
+      </properties>
+    </channel>
+
+    <!-- local file reader -->
+    <channel version="3.12.0">
+      <id>2c1d0a00-1111-4111-8111-000000000004</id>
+      <nextMetaDataId>2</nextMetaDataId>
+      <name>Inbound Files</name>
+      <revision>1</revision>
+      <sourceConnector version="3.12.0">
+        <metaDataId>0</metaDataId>
+        <name>sourceConnector</name>
+        <properties class="com.mirth.connect.connectors.file.FileReceiverProperties" version="3.12.0">
+          <pluginProperties/>
+          <pollConnectorProperties version="3.12.0">
+            <pollingType>INTERVAL</pollingType>
+            <pollingFrequency>2000</pollingFrequency>
+          </pollConnectorProperties>
+          <sourceConnectorProperties version="3.12.0">
+            <responseVariable>None</responseVariable>
+            <respondAfterProcessing>true</respondAfterProcessing>
+            <processBatch>true</processBatch>
+          </sourceConnectorProperties>
+          <scheme>FILE</scheme>
+          <schemeProperties/>
+          <host>/var/north/inbound</host>
+          <fileFilter>*.hl7</fileFilter>
+          <regex>false</regex>
+          <directoryRecursion>false</directoryRecursion>
+          <ignoreDot>true</ignoreDot>
+          <username></username>
+          <password></password>
+          <moveToDirectory></moveToDirectory>
+          <moveToFileName></moveToFileName>
+          <errorReadingAction>MOVE</errorReadingAction>
+          <errorResponseAction>AFTER_PROCESSING</errorResponseAction>
+          <errorMoveToDirectory>/var/north/errors</errorMoveToDirectory>
+          <errorMoveToFileName></errorMoveToFileName>
+          <checkFileAge>true</checkFileAge>
+          <fileAge>4000</fileAge>
+          <sortBy>date</sortBy>
+          <binary>false</binary>
+          <charsetEncoding>windows-1254</charsetEncoding>
+          <afterProcessingAction>NONE</afterProcessingAction>
+        </properties>
+        <transformer version="3.12.0">
+          <elements/>
+          <inboundDataType>HL7V2</inboundDataType>
+          <outboundDataType>HL7V2</outboundDataType>
+        </transformer>
+        <filter version="3.12.0">
+          <elements/>
+        </filter>
+        <transportName>File Reader</transportName>
+        <mode>SOURCE</mode>
+        <enabled>true</enabled>
+        <waitForPrevious>true</waitForPrevious>
+      </sourceConnector>
+      <destinationConnectors>
+        <connector version="3.12.0">
+          <metaDataId>1</metaDataId>
+          <name>Forward</name>
+          <properties class="com.mirth.connect.connectors.vm.VmDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>false</queueEnabled>
+              <retryCount>0</retryCount>
+            </destinationConnectorProperties>
+            <channelId>2c1d0a00-1111-4111-8111-000000000002</channelId>
+            <channelTemplate>${message.encodedData}</channelTemplate>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>Channel Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+      </destinationConnectors>
+      <properties version="3.12.0">
+        <initialState>STARTED</initialState>
+      </properties>
+    </channel>
+
+    <!-- SFTP reader with key authentication -->
+    <channel version="3.12.0">
+      <id>2c1d0a00-1111-4111-8111-000000000005</id>
+      <nextMetaDataId>2</nextMetaDataId>
+      <name>SFTP Pickup</name>
+      <revision>1</revision>
+      <sourceConnector version="3.12.0">
+        <metaDataId>0</metaDataId>
+        <name>sourceConnector</name>
+        <properties class="com.mirth.connect.connectors.file.FileReceiverProperties" version="3.12.0">
+          <pluginProperties/>
+          <pollConnectorProperties version="3.12.0">
+            <pollingType>TIME</pollingType>
+            <pollingFrequency>60000</pollingFrequency>
+          </pollConnectorProperties>
+          <sourceConnectorProperties version="3.12.0">
+            <responseVariable>None</responseVariable>
+            <processBatch>false</processBatch>
+          </sourceConnectorProperties>
+          <scheme>SFTP</scheme>
+          <schemeProperties class="com.mirth.connect.connectors.file.SftpSchemeProperties">
+            <passwordAuth>false</passwordAuth>
+            <keyAuth>true</keyAuth>
+            <keyFile>/opt/keys/north_pickup</keyFile>
+            <passPhrase>key-phrase</passPhrase>
+            <hostKeyChecking>yes</hostKeyChecking>
+            <knownHostsFile>/opt/keys/known_hosts</knownHostsFile>
+          </schemeProperties>
+          <host>partner.north.example/outgoing</host>
+          <fileFilter>^ORU_.*\.txt$</fileFilter>
+          <regex>true</regex>
+          <username>north</username>
+          <password></password>
+          <moveToDirectory>/outgoing/done</moveToDirectory>
+          <moveToFileName>${originalFilename}.done</moveToFileName>
+          <checkFileAge>false</checkFileAge>
+          <fileAge>1000</fileAge>
+          <charsetEncoding>DEFAULT_ENCODING</charsetEncoding>
+          <afterProcessingAction>MOVE</afterProcessingAction>
+        </properties>
+        <transformer version="3.12.0">
+          <elements/>
+          <inboundDataType>HL7V2</inboundDataType>
+          <outboundDataType>HL7V2</outboundDataType>
+        </transformer>
+        <filter version="3.12.0">
+          <elements/>
+        </filter>
+        <transportName>File Reader</transportName>
+        <mode>SOURCE</mode>
+        <enabled>true</enabled>
+        <waitForPrevious>true</waitForPrevious>
+      </sourceConnector>
+      <destinationConnectors>
+        <connector version="3.12.0">
+          <metaDataId>1</metaDataId>
+          <name>Local copy</name>
+          <properties class="com.mirth.connect.connectors.file.FileDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>false</queueEnabled>
+              <retryCount>0</retryCount>
+            </destinationConnectorProperties>
+            <scheme>FILE</scheme>
+            <host>/var/north/pickup</host>
+            <outputPattern>${originalFilename}</outputPattern>
+            <outputAppend>false</outputAppend>
+            <charsetEncoding>DEFAULT_ENCODING</charsetEncoding>
+            <template>${message.encodedData}</template>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>HL7V2</inboundDataType>
+            <outboundDataType>HL7V2</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>File Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+      </destinationConnectors>
+      <properties version="3.12.0">
+        <initialState>STARTED</initialState>
+      </properties>
+    </channel>
+
+    <!-- JavaScript reader -->
+    <channel version="3.12.0">
+      <id>2c1d0a00-1111-4111-8111-000000000006</id>
+      <nextMetaDataId>2</nextMetaDataId>
+      <name>Census Poller</name>
+      <revision>1</revision>
+      <sourceConnector version="3.12.0">
+        <metaDataId>0</metaDataId>
+        <name>sourceConnector</name>
+        <properties class="com.mirth.connect.connectors.js.JavaScriptReceiverProperties" version="3.12.0">
+          <pluginProperties/>
+          <pollConnectorProperties version="3.12.0">
+            <pollingType>INTERVAL</pollingType>
+            <pollingFrequency>60000</pollingFrequency>
+          </pollConnectorProperties>
+          <sourceConnectorProperties version="3.12.0">
+            <responseVariable>None</responseVariable>
+            <processBatch>false</processBatch>
+          </sourceConnectorProperties>
+          <script>var count = $gc('census') || 0;
+$gc('census', count + 1);
+return 'MSH|^~\\&amp;|CENSUS|NORTH|||' + count;</script>
+        </properties>
+        <transformer version="3.12.0">
+          <elements/>
+          <inboundDataType>RAW</inboundDataType>
+          <outboundDataType>RAW</outboundDataType>
+        </transformer>
+        <filter version="3.12.0">
+          <elements/>
+        </filter>
+        <transportName>JavaScript Reader</transportName>
+        <mode>SOURCE</mode>
+        <enabled>true</enabled>
+        <waitForPrevious>true</waitForPrevious>
+      </sourceConnector>
+      <destinationConnectors>
+        <connector version="3.12.0">
+          <metaDataId>1</metaDataId>
+          <name>Log</name>
+          <properties class="com.mirth.connect.connectors.js.JavaScriptDispatcherProperties" version="3.12.0">
+            <pluginProperties/>
+            <destinationConnectorProperties version="3.12.0">
+              <queueEnabled>false</queueEnabled>
+              <retryCount>0</retryCount>
+            </destinationConnectorProperties>
+            <script>logger.info(msg);</script>
+          </properties>
+          <transformer version="3.12.0">
+            <elements/>
+            <inboundDataType>RAW</inboundDataType>
+            <outboundDataType>RAW</outboundDataType>
+          </transformer>
+          <filter version="3.12.0">
+            <elements/>
+          </filter>
+          <transportName>JavaScript Writer</transportName>
+          <mode>DESTINATION</mode>
+          <enabled>true</enabled>
+          <waitForPrevious>true</waitForPrevious>
+        </connector>
+      </destinationConnectors>
+      <properties version="3.12.0">
+        <initialState>STARTED</initialState>
+      </properties>
+    </channel>
+
+    <!-- a source Switchboard does not have -->
+    <channel version="3.12.0">
+      <id>2c1d0a00-1111-4111-8111-000000000007</id>
+      <nextMetaDataId>2</nextMetaDataId>
+      <name>Imaging Gateway</name>
+      <revision>1</revision>
+      <sourceConnector version="3.12.0">
+        <metaDataId>0</metaDataId>
+        <name>sourceConnector</name>
+        <properties class="com.mirth.connect.connectors.dimse.DICOMReceiverProperties" version="3.12.0">
+          <pluginProperties/>
+          <listenerConnectorProperties version="3.12.0">
+            <host>0.0.0.0</host>
+            <port>104</port>
+          </listenerConnectorProperties>
+        </properties>
+        <transformer version="3.12.0">
+          <elements/>
+          <inboundDataType>DICOM</inboundDataType>
+          <outboundDataType>DICOM</outboundDataType>
+        </transformer>
+        <filter version="3.12.0">
+          <elements/>
+        </filter>
+        <transportName>DICOM Listener</transportName>
+        <mode>SOURCE</mode>
+        <enabled>true</enabled>
+        <waitForPrevious>true</waitForPrevious>
+      </sourceConnector>
+      <destinationConnectors/>
+      <properties version="3.12.0">
+        <initialState>STARTED</initialState>
+      </properties>
+    </channel>
+  </channels>
+  <alerts>
+    <alertModel version="3.12.0">
+      <id>5e5e5e5e-3333-4333-8333-000000000001</id>
+      <name>Lab errors</name>
+      <enabled>true</enabled>
+    </alertModel>
+  </alerts>
+  <codeTemplateLibraries>
+    <codeTemplateLibrary version="3.12.0">
+      <id>7a7a7a7a-4444-4444-8444-000000000001</id>
+      <name>North helpers</name>
+      <revision>1</revision>
+      <codeTemplates>
+        <codeTemplate version="3.12.0">
+          <id>7a7a7a7a-4444-4444-8444-000000000002</id>
+          <name>formatMrn</name>
+          <revision>1</revision>
+          <contextSet>
+            <delegate>
+              <contextType>SOURCE_FILTER_TRANSFORMER</contextType>
+            </delegate>
+          </contextSet>
+          <properties class="com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties">
+            <type>FUNCTION</type>
+            <code>function formatMrn(mrn) { return 'N' + mrn; }</code>
+          </properties>
+        </codeTemplate>
+      </codeTemplates>
+    </codeTemplateLibrary>
+  </codeTemplateLibraries>
+  <configurationMap>
+    <entry>
+      <string>labHost</string>
+      <com.mirth.connect.util.ConfigurationProperty>
+        <value>lis.north.example</value>
+        <comment></comment>
+      </com.mirth.connect.util.ConfigurationProperty>
+    </entry>
+  </configurationMap>
+</serverConfiguration>

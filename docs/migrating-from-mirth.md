@@ -1,0 +1,199 @@
+# Migrating from Mirth Connect
+
+Switchboard can read Mirth Connect channel exports and turn them into channel files. The importer does the mechanical part of a migration (connectors, queues, rule builder rules, mapper and message builder steps) and tells you, element by element, what it could not do. It never saves anything on its own, and it never copies a password into a channel file.
+
+Plan on reviewing every imported channel before you turn it on. The importer is a head start, not a lift and shift.
+
+## Running it
+
+Export from the Mirth Administrator: a single channel, a channel group, or a backup of the whole server configuration. All three formats are accepted, and every channel in the file is converted.
+
+### From the console
+
+On the Channels page, choose **Import from Mirth** (admins only) and pick the XML file. The preview lists each channel with its source, the number of findings by level, and any validation errors. Open a row to read the findings.
+
+Channels that did not convert, or that do not pass the channel validator yet, cannot be selected. Select the rest and choose **Save**. By default they are saved disabled, so no listener opens and no poller starts until you have reviewed them; clear the option if you really want them running straight away. If a channel with the same id already exists, the dialog offers to replace it.
+
+### From the command line
+
+```bash
+dotnet Switchboard.Server.dll import-mirth north-export.xml --out config/channels --disable
+```
+
+| Option | Meaning |
+|---|---|
+| `--out <directory>` | Where the channel files go. Default: `mirth-import`. |
+| `--disable` | Write every channel with `"enabled": false`. |
+| `--force` | Replace files that already exist in the directory. Without it they are skipped and listed. |
+
+The command prints the report below and exits with 0 when the export could be read, 1 when it could not, and 2 for wrong arguments. Channels are validated against each other and against the files already in the output directory, so a port clash with an earlier import shows up as an `invalid` line.
+
+```
+Lab Results Router  ->  lab-results-router.json
+  manual   destination 'Results table' (Database Writer): ${message.rawData} cannot be resolved by Switchboard. ...
+  warning  destination 'Results table' (Database Writer): The password was not copied into the channel file. Set the environment variable LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD on the Switchboard server.
+  info     source (HTTP Listener): Switchboard serves HTTP sources on its own port under /in/lab/results, not on port 8090. ...
+
+Imaging Gateway  (not converted)
+  manual   source (DICOM Listener): Switchboard has no DICOM Listener source, so the channel was not converted. ...
+
+6 of 7 channels converted, 11 manual, 16 warnings, 7 info; 1 channel does not pass validation yet.
+```
+
+### Through the API
+
+`POST /api/import/mirth` with the XML as the body returns, for each channel, `id`, `name`, `mirthId`, `definition` (the channel file's JSON, or absent when it could not be converted), `findings`, `errors` (from the validator) and `exists`. Nothing is saved. Add `?disable=true` to validate the channels as a save with `disable` stores them: a disabled listener may share a port with a running channel, so some errors only apply to channels saved enabled. The console does this while its disable option is ticked.
+
+`POST /api/import/mirth/save` with `{ "channels": [definition, ...], "overwrite": false, "disable": true }` saves the definitions. The request is all or nothing: if any channel fails validation the answer is 400 with the errors per channel id, and existing ids give 409 unless `overwrite` is set. Both endpoints need the admin role.
+
+## Reading the findings
+
+| Level | Meaning |
+|---|---|
+| `manual` | Not converted, or converted into something that will not work as is. You have to finish it. |
+| `warning` | Converted with a default or a guess. Check the value before going live. |
+| `info` | Converted, with a small difference in behaviour worth knowing about. |
+
+Each finding names the element, for example `destination 'EMR' filter rule 2 'ADT only'` or `source transformer step 3 'Set facility'`, and says what to do.
+
+## What converts
+
+### Channels
+
+| Mirth | Switchboard |
+|---|---|
+| Name, description | `name`, `description`; the id is the name in lower case with dashes (`NORTH ADT Inbound` becomes `north-adt-inbound`), made unique within the export |
+| Disabled channel | `"enabled": false` |
+| Source data type HL7V2, JSON, XML, RAW | `dataType` `hl7v2`, `json`, `xml`, `raw`; other types become `raw` with a warning |
+| Destination outbound data type, when it differs | `outboundDataType` |
+| Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor`; scripts that only hold comments and `return` are dropped |
+| Custom metadata columns | `metadata`, reading the same map variable (`${mrn}`); the default SOURCE and TYPE columns are dropped because every message already carries its source and type |
+| Pruning (metadata days) and storage mode metadata or disabled | `storage.retainDays`, `storage.storeContent: false` |
+
+### Sources
+
+| Mirth | Switchboard |
+|---|---|
+| TCP Listener, MLLP mode | `mllp`: host, port, encoding, connection limit, idle timeout |
+| HTTP Listener | `http`: the context path becomes `path` (served at `/in/{path}` on Switchboard's port), response content type |
+| File Reader, local | `file`: directory, filter, poll interval, minimum file age, move-to directory, error directory, batch splitting, encoding |
+| File Reader, SFTP | `sftp`: host, port and directory from the host field (`host:port/path`; the path is absolute, as in Mirth), user, key file, filter, poll interval, move-to directory |
+| Database Reader | `database`: driver and connection string from the JDBC URL, query, poll interval; the update statement becomes `afterRead` with `${column}` turned into `@column` |
+| Channel Reader | `channel` |
+| JavaScript Reader | `script`, with the poll interval |
+
+### Destinations
+
+| Mirth | Switchboard |
+|---|---|
+| TCP Sender, MLLP mode | `mllp`: host, port, keep connection open, ignore response (as `requireAck: false`), response timeout, encoding |
+| HTTP Sender | `http`: URL, method, headers, content type, socket timeout |
+| File Writer, local | `file`: directory, file name pattern, append, encoding |
+| File Writer, SFTP | `sftp` |
+| Database Writer | `database`: each `${value}` in the statement becomes a named parameter (`@mrn` with `"mrn": "${mrn}"`) |
+| Channel Writer | `channel`, with the target's Mirth id replaced by the converted channel's id when the target is in the same export |
+| SMTP Sender | `smtp`: host, port, TLS or SSL, user, from, to, cc, subject, body |
+| JavaScript Writer | `script` |
+
+Velocity variables in file names, URLs, headers and e-mail fields are translated where there is an equivalent: `${message.messageId}` to `${messageId}`, `${message.channelId}` to `${channelId}`, `${date.get('yyyyMMdd')}` to `${date:yyyyMMdd}`, `${UUID}` to `${uuid}`, and map variables such as `${mrn}` or `${originalFilename}` stay as they are.
+
+### Queues and responses
+
+| Mirth | Switchboard |
+|---|---|
+| Queue never, no retries | `queue.mode: never` |
+| Queue never, with N retries | `onFailure` with `maxRetries: N + 1` (one attempt plus N retries), so the message still ends up as errored |
+| Queue on failure | `onFailure`, retrying until delivered |
+| Queue always | `always` |
+| Retry interval | `retryIntervalSeconds` (rounded up to whole seconds) |
+| Respond from None | `response: none` |
+| Auto-generate before processing, or respond before processing | `response: onReceive` |
+| Auto-generate after the source transformer or after destinations | `response: afterProcessing` |
+| Respond from a destination | `respondFrom` with the destination's name |
+| Respond from the postprocessor | `respondFrom: postprocessor` |
+| Respond from a response map variable | a postprocessor that returns it, when the channel has none |
+
+### Filters
+
+Rule builder rules whose field is a plain HL7 reference (`msg['PID']['PID.3']['PID.3.1'].toString()`) and whose values are string literals become declarative rules on the path `PID-3.1`:
+
+| Condition | Rule |
+|---|---|
+| equals, one value / several values | `equals` / `in` |
+| not equal, one value / several values | `notEquals` / `notIn` |
+| contains | `contains` |
+| not contain | `contains` with `negate: true` |
+| exists, not exist | `exists`, `notExists` |
+
+Any other rule builder rule becomes the equivalent script rule. JavaScript rules are copied and rewritten (see below). When all operators are AND the filter mode is `all`, when all are OR it is `any`; a mixture is combined with AND and flagged. Disabled rules are left out.
+
+### Transformer steps
+
+| Mirth step | Switchboard step |
+|---|---|
+| Mapper reading an HL7 field | `toMap` into the channel, response, global channel or global map (the connector map becomes the channel map) |
+| Mapper with a default value or replacements, or reading anything else | a `script` step that does the same |
+| Message builder setting a literal | `set` |
+| Message builder copying another field | `copy` |
+| Message builder reading a map value (`$('x')`) | `set` with `${x}` |
+| Message builder replacements | `replace` steps after it |
+| JavaScript | `script`, rewritten (see below) |
+
+Step names and the enabled flag are kept. Response transformers convert the same way.
+
+### JavaScript and E4X
+
+Mirth scripts usually read HL7 through E4X, which Switchboard does not have. The importer rewrites the patterns whose meaning is certain and leaves everything else alone:
+
+| Mirth | Switchboard |
+|---|---|
+| `msg['PID']['PID.5']['PID.5.1'].toString()` | `msg.get('PID-5.1')` |
+| `msg.PID['PID.5']['PID.5.1'].toString()` (dot access to the segment) | `msg.get('PID-5.1')`, and the same for assignments and `.length()` |
+| `msg['PID']['PID.8'] = 'F';` on one line | `msg.set('PID-8', 'F');` |
+| `msg['OBX'][i]['OBX.5']['OBX.5.1'].toString()` | `msg.get('OBX[' + (i + 1) + ']-5.1')` |
+| `msg['OBX'].length()` | `msg.count('OBX')` |
+| `$c('k')`, `$c('k', v)` and the same for `$gc`, `$g`, `$r`, `$s` | `channelMap.get('k')`, `channelMap.put('k', v)` and so on |
+| `UUIDGenerator.getUUID()` | `uuid()` |
+
+A reference without `.toString()` is an XML list in Mirth, not a string, so it is not rewritten. Every line that still uses E4X (`for each`, `new XML`, `msg..OBX`, `.children()`, `tmp[...]`, XML literals) is listed in a `manual` finding with its line number. Scripts that call Mirth-only objects such as `DatabaseConnectionFactory`, `FileUtil`, `DateUtil`, `$cfg`, `importPackage` or Java classes are flagged the same way: Switchboard's sandbox has no file, network or Java access, so that work moves into a connector, a step or a code template. A script that no longer parses (for example because of `for each`) also fails validation: the console and the API refuse to save it until it is fixed, and the command line writes it but marks it `invalid`.
+
+### Databases
+
+JDBC URLs become ADO.NET connection strings for the three drivers Switchboard ships with:
+
+| JDBC | Connection string |
+|---|---|
+| `jdbc:sqlserver://host:1433;databaseName=Lab` | `Server=host,1433;Database=Lab` |
+| `jdbc:jtds:sqlserver://host:1433/Lab` | `Database=Lab;Server=host,1433` |
+| `jdbc:postgresql://host:5432/interface?ssl=true` | `Database=interface;Host=host;Port=5432;SSL Mode=Require` |
+| `jdbc:sqlite:/data/north.db` | `Data Source=/data/north.db` |
+
+The user name is added. Known URL properties (encryption, application name, timeouts, schema) are translated and unknown ones are listed. The .NET SQL Server client encrypts by default, so a SQL Server connection without an encryption setting gets a reminder to add `TrustServerCertificate=true` or a trusted certificate. Other databases (Oracle, MySQL and the rest) are reported as unsupported.
+
+### Secrets
+
+Passwords for databases, SFTP, key passphrases and SMTP, and literal credentials in HTTP sender headers (`Authorization`, API keys, tokens), are replaced with `${env:NAME}`, where the name is built from the channel id and the connector, for example `LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD`. A `warning` finding names each variable so you can set it on the server. Secret JDBC URL properties (`password`, `trustStorePassword` and the like) are dropped, and neither they nor any other secret value appears in the findings.
+
+## What does not convert
+
+| Mirth | What to do |
+|---|---|
+| DICOM, Web Service, JMS, Document Writer and other connectors | A channel with such a source is not converted; such a destination is left out. See the gaps listed in the README. |
+| TCP in raw or frame mode, TCP listener in client mode | Not converted; Switchboard speaks MLLP and accepts connections. |
+| File Reader and Writer over FTP, SMB, WebDAV or S3 | Not converted. |
+| Database Reader or Writer in JavaScript mode | Not converted: scripts have no database access. Rewrite as a query or a parameterised statement. |
+| Regular expression file filters | Replaced with `*` and flagged; write a wildcard pattern. |
+| SFTP host key checking | Set `hostKeyFingerprint`. Exports that disabled checking get `trustAnyHostKey: true` with a warning. |
+| HTTP listener authentication | Flagged; set `apiKey`. |
+| Outbound templates, custom connector templates (anything other than the encoded message) | Flagged; build the content in a script step and assign it to `tmp`. |
+| XSLT, iterator and other step types, filters and transformers from before Mirth 3.5 | Flagged and left out. |
+| Code template libraries, alerts, the configuration map | Reported once for the export. Copy functions into `templates/*.js`, write rules in `alerts.json`, and supply configuration values as environment variables. |
+| Attachments, encrypted storage, MLLP release 2, polling schedules other than an interval, batch processing on MLLP listeners | Flagged where they appear. |
+
+## A checklist for each channel
+
+1. Read every `manual` finding and fix it in the channel file or the form editor.
+2. Set the environment variables the `warning` findings name.
+3. Check ports, paths and host names: Mirth often used configuration map variables for them.
+4. Send a few real-looking (synthetic) messages through the test bench and compare the output with Mirth's.
+5. Enable the channel, and keep Mirth's copy stopped so the two do not compete for the same port, directory or table.
