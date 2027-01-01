@@ -153,7 +153,8 @@ public sealed class MaskingTests
           ],
           "metadata": [
             { "name": "mrn", "field": "PID-3.1" },
-            { "name": "family", "field": "PID-5.1", "sensitive": true }
+            { "name": "family", "field": "PID-5.1", "sensitive": true },
+            { "name": "patient", "field": "${PID-5.1}, ${PID-5.2}" }
           ],
           "destinations": [
             { "type": "script", "name": "log", "code": "return 'ok';" }
@@ -169,6 +170,20 @@ public sealed class MaskingTests
         var page = await app.WaitForAsync(admin, "/api/messages?channel=adt-in", p => p.GetProperty("items").GetArrayLength() == 1);
         return page.GetProperty("items")[0].GetProperty("id").GetInt64();
     }
+
+    [Theory]
+    [InlineData("PID-5", true)]
+    [InlineData("PID-5.1", true)]
+    [InlineData("${PID-5.1}, ${PID-5.2}", true)]
+    [InlineData("${PID-3.1}/${PID-7}", true)]
+    [InlineData("NK1[2]-2.1", true)]
+    [InlineData("PID-3.1", false)]
+    [InlineData("PV1-3.1", false)]
+    [InlineData("PID-51", false)]
+    [InlineData("XPID-5", false)]
+    [InlineData("ward", false)]
+    public void Knows_which_metadata_fields_read_masked_data(string field, bool reads) =>
+        Assert.Equal(reads, new ContentMasker(Fields).Reads(field));
 
     [Fact]
     public async Task Viewers_get_masked_content_and_sensitive_metadata_while_admins_see_everything()
@@ -194,11 +209,14 @@ public sealed class MaskingTests
         var metadata = masked.GetProperty("message").GetProperty("metadata");
         Assert.Equal("MRN7", metadata.GetProperty("mrn").GetString());
         Assert.Equal("***", metadata.GetProperty("family").GetString());
+        // not marked sensitive, but it reads PID-5, which is masked
+        Assert.Equal("***", metadata.GetProperty("patient").GetString());
         Assert.True((await viewer.GetFromJsonAsync<JsonElement>("/api/data-protection")).GetProperty("masked").GetBoolean());
 
         var list = await viewer.GetFromJsonAsync<JsonElement>("/api/messages?channel=adt-in");
         Assert.Equal("***", list.GetProperty("items")[0].GetProperty("metadata").GetProperty("family").GetString());
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync("/api/messages?channel=adt-in&meta.family=Doe")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync("/api/messages?channel=adt-in&meta.patient=Doe")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync("/api/messages?channel=adt-in&meta.mrn=MRN7")).StatusCode);
 
         var export = await viewer.GetStringAsync("/api/messages/export?channel=adt-in&format=ndjson");

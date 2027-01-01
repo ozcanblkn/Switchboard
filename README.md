@@ -293,7 +293,7 @@ Telemetry is off by default and costs nothing while it is off. `deploy/observabi
 ### Protecting patient data
 
 - **Encryption at rest.** Set `Switchboard__Encryption__Key` to 32 random bytes in base64 (`openssl rand -base64 32`) and message content, maps and script logs are stored with AES-256-GCM. Old plain rows stay readable; `dotnet Switchboard.Server.dll reencrypt` encrypts them, and moves rows to a new key after a rotation (`PreviousKeys`). Encrypted content is not full-text indexed: search then finds control ids, message types and metadata.
-- **Masking.** Viewers see patient fields (`PID-5`, `PID-7`, `PID-11`, `NK1-2` and more, plus FHIR names and addresses) as `***` in the message content the API returns, exports included; the test bench is masked too for any role added to the list. Metadata columns marked `"sensitive": true` are hidden as well. Roles, fields, JSON paths and XPaths are configurable under `Switchboard:Masking`.
+- **Masking.** Viewers see patient fields (`PID-5`, `PID-7`, `PID-11`, `NK1-2` and more, plus FHIR names and addresses) as `***` in the message content the API returns, exports included; the test bench is masked too for any role added to the list. Metadata columns marked `"sensitive": true`, and columns that read a masked HL7 field, are hidden as well. Roles, fields, JSON paths and XPaths are configurable under `Switchboard:Masking`.
 - Message content stays out of the server log at the Information level.
 
 Back up the key separately from `messages.db`: without it the encrypted rows cannot be read. Details, the threat model and rotation steps are in [docs/data-protection.md](docs/data-protection.md).

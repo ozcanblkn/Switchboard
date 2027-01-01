@@ -15,7 +15,7 @@ namespace Switchboard.Privacy;
 /// JSON path and XML nodes by XPath are replaced with <c>***</c>. Content in any other format cannot be masked field
 /// by field and is hidden entirely, so the masker fails closed.
 /// </summary>
-public sealed class ContentMasker
+public sealed partial class ContentMasker
 {
     public const string Mask = "***";
 
@@ -56,6 +56,24 @@ public sealed class ContentMasker
             }
         })];
     }
+
+    /// <summary>
+    /// True when a metadata field reads a masked HL7 field, as a path (<c>PID-5.1</c>) or inside a template
+    /// (<c>${PID-5.1}, ${PID-5.2}</c>). Such a column shows the same patient data the content masking hides.
+    /// </summary>
+    public bool Reads(string field)
+    {
+        foreach (Match m in FieldReference().Matches(field))
+        {
+            if (_hl7.TryGetValue(m.Groups["seg"].Value, out var fields)
+                && fields.Contains(int.Parse(m.Groups["field"].Value, CultureInfo.InvariantCulture)))
+                return true;
+        }
+        return false;
+    }
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])(?<seg>[A-Z][A-Z0-9]{2})(?:\[\d+\])?-(?<field>\d+)")]
+    private static partial Regex FieldReference();
 
     /// <summary>Starts masking one message: every value hidden in its content is remembered, so the same value can
     /// then be scrubbed from maps, script logs and errors that copied it.</summary>

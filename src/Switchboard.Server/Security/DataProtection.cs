@@ -198,12 +198,15 @@ public sealed class MaskingPolicy(MaskingRules rules, ChannelEngine engine, Chan
     }
 
     private IReadOnlySet<string>? SensitiveColumns(string channelId) =>
-        Definition(channelId)?.Metadata.Where(c => c.Sensitive).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Definition(channelId)?.Metadata.Where(IsSensitive).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A column marked sensitive, or one that reads a masked field: forgetting the flag must not leak a name.</summary>
+    private bool IsSensitive(MetadataColumn column) => column.Sensitive || rules.Masker?.Reads(column.Field) == true;
 
     private HashSet<string> SensitiveColumnNames(string? channelId)
     {
         var channels = channelId is null ? engine.Channels.Select(c => c.Definition).ToList() : Definition(channelId) is { } one ? [one] : [];
-        return channels.SelectMany(c => c.Metadata).Where(c => c.Sensitive).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return channels.SelectMany(c => c.Metadata).Where(IsSensitive).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private ChannelDefinition? Definition(string channelId)

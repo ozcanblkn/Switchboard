@@ -144,7 +144,10 @@ Invalid fields, paths or XPaths stop the server at startup with a message that n
   value by value. Values shorter than three characters are not scrubbed from free text (they would blank out unrelated
   words); they are still masked in the content.
 - **Metadata.** Columns marked `"sensitive": true` in the channel (the form editor has a checkbox) show `***` for masked
-  roles, in the list and the detail. If a message's channel no longer exists, all of its metadata is masked. Masked
+  roles, in the list and the detail. A column whose field reads a masked HL7 field, as a path (`PID-5.1`) or inside a
+  template (`${PID-5.1}, ${PID-5.2}`), is treated as sensitive without the flag, so forgetting it does not put names
+  next to masked content. Values taken from maps or JSON paths cannot be traced that way; mark those columns yourself.
+  If a message's channel no longer exists, all of its metadata is masked. Masked
   roles cannot filter on a sensitive column (the API answers 403), since matching guesses one at a time would reveal
   the value.
 - **Search.** For masked roles the search box matches the control id only, in the message list, exports and bulk
