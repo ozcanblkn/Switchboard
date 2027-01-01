@@ -5,9 +5,22 @@ updates:
     schedule: { interval: weekly }
     groups:
       aspnetcore: { patterns: ["Microsoft.*"] }
+    # The project targets .NET 10 (LTS). Packages versioned with the runtime (11.x and later) need the next runtime,
+    # so those moves happen together with the target framework, by hand.
+    ignore:
+      - dependency-name: "Microsoft.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
   - package-ecosystem: docker
     directory: /
     schedule: { interval: monthly }
+    # Same reason: the images follow the target framework.
+    ignore:
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
