@@ -69,15 +69,22 @@ export function mirthImportDialog({ api, toast, onSaved }) {
     update();
   };
 
-  file.addEventListener('change', async () => {
-    const chosen = file.files[0];
-    if (!chosen) return;
+  // the chosen export, kept so the preview can be validated again when the disable option changes
+  let xml = null;
+  let fileName = '';
+  // a preview that finishes after a newer one was started must not overwrite it
+  let latest = 0;
+
+  const runPreview = async () => {
+    const run = ++latest;
     rows = [];
     update();
     fill(preview);
-    status.textContent = `Converting ${chosen.name}...`;
+    status.textContent = `Converting ${fileName}...`;
     try {
-      const result = await api('/api/import/mirth', { method: 'POST', body: await chosen.text(), headers: { 'Content-Type': 'application/xml' } });
+      const query = disable.checked ? '?disable=true' : '';
+      const result = await api(`/api/import/mirth${query}`, { method: 'POST', body: xml, headers: { 'Content-Type': 'application/xml' } });
+      if (run !== latest) return;
       const all = result.channels.flatMap((c) => c.findings).concat(result.findings);
       const converted = result.channels.filter((c) => c.definition).length;
       const manual = all.filter((f) => f.level === 'manual').length;
@@ -85,10 +92,22 @@ export function mirthImportDialog({ api, toast, onSaved }) {
         + (manual ? `${plural(manual, 'finding')} need manual work; open a row to see what to do.` : 'Nothing needs manual work.');
       show(result);
     } catch (e) {
+      if (run !== latest) return;
       status.textContent = '';
       fill(preview, h('div', { class: 'banner', role: 'alert' }, h('strong', {}, 'Could not read this file. '), e.message));
     }
+  };
+
+  file.addEventListener('change', async () => {
+    const chosen = file.files[0];
+    if (!chosen) return;
+    xml = await chosen.text();
+    fileName = chosen.name;
+    await runPreview();
   });
+
+  // a disabled listener may share a port with a running channel, so which channels can be saved depends on this option
+  disable.addEventListener('change', () => { if (xml !== null) runPreview(); });
 
   save.addEventListener('click', async () => {
     const channels = rows.filter((r) => r.box.checked).map((r) => r.channel.definition);
@@ -99,7 +118,9 @@ export function mirthImportDialog({ api, toast, onSaved }) {
       dlg.close();
       onSaved();
     } catch (e) {
-      toast(e.message, true);
+      // the save refuses the whole request with errors keyed by channel id; keep the ids so the message says which one
+      const errors = e.status === 400 && e.data?.errors;
+      toast(errors ? Object.entries(errors).map(([id, list]) => `${id}: ${list.join(' ')}`).join('\n') : e.message, true);
       update();
     }
   });

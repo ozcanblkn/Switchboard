@@ -68,6 +68,47 @@ public sealed class MirthImportServerTests
     }
 
     [Fact]
+    public async Task Preview_with_disable_validates_the_channels_as_the_save_will_store_them()
+    {
+        using var app = new SwitchboardApp();
+        var client = await app.LoginAsync();
+        var port = TestEngine.FreePort();
+        var running = new Switchboard.Channels.ChannelDefinition
+        {
+            Id = "adt-running",
+            Name = "ADT already on Switchboard",
+            Source = new Switchboard.Channels.MllpSource { Host = "127.0.0.1", Port = port },
+            Destinations = [new Switchboard.Channels.ScriptDestination { Name = "Out", Code = "return 'ok';" }],
+        };
+        var put = await client.PutAsync("/api/channels/adt-running", new StringContent(Switchboard.Channels.ChannelJson.Serialize(running), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var export = $"""
+            <channel version="4.4.0">
+              <id>0c1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e</id>
+              <name>ADT from Mirth</name>
+              <sourceConnector>
+                <properties>
+                  <listenerConnectorProperties><host>0.0.0.0</host><port>{port}</port></listenerConnectorProperties>
+                  <transmissionModeProperties><pluginPointName>MLLP</pluginPointName></transmissionModeProperties>
+                </properties>
+                <transportName>TCP Listener</transportName>
+              </sourceConnector>
+              <destinationConnectors/>
+            </channel>
+            """;
+
+        async Task<JsonElement> ErrorsAsync(string query)
+        {
+            var res = await client.PostAsync("/api/import/mirth" + query, Xml(export));
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            return Channel(await res.Content.ReadFromJsonAsync<JsonElement>(), "adt-from-mirth").GetProperty("errors");
+        }
+
+        Assert.Contains($"source.port {port} is already used by channel 'adt-running'", (await ErrorsAsync(""))[0].GetString(), StringComparison.Ordinal);
+        Assert.Equal(0, (await ErrorsAsync("?disable=true")).GetArrayLength());
+    }
+
+    [Fact]
     public async Task Invalid_channels_are_refused_and_nothing_is_saved()
     {
         using var app = new SwitchboardApp();

@@ -42,7 +42,7 @@ Imaging Gateway  (not converted)
 
 ### Through the API
 
-`POST /api/import/mirth` with the XML as the body returns, for each channel, `id`, `name`, `mirthId`, `definition` (the channel file's JSON, or absent when it could not be converted), `findings`, `errors` (from the validator) and `exists`. Nothing is saved.
+`POST /api/import/mirth` with the XML as the body returns, for each channel, `id`, `name`, `mirthId`, `definition` (the channel file's JSON, or absent when it could not be converted), `findings`, `errors` (from the validator) and `exists`. Nothing is saved. Add `?disable=true` to validate the channels as a save with `disable` stores them: a disabled listener may share a port with a running channel, so some errors only apply to channels saved enabled. The console does this while its disable option is ticked.
 
 `POST /api/import/mirth/save` with `{ "channels": [definition, ...], "overwrite": false, "disable": true }` saves the definitions. The request is all or nothing: if any channel fails validation the answer is 400 with the errors per channel id, and existing ids give 409 unless `overwrite` is set. Both endpoints need the admin role.
 

@@ -23,7 +23,9 @@ public static class ImportEndpoints
     {
         var api = app.MapGroup("/api/import").RequireAuthorization(Roles.CanAdminister);
 
-        api.MapPost("/mirth", async (HttpRequest request, ChannelRepository repo, CancellationToken ct) =>
+        // disable=true validates the channels as the save with disable will store them: a disabled listener may share a
+        // port with a running one, so a channel the preview would otherwise refuse can still be saved for review
+        api.MapPost("/mirth", async (HttpRequest request, ChannelRepository repo, bool? disable, CancellationToken ct) =>
         {
             if (request.ContentLength > MaxExportBytes)
                 return Results.Problem($"The export is larger than {MaxExportBytes / 1024 / 1024} MB.", statusCode: 413);
@@ -41,7 +43,8 @@ public static class ImportEndpoints
             }
 
             var existing = repo.LoadChannels().Channels;
-            var validation = MirthImportReport.Validate(result.Channels.Select(c => c.Definition).OfType<ChannelDefinition>(), existing);
+            var validation = MirthImportReport.Validate(result.Channels.Select(c => c.Definition).OfType<ChannelDefinition>()
+                .Select(d => disable == true ? d with { Enabled = false } : d), existing);
             return Results.Ok(new
             {
                 channels = result.Channels.Select(c => new
