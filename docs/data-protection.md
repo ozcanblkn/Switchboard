@@ -128,7 +128,8 @@ Invalid fields, paths or XPaths stop the server at startup with a message that n
 
 - **HL7 v2.** Every non-empty repetition, component and sub-component of a listed field becomes `***`; the delimiters
   stay, so `PID-5` of `Doe^Jane~Roe^Janet` reads `***^***~***^***` and the field inspector still shows the structure.
-  Fields are whole fields (`PID-5`, not `PID-5.1`). MSH-1 and MSH-2 cannot be masked.
+  Fields are whole fields (`PID-5`, not `PID-5.1`). MSH-1 and MSH-2 (and the same fields of FHS and BHS) hold
+  the delimiters and cannot be masked.
 - **JSON.** Values selected by `JsonPaths` become `"***"`; an object or array selected as a whole has every value
   inside masked. Supported: `$.a.b`, `$['a']`, `$.a[0]`, `$.a[*]`, `$.*` and recursive `$..name`. The defaults cover
   FHIR resources.
@@ -137,8 +138,9 @@ Invalid fields, paths or XPaths stop the server at startup with a message that n
   and is replaced entirely with `***`. Masking fails closed.
 - **Maps, script log and errors.** Every value masked in the message's content is also replaced where it appears as a
   whole word in the source and channel maps, the script log and error text, so `channelMap.patient = 'Doe^Jane'` or a
-  log line `admitted Jane Doe` do not give the name away. Values shorter than three characters are not scrubbed from
-  free text (they would blank out unrelated words); they are still masked in the content.
+  log line `admitted Jane Doe` do not give the name away. Objects and arrays that a script put in a map are scrubbed
+  value by value. Values shorter than three characters are not scrubbed from free text (they would blank out unrelated
+  words); they are still masked in the content.
 - **Metadata.** Columns marked `"sensitive": true` in the channel (the form editor has a checkbox) show `***` for masked
   roles, in the list and the detail. If a message's channel no longer exists, all of its metadata is masked. Masked
   roles cannot filter on a sensitive column (the API answers 403), since matching guesses one at a time would reveal

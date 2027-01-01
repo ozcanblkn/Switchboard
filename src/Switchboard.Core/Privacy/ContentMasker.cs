@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -38,7 +39,7 @@ public sealed class ContentMasker
             }
             if (path.Field is not { } number || path.Component is not null || path.SegmentOccurrence != 1 || path.Repetition != 1)
                 throw new ArgumentException($"Masked field '{field}' must name a whole field, like PID-5.", nameof(hl7Fields));
-            if (path.Segment == "MSH" && number < 3)
+            if (IsHeader(path.Segment) && number < 3)
                 throw new ArgumentException($"Masked field '{field}' holds the delimiters and cannot be masked.", nameof(hl7Fields));
             _hl7[path.Segment] = [.. (_hl7.GetValueOrDefault(path.Segment) ?? []).Append(number).Distinct()];
         }
@@ -100,8 +101,8 @@ public sealed class ContentMasker
         var name = segment.Split(fs, 2)[0];
         if (!_hl7.TryGetValue(name, out var numbers)) return segment;
         var fields = segment.Split(fs);
-        // in MSH the field separator itself is MSH-1, so MSH-n sits one place to the left
-        var offset = string.Equals(name, "MSH", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        // in header segments the field separator itself is field 1 (MSH-1, BHS-1), so field n sits one place to the left
+        var offset = IsHeader(name) ? 1 : 0;
         foreach (var n in numbers)
         {
             var index = n - offset;
@@ -109,6 +110,10 @@ public sealed class ContentMasker
         }
         return string.Join(fs, fields);
     }
+
+    private static bool IsHeader(string segment) =>
+        segment.Equals("MSH", StringComparison.OrdinalIgnoreCase) || segment.Equals("FHS", StringComparison.OrdinalIgnoreCase)
+        || segment.Equals("BHS", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Masks every non-empty repetition, component and sub-component, keeping the delimiters.</summary>
     private static string MaskLeaves(string value, char[] separators, int level, ISet<string> hidden)
@@ -258,11 +263,20 @@ public sealed class MaskingScope
     }
 
     public IReadOnlyDictionary<string, object?> Map(IReadOnlyDictionary<string, object?> map) =>
-        map.ToDictionary(kv => kv.Key, kv => kv.Value switch
-        {
-            null => null,
-            string s => Text(s),
-            IFormattable f when _hidden.Contains(f.ToString(null, CultureInfo.InvariantCulture)) => ContentMasker.Mask,
-            var other => other,
-        });
+        map.ToDictionary(kv => kv.Key, kv => MapValue(kv.Value));
+
+    // Scripts can put whole objects and arrays in a map, and the test bench returns them live rather than as stored
+    // JSON text, so nested values are scrubbed too. A type this does not know is reduced to its scrubbed text form:
+    // failing closed beats returning an object graph nobody looked into.
+    private object? MapValue(object? value) => value switch
+    {
+        null or bool => value,
+        string s => Text(s),
+        IFormattable f => _hidden.Contains(f.ToString(null, CultureInfo.InvariantCulture)) ? ContentMasker.Mask : value,
+        JsonElement e => e.ValueKind == JsonValueKind.String ? Text(e.GetString()) : Text(e.GetRawText()),
+        IDictionary<string, object?> d => d.ToDictionary(kv => kv.Key, kv => MapValue(kv.Value)),
+        IDictionary d => d.Keys.Cast<object>().ToDictionary(k => Convert.ToString(k, CultureInfo.InvariantCulture) ?? "", k => MapValue(d[k])),
+        IEnumerable e => e.Cast<object?>().Select(MapValue).ToList(),
+        _ => Text(Convert.ToString(value, CultureInfo.InvariantCulture)),
+    };
 }

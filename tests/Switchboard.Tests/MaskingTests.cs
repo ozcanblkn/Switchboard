@@ -52,6 +52,36 @@ public sealed class MaskingTests
     }
 
     [Fact]
+    public void Objects_and_arrays_in_maps_are_scrubbed_value_by_value()
+    {
+        var scope = new ContentMasker(Fields).Begin();
+        scope.Content(Adt());
+
+        // the shapes a script object and array take when the test bench returns the channel map live
+        var map = scope.Map(new Dictionary<string, object?>
+        {
+            ["patient"] = new Dictionary<string, object?> { ["family"] = "Doe", ["given"] = new object?[] { "Jane", "Sam" }, ["ward"] = "ICU" },
+            ["born"] = new List<object?> { 19800101L },
+        });
+
+        var patient = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(map["patient"]);
+        Assert.Equal("***", patient["family"]);
+        Assert.Equal(["***", "Sam"], Assert.IsAssignableFrom<IEnumerable<object?>>(patient["given"]));
+        Assert.Equal("ICU", patient["ward"]);
+        Assert.Equal(["***"], Assert.IsAssignableFrom<IEnumerable<object?>>(map["born"]));
+    }
+
+    [Fact]
+    public void Fields_of_batch_header_segments_are_counted_like_msh()
+    {
+        var batch = "BHS|^~\\&|HIS|NORTH|EMR|NORTH|20270101||Doe batch\r" + Adt() + "BTS|1\r";
+
+        var masked = new ContentMasker(["BHS-9"]).Begin().Content(batch)!;
+
+        Assert.StartsWith("BHS|^~\\&|HIS|NORTH|EMR|NORTH|20270101||***\r", masked);
+    }
+
+    [Fact]
     public void Json_and_xml_are_masked_by_path_and_other_formats_are_hidden_entirely()
     {
         var masker = new ContentMasker(Fields, ["$..name", "$.patient.birthDate"], ["//patient/name", "//patient/@dob"]);
@@ -73,6 +103,7 @@ public sealed class MaskingTests
     [Theory]
     [InlineData("PID-5.1")]
     [InlineData("MSH-2")]
+    [InlineData("BHS-1")]
     [InlineData("not a path")]
     public void Invalid_field_rules_are_rejected(string field) =>
         Assert.Throws<ArgumentException>(() => new ContentMasker([field]));
@@ -117,7 +148,8 @@ public sealed class MaskingTests
           "source": { "type": "http", "path": "adt" },
           "transformer": [
             { "type": "toMap", "key": "patientName", "field": "PID-5" },
-            { "type": "script", "code": "logger.info('admitted ' + msg.get('PID-5.2') + ' ' + msg.get('PID-5.1'));" }
+            { "type": "script", "code": "logger.info('admitted ' + msg.get('PID-5.2') + ' ' + msg.get('PID-5.1'));" },
+            { "type": "script", "code": "channelMap.put('patient', { family: msg.get('PID-5.1'), given: [msg.get('PID-5.2')] });" }
           ],
           "metadata": [
             { "name": "mrn", "field": "PID-3.1" },
