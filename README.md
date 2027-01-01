@@ -1,8 +1,8 @@
 # Switchboard
 
-An open-source HL7 v2 integration engine for .NET. It receives messages over MLLP, HTTP or files, filters and transforms them with declarative steps or sandboxed JavaScript, and delivers them to any number of destinations, each with its own queue. It stores every message and delivery attempt so you can search, inspect and reprocess them later.
+An open-source HL7 v2 integration engine for .NET. It receives messages over MLLP, HTTP, files, SFTP or database queries, filters and transforms them with declarative steps or sandboxed JavaScript, and delivers them to any number of destinations (MLLP, HTTP, files, SFTP, databases, e-mail), each with its own queue. It stores every message and delivery attempt so you can search, inspect and reprocess them later.
 
-Channels are plain JSON files. You review them in pull requests, diff them, deploy them by copying a folder, and the engine hot-reloads them. A web console shows what is flowing, what is queued and why something failed.
+Channels are plain JSON files. You review them in pull requests, diff them, deploy them by copying a folder, and the engine hot-reloads them. The web console edits the same files through forms, shows what is flowing, what is queued and why something failed, and alerts people when an interface breaks or goes quiet.
 
 ![Channel overview: one source, three destinations, each cable coloured by delivery health](docs/screenshots/patch-bay.png)
 
@@ -25,17 +25,31 @@ Switchboard is not a fork and shares no code with them. It is a clean implementa
 
 | Area | What you get |
 |---|---|
-| Sources | MLLP listener (with idle timeout, connection limit, frame size limit), HTTP endpoint with optional API key, file reader (polling, minimum file age, move or delete, HL7 batch splitting), channel reader, JavaScript poller |
-| Destinations | MLLP sender (persistent connection, ACK checking), HTTP (any method, headers, templated URL), file writer (templated names, atomic writes, path traversal guard), channel writer, JavaScript |
+| Sources | MLLP listener (with idle timeout, connection limit, frame size limit), HTTP endpoint with optional API key, file reader (polling, minimum file age, move or delete, HL7 batch splitting), SFTP reader (host key pinning, password or key), database reader (SQL Server, PostgreSQL, SQLite: polling query, row as message or JSON, mark-as-read statement), channel reader, JavaScript poller |
+| Destinations | MLLP sender (persistent connection, ACK checking), HTTP (any method, headers, templated URL), file writer (templated names, atomic writes, path traversal guard), SFTP upload (atomic rename), database writer (parameterised statements), e-mail (templated subject and body, message attachment), channel writer, JavaScript |
 | Data types | HL7 v2, JSON, XML and raw text, per channel and per destination output |
 | Filters | Declarative rules (`equals`, `in`, `contains`, `matches`, `exists` and more, with `all`/`any`) or a script; every rejection carries a human-readable reason |
 | Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, and `script` steps, run in order |
 | Scripting | Sandboxed modern JavaScript (via [Jint](https://github.com/sebastienros/jint)) with HL7 path access, maps, code templates, lookups, logging, routing to other channels, ACK building |
 | Reliability | Store before acknowledge; per-destination queue modes `never`, `onFailure`, `always`; strict FIFO; retry interval and retry limit; AR/CR treated as permanent, AE/CE and network errors as transient; unprocessed messages recovered on restart |
-| Responses | Auto ACK on receipt or after processing (AA or AE with the reason), or reply with a destination's response (`respondFrom`) |
-| Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; keyset paging; per-channel retention; metadata-only mode for sensitive feeds |
-| Operations | Web console, REST API, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
+| Responses | Auto ACK on receipt or after processing (AA or AE with the reason), reply with a destination's response or the postprocessor's (`respondFrom`); response transformers read replies into maps or fail the delivery |
+| Channel scripts | Deploy and undeploy scripts, a preprocessor on the raw text, a postprocessor after all destinations |
+| Alerts | Rules for errors, queue depth and inactivity (with active hours and days), per channel or tag, throttled; sent by e-mail, webhook or into a channel |
+| Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention; metadata-only mode for sensitive feeds |
+| Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, message browser with an HL7 field inspector, export to HL7 or JSON lines, bulk reprocess, channel clone, import and export of the whole configuration, dark mode |
+| Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
 | Security | Cookie sign-in with PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), login rate limiting, strict security headers and CSP |
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/channel-form.png" alt="Channel form editor: filter rules and transformer steps"></td>
+    <td><img src="docs/screenshots/messages.png" alt="Message browser with custom metadata columns"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/channels.png" alt="Dashboard with throughput chart and per-channel sparklines"></td>
+    <td><img src="docs/screenshots/alerts.png" alt="Alert rules and recent notices"></td>
+  </tr>
+</table>
 
 ## Quick start
 
@@ -143,6 +157,48 @@ A filter script returns `true` to accept. A script destination returns the respo
 
 Limits, all configurable: 5 seconds and 64 MB per script run, 256 levels of recursion. There is no access to files, network, timers or .NET types.
 
+## Connectors at a glance
+
+```jsonc
+// poll an outbox table; each row becomes a message, then gets marked as read
+"source": {
+  "type": "database", "driver": "sqlServer",
+  "connectionString": "Server=db01;Database=Interface;User Id=switchboard;Password=${env:DB_PASSWORD};TrustServerCertificate=true",
+  "query": "SELECT TOP 100 id, hl7 FROM outbox WHERE sent = 0 ORDER BY id",
+  "messageColumn": "hl7",
+  "afterRead": "UPDATE outbox SET sent = 1 WHERE id = @id"
+}
+
+// values always travel as parameters, never spliced into the SQL
+{ "type": "database", "name": "warehouse", "driver": "postgres", "connectionString": "...",
+  "statement": "INSERT INTO admissions (control_id, mrn) VALUES (@id, @mrn)",
+  "parameters": { "id": "${MSH-10}", "mrn": "${PID-3.1}" } }
+
+// the server's host key must match; the first failed attempt names the key it saw
+{ "type": "sftp", "name": "partner", "directory": "inbound", "fileName": "${MSH-10}.hl7",
+  "connection": { "host": "sftp.partner.example", "username": "hospital", "password": "${env:SFTP_PASSWORD}",
+                  "hostKeyFingerprint": "SHA256:mJb0x2..." } }
+
+{ "type": "smtp", "name": "critical-email", "host": "smtp.example.org", "from": "switchboard@example.org",
+  "to": "lab-on-call@example.org", "subject": "Critical result for ${PID-3.1}", "attachMessage": true }
+```
+
+A failure to connect or log in is retried from the queue; an error in the statement, a rejected recipient or a key mismatch is reported on the message. Secrets can come from the environment with `${env:NAME}`.
+
+## Channel scripts and metadata
+
+```jsonc
+"preprocessor": "return message.replace(/^\\x02VENDOR\\|/, '');",   // raw text in, raw text out
+"postprocessor": "return responseMap.get('emr');",                  // with "respondFrom": "postprocessor"
+"deployScript": "globalChannelMap.put('startedBy', 'deploy');",
+"metadata": [
+  { "name": "mrn", "field": "PID-3.1" },
+  { "name": "patient", "field": "${PID-5.1}, ${PID-5.2}" }
+]
+```
+
+Metadata columns are stored with each message, shown in the message browser and searchable: `GET /api/messages?channel=adt-router&meta.mrn=MRN100001`. A destination's `responseTransformer` runs steps on the reply, for example to keep the receiving system's id in the response map.
+
 ## How delivery works
 
 1. The source receives a message and the engine writes it to the store. Only then is the sender acknowledged (with `response: onReceive`) or processing starts (with `afterProcessing`).
@@ -183,7 +239,27 @@ Configuration lives in `appsettings.json`, environment variables (`Switchboard__
 - `/metrics` serves Prometheus counters per channel and status, queue depth per destination, channel up/down and seconds since the last message. It carries no message content.
 - `/health/live` and `/health/ready` are for load balancers and orchestrators.
 - Run it as a Windows service (`sc.exe create Switchboard binPath= "...\Switchboard.Server.exe"`) or a systemd unit; both are supported by the host.
-- Back up `data/messages.db` and your configuration repository. Nothing else holds state.
+- Back up `data/messages.db` and your configuration repository. Nothing else holds state. `GET /api/config/export` downloads every channel, template, lookup and alert rule as one file that `POST /api/config/import` reads back.
+
+### Alerts
+
+Rules live in `config/alerts.json` and reload like channels. The console lists them, sends test notices and shows what went out.
+
+```jsonc
+{
+  "alerts": [
+    { "id": "lab-errors", "condition": "error", "channels": ["tag:lab"], "throttleMinutes": 10,
+      "actions": [{ "type": "email", "to": "lab-integration@example.org" }] },
+    { "id": "emr-backlog", "condition": "queueDepth", "threshold": 50,
+      "actions": [{ "type": "webhook", "url": "https://hooks.example.org/switchboard" }] },
+    { "id": "quiet-adt", "condition": "inactivity", "channels": ["adt-router"], "minutes": 20,
+      "activeHours": "07:00-22:00", "activeDays": ["mon", "tue", "wed", "thu", "fri"],
+      "actions": [{ "type": "channel", "channel": "alert-log" }] }
+  ]
+}
+```
+
+Errors within the throttle window are counted and reported together. Queue and inactivity alerts send one notice when the condition starts, a reminder per throttle window while it lasts, and a "resolved" notice when it clears. E-mail uses `Switchboard:Smtp` (`Host`, `Port`, `Security`, `Username`, `Password`, `From`).
 
 ## If you know Mirth Connect
 
@@ -199,7 +275,13 @@ Configuration lives in `appsettings.json`, environment variables (`Switchboard__
 | Channel writer / reader, `router.routeMessage` | `channel` destination and source, `router.routeMessage` |
 | Queue on failure / always, retry count and interval | `queue.mode`, `maxRetries`, `retryIntervalSeconds` |
 | Respond from | `respondFrom` |
-| Dashboard, message browser, reprocess | Console: channels, messages with full-text search, reprocess |
+| Database reader / writer, File (SFTP), SMTP sender | `database` source and destination, `sftp` source and destination, `smtp` destination |
+| Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor` |
+| Response transformer | `responseTransformer` per destination |
+| Custom metadata columns | `metadata`, searchable as `meta.name=value` |
+| Alerts (error, with e-mail or channel actions) | `alerts.json`: error, queue depth and inactivity rules; e-mail, webhook or channel actions |
+| Channel export / import, clone | Export and import of a channel or the whole configuration, clone |
+| Dashboard, message browser, reprocess | Console: channels with throughput charts, messages with full-text and metadata search, export, single and bulk reprocess |
 | Data pruner | `storage.retainDays` per channel |
 
 Moving a channel over is mostly mechanical: connectors and rules map one to one. The real work is in E4X scripts, which need rewriting to the path API (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`).
@@ -208,9 +290,10 @@ Moving a channel over is mostly mechanical: connectors and rules map one to one.
 
 Be clear about the gaps before you plan a migration:
 
-- No database reader or writer, SFTP, SMTP, DICOM, X12 or web service (SOAP) connectors.
+- No DICOM, X12, web service (SOAP), JMS or FTP (plain, non-SSH) connectors.
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
-- No visual drag-and-drop editor. The console edits JSON with live validation and a test bench.
+- No importer for Mirth channel XML yet: channels are rewritten by hand (see above).
+- Users and roles come from the configuration file; there is no user management screen or LDAP.
 - No message attachments or per-message encryption at rest. Use disk encryption and metadata-only storage for sensitive feeds.
 
 See [docs/roadmap.md](docs/roadmap.md) for what is planned next.

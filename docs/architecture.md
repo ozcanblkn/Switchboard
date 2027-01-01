@@ -10,12 +10,14 @@ flowchart LR
     API["REST API and console"]
     Host["EngineHost: loads config, watches files, deploys"]
     Metrics["/metrics, /health"]
+    AlertSvc["AlertService: evaluates rules on a timer"]
   end
   subgraph Core["Switchboard.Core"]
     Engine["ChannelEngine"]
     Runtime["ChannelRuntime (one per channel)"]
     Dest["DestinationRuntime (one per destination)"]
-    Conn["Connectors: MLLP, HTTP, file, channel, script"]
+    Conn["Connectors: MLLP, HTTP, file, SFTP, database, SMTP, channel, script"]
+    Alerts["AlertMonitor: error, queue depth, inactivity rules"]
     Steps["StepRunner: filters and declarative steps"]
     Scripts["ScriptHost: sandboxed JavaScript"]
   end
@@ -27,6 +29,8 @@ flowchart LR
   Dest --> Conn
   Runtime & Dest --> Store
   API --> Engine & Store
+  AlertSvc --> Alerts --> Engine
+  Alerts --> Store
 ```
 
 `Switchboard.Core` has no ASP.NET Core dependency. It can be embedded in another host, and the pipeline tests run it directly.
@@ -48,7 +52,7 @@ sequenceDiagram
   alt response = onReceive
     R-->>S: AA (message is durable)
   end
-  R->>R: parse, channel filter, channel transformer
+  R->>R: preprocessor, parse, channel filter, channel transformer, metadata columns
   R->>D: copy per destination: filter, transformer, encode
   alt queue empty and mode is not "always"
     D->>T: send
@@ -57,7 +61,9 @@ sequenceDiagram
     D->>DB: status Queued
     D-->>T: later, in order
   end
+  D->>D: response transformer on the reply
   D->>DB: destination result
+  R->>R: postprocessor
   R->>DB: source result, final status
   alt response = afterProcessing
     R-->>S: AA, or AE naming the failed destination, or respondFrom's response
@@ -95,10 +101,12 @@ SQLite, one file: `data/messages.db`.
 
 | Table | Holds |
 |---|---|
-| `messages` | One row per received message: channel, times, status, type summary, control id, raw and transformed content, response, maps, script log, filter reason, error |
+| `messages` | One row per received message: channel, times, status, type summary, control id, raw and transformed content, response, maps, script log, filter reason, error, custom metadata (JSON, queried with `json_extract`) |
 | `destinations` | One row per message and destination: status, encoded content, response, attempts, next attempt time, error |
 | `message_text` | FTS5 index over the raw and transformed content, kept in sync by triggers. Diacritics are folded, so `sahin` finds `Şahin` |
 | `events` | Deployments, starts, stops, configuration errors and operator actions |
+
+The schema carries a version (`PRAGMA user_version`) and migrates in place at startup; version 2 added the metadata column.
 
 Searches page by message id (`before=`), so a page costs the same at the millionth message as at the first. The pruner deletes messages older than each channel's `retainDays` in batches of 2000, and never deletes a message that still has queued destinations.
 
@@ -111,6 +119,26 @@ With `storage.storeContent: false`, only metadata is kept: times, status, type, 
 Validation runs before anything is deployed: ids, duplicate ports and HTTP paths across channels, script syntax, regular expressions, HL7 paths, encodings, `respondFrom` targets, and channel destinations that point at a channel with a channel source.
 
 Saving from the console writes the same files (to a temporary file, then renamed), so the folder stays the source of truth.
+
+## Connectors and failure classes
+
+Every destination connector maps its failures onto two classes, and the queue acts on the class, not the connector:
+
+| Connector | Retried (transient) | Reported on the message (permanent) |
+|---|---|---|
+| MLLP | connection refused or dropped, timeout, `AE`/`CE` | `AR`/`CR`, message that cannot be encoded |
+| HTTP | timeout, connection error, 408, 429, 5xx | other 4xx |
+| Database | cannot connect, errors the driver marks transient (deadlock, failover) | constraint violations, syntax errors |
+| SFTP | connection, authentication, host key mismatch, missing directory or permission | file name that leaves the target directory |
+| SMTP | connection, TLS, authentication, 4xx replies | 5xx replies (unknown recipient), invalid addresses |
+
+An exception a connector does not classify is treated as transient and logged, so an unexpected driver error leaves the message in the queue instead of stopping the channel.
+
+Pollers (file, SFTP, database) only complete a unit of work (move or delete the file, run `afterRead` on the row) after the channel has stored every message from it. A crash in between reads it again rather than losing it.
+
+## Alerts
+
+`AlertMonitor` runs every `AlertCheckSeconds` (30 by default). It reads errors since its last check from the store, queue depths from the running destinations and the last received time per channel, then applies each rule's channel selection, active hours and throttle. Errors inside a throttle window accumulate and go out as one notice. Notices are delivered by every action of the rule independently; a failing webhook does not stop the e-mail. The last 200 notices and their delivery results are kept in memory for the console and written to the event log.
 
 ## Scripting
 
