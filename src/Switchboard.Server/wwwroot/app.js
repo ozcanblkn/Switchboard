@@ -510,13 +510,16 @@ async function messagesView(main, params) {
   const channels = (state.dashboard ?? await api('/api/dashboard')).channels.map((c) => c.channel);
   const protection = await api('/api/data-protection').catch(() => null);
   const contentSearch = protection?.fullTextSearch !== false;
+  const searchHint = protection?.masked
+    ? ['Search by control ID', 'Patient fields are masked for your role, so search matches the control ID only, not message content.']
+    : ['Search by control ID or message type', 'Message content is encrypted at rest, so search finds control IDs and message types, not names or MRNs. To find a patient, filter on a metadata column.'];
   const set = (k, v) => {
     v ? params.set(k, v) : params.delete(k);
     if (k !== 'id') params.delete('id');
     if (k === 'channel') for (const key of [...params.keys()]) if (key.startsWith('meta.')) params.delete(key);
     go(`#/messages?${params}`);
   };
-  const search = h('input', { type: 'search', placeholder: contentSearch ? 'Search message content: name, MRN, code, control ID' : 'Search by control ID or message type', value: params.get('q') ?? '', 'aria-label': 'Search messages',
+  const search = h('input', { type: 'search', placeholder: contentSearch ? 'Search message content: name, MRN, code, control ID' : searchHint[0], value: params.get('q') ?? '', 'aria-label': 'Search messages',
     onkeydown: (e) => { if (e.key === 'Enter') set('q', search.value.trim()); } });
   const channel = h('select', { 'aria-label': 'Channel', onchange: () => set('channel', channel.value) },
     h('option', { value: '' }, 'All channels'), channels.map((c) => h('option', { value: c.id, selected: params.get('channel') === c.id || null }, c.name)));
@@ -556,7 +559,7 @@ async function messagesView(main, params) {
       for (const [i, c] of metaCols.entries()) { const v = metaInputs[i].value.trim(); v ? params.set(`meta.${c.name}`, v) : params.delete(`meta.${c.name}`); }
       set('q', search.value.trim());
     } }, 'Search')),
-    ...(contentSearch ? [] : [h('p', { class: 'note search-note' }, 'Message content is encrypted at rest, so search finds control IDs and message types, not names or MRNs. To find a patient, filter on a metadata column.')]),
+    ...(contentSearch ? [] : [h('p', { class: 'note search-note' }, searchHint[1])]),
     tools, split);
   let items = [];
   let next = null;

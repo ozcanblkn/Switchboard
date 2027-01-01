@@ -207,6 +207,25 @@ public sealed class MaskingTests
     }
 
     [Fact]
+    public async Task Masked_roles_search_by_control_id_only_so_a_name_cannot_be_matched_behind_the_mask()
+    {
+        using var app = new SwitchboardApp(("adt-in", AdtChannel));
+        var admin = await app.LoginAsync();
+        await PostAsync(app, admin);
+        var viewer = await app.LoginAsync("viewer", SwitchboardApp.ViewerPassword);
+        static int Count(JsonElement page) => page.GetProperty("items").GetArrayLength();
+
+        Assert.Equal(1, Count(await admin.GetFromJsonAsync<JsonElement>("/api/messages?q=Doe")));
+        Assert.Equal(0, Count(await viewer.GetFromJsonAsync<JsonElement>("/api/messages?q=Doe")));
+        Assert.Equal(1, Count(await viewer.GetFromJsonAsync<JsonElement>("/api/messages?q=C-7")));
+        Assert.Empty(await viewer.GetStringAsync("/api/messages/export?q=Doe&format=ndjson"));
+
+        var state = await viewer.GetFromJsonAsync<JsonElement>("/api/data-protection");
+        Assert.False(state.GetProperty("fullTextSearch").GetBoolean());
+        Assert.True((await admin.GetFromJsonAsync<JsonElement>("/api/data-protection")).GetProperty("fullTextSearch").GetBoolean());
+    }
+
+    [Fact]
     public async Task Masked_roles_are_configurable_and_cover_the_test_bench()
     {
         using var app = new SwitchboardApp(("adt-in", AdtChannel)) { Settings = { ["Switchboard:Masking:Roles:0"] = "operator" } };

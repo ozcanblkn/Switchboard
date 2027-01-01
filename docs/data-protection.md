@@ -145,12 +145,14 @@ Invalid fields, paths or XPaths stop the server at startup with a message that n
   roles, in the list and the detail. If a message's channel no longer exists, all of its metadata is masked. Masked
   roles cannot filter on a sensitive column (the API answers 403), since matching guesses one at a time would reveal
   the value.
+- **Search.** For masked roles the search box matches the control id only, in the message list, exports and bulk
+  reprocessing. Full-text search reaches the content behind the mask: searching a name would list that patient's
+  messages next to their MRN column, which is the same guessing the rule on sensitive columns prevents.
 
-The console shows a note above the content tabs when it is masked, and hides filters on sensitive columns.
+The console shows a note above the content tabs when it is masked, explains the narrower search on the messages page,
+and hides filters on sensitive columns.
 
-Known limits: the full-text search box still matches masked content for masked roles when encryption is off, so a viewer
-can learn that some message mentions a name without seeing which field; turn encryption on, or do not give search to
-people who must not know that. Errors shown in the message list and the dashboard are not scrubbed.
+Known limit: errors shown in the message list and the dashboard are not scrubbed.
 
 ## Logging
 

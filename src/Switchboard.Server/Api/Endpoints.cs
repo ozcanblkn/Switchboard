@@ -179,7 +179,7 @@ public static class Endpoints
             var query = MessageFilter.FromQuery(request.Query);
             if (!masking.AppliesTo(user)) return Results.Ok(await engine.Store.SearchAsync(query, ct));
             if (masking.RefuseQuery(query) is { } refusal) return Results.Problem(refusal, statusCode: 403);
-            return Results.Ok(masking.Page(await engine.Store.SearchAsync(query, ct)));
+            return Results.Ok(masking.Page(await engine.Store.SearchAsync(MaskingPolicy.RestrictSearch(query), ct)));
         });
 
         api.MapGet("/messages/{id:long}", async (long id, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>

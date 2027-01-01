@@ -181,6 +181,14 @@ public sealed class MaskingPolicy(MaskingRules rules, ChannelEngine engine, Chan
         return refused is null ? null : $"The {refused} column holds patient data, which your role cannot search.";
     }
 
+    /// <summary>
+    /// Narrows the search box to the control id for a masked user. Full-text search reaches the content behind the
+    /// mask, so matching a name would list the messages about that patient next to their unmasked MRN column; the same
+    /// guessing that <see cref="RefuseQuery"/> stops for sensitive columns.
+    /// </summary>
+    public static MessageQuery RestrictSearch(MessageQuery query) =>
+        query.Text is not { } text ? query : query with { Text = null, CorrelationId = query.CorrelationId ?? text.Trim() };
+
     private MessageSummary Summary(MessageSummary m, Dictionary<string, IReadOnlySet<string>?> cache)
     {
         if (m.Metadata is not { Count: > 0 } metadata) return m;
