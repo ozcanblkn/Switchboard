@@ -3,9 +3,9 @@ using System.Globalization;
 namespace Switchboard.Bench;
 
 /// <summary>
-/// Made-up ADT messages shaped like a real admission feed: MSH, EVN, PID, NK1, PV1, AL1 and DG1, about 700 bytes
+/// Made-up ADT messages shaped like a real admission feed: MSH, EVN, PID, NK1, PV1, AL1 and DG1, about 540 bytes
 /// each. Values vary with the sequence number so the store and its full-text index see distinct content, as they
-/// would in production, instead of the same row compressed into the page cache.
+/// would in production, rather than the same text over and over.
 /// </summary>
 public static class SyntheticAdt
 {

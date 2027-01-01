@@ -214,6 +214,16 @@ Metadata columns are stored with each message, shown in the message browser and 
 
 Messages that were stored but not processed when the engine stopped are picked up again at the next start.
 
+## Performance
+
+On a laptop (Intel Core i9-13900H, NVMe SSD, Windows 11, .NET 10), one channel with a filter, four declarative steps and a JavaScript step handled 323 to 464 messages per second over four MLLP connections in three runs, with a median ACK latency of 5.8 to 8.2 ms and a p99 of 33 to 43 ms. Every message was stored and full-text indexed before it was acknowledged. The single SQLite writer sets the limit; the pipeline itself costs a few microseconds per message.
+
+```bash
+dotnet run -c Release --project tools/Switchboard.Bench -- --scenario all
+```
+
+[docs/benchmarks.md](docs/benchmarks.md) has every scenario, the exact commands, the machine, the micro-benchmarks and the caveats.
+
 ## Operating it
 
 Configuration lives in `appsettings.json`, environment variables (`Switchboard__DataDirectory=/data`) or the command line.
@@ -305,8 +315,9 @@ src/Switchboard.Core            HL7 parser, pipeline, connectors, scripting. No 
 src/Switchboard.Storage.Sqlite  Message store: SQLite, WAL, FTS5.
 src/Switchboard.Server          Host, REST API, auth, metrics, web console (vanilla JS, no build step).
 tests/Switchboard.Tests         Unit, pipeline, scripting and in-memory server tests.
+tools/Switchboard.Bench*        End-to-end MLLP benchmark and BenchmarkDotNet micro-benchmarks.
 samples/config                  Channels, templates and lookups that run out of the box.
-docs/                           Architecture, decision records, screenshots.
+docs/                           Architecture, decision records, benchmarks, screenshots.
 ```
 
 Read [docs/architecture.md](docs/architecture.md) for the message lifecycle, threading model and storage schema, and [docs/adr](docs/adr) for the reasoning behind the main design choices.

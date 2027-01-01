@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Reproducible benchmarks: `tools/Switchboard.Bench` drives a channel end to end over MLLP and reports throughput and ACK latency percentiles, and `tools/Switchboard.Bench.Micro` times the HL7 codec with BenchmarkDotNet. Results and method are in `docs/benchmarks.md`.
+
 ## [0.1.0] - 2027-01-01
 
 First public release.
