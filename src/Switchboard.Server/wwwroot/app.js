@@ -2,6 +2,7 @@ import { contentView, pretty } from './hl7view.js';
 import { h, fill } from './dom.js';
 import { channelForm } from './form.js';
 import { throughputChart, sparkline } from './charts.js';
+import { mirthImportDialog } from './mirth.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -186,6 +187,7 @@ async function dashboardView(main) {
       can('admin') ? h('div', { class: 'actions' },
         h('a', { class: 'btn', href: '/api/config/export', download: '' }, 'Export all'),
         h('button', { class: 'btn', type: 'button', onclick: importConfig }, 'Import'),
+        h('button', { class: 'btn', type: 'button', onclick: () => mirthImportDialog({ api, toast, onSaved: render }) }, 'Import from Mirth'),
         h('a', { class: 'btn primary', href: '#/new' }, 'New channel')) : null),
     problems, totals, chart,
     h('div', { class: 'table-wrap' }, h('table', {},
