@@ -11,7 +11,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Switchboard.Core\Switchboard.Core.csproj" />
-    <ProjectReference Include="..\Switchboard.Bench\Switchboard.Bench.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- shared as source: BenchmarkDotNet rebuilds this project and cannot reference another executable -->
+    <Compile Include="..\Switchboard.Bench\SyntheticAdt.cs" Link="SyntheticAdt.cs" />
   </ItemGroup>
 
 </Project>
