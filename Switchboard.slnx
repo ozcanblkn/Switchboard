@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Switchboard.Core/Switchboard.Core.csproj" />
+    <Project Path="src/Switchboard.Server/Switchboard.Server.csproj" />
+    <Project Path="src/Switchboard.Storage.Sqlite/Switchboard.Storage.Sqlite.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Switchboard.Tests/Switchboard.Tests.csproj" />
+  </Folder>
+</Solution>
