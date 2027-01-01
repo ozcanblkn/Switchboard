@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\Switchboard.Core\Switchboard.Core.csproj" />
     <ProjectReference Include="..\..\src\Switchboard.Storage.Sqlite\Switchboard.Storage.Sqlite.csproj" />
     <ProjectReference Include="..\..\src\Switchboard.Server\Switchboard.Server.csproj" />
+    <ProjectReference Include="..\..\tools\Switchboard.Bench\Switchboard.Bench.csproj" />
   </ItemGroup>
 
 </Project>

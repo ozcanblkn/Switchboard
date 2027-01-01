@@ -7,4 +7,8 @@
   <Folder Name="/tests/">
     <Project Path="tests/Switchboard.Tests/Switchboard.Tests.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Switchboard.Bench.Micro/Switchboard.Bench.Micro.csproj" />
+    <Project Path="tools/Switchboard.Bench/Switchboard.Bench.csproj" />
+  </Folder>
 </Solution>
