@@ -1,0 +1,147 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Switchboard.Server.Migration;
+
+namespace Switchboard.Tests;
+
+/// <summary>The Mirth import through the API (preview, then save) and the command line.</summary>
+public sealed class MirthImportServerTests
+{
+    private static StringContent Xml(string text) => new(text, Encoding.UTF8, "application/xml");
+
+    private static async Task<JsonElement> PreviewAsync(HttpClient client, string fixture)
+    {
+        var res = await client.PostAsync("/api/import/mirth", Xml(MirthImportTests.Fixture(fixture)));
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        return await res.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    private static JsonElement Channel(JsonElement preview, string id) =>
+        preview.GetProperty("channels").EnumerateArray().Single(c => c.GetProperty("id").GetString() == id);
+
+    [Fact]
+    public async Task Preview_converts_without_saving_and_reports_findings_and_validation()
+    {
+        using var app = new SwitchboardApp();
+        var client = await app.LoginAsync();
+
+        var preview = await PreviewAsync(client, "mirth-server-export.xml");
+
+        Assert.Equal(7, preview.GetProperty("channels").GetArrayLength());
+        var router = Channel(preview, "lab-results-router");
+        Assert.Equal("Lab Results Router", router.GetProperty("name").GetString());
+        Assert.Equal("http", router.GetProperty("definition").GetProperty("source").GetProperty("type").GetString());
+        Assert.Contains(router.GetProperty("findings").EnumerateArray(), f => f.GetProperty("level").GetString() == "manual");
+        Assert.Equal(0, router.GetProperty("errors").GetArrayLength());
+        Assert.False(router.GetProperty("exists").GetBoolean());
+
+        Assert.False(Channel(preview, "imaging-gateway").TryGetProperty("definition", out _));
+        Assert.Contains("hostKeyFingerprint", Channel(preview, "sftp-pickup").GetProperty("errors")[0].GetString(), StringComparison.Ordinal);
+        Assert.Equal(3, preview.GetProperty("findings").GetArrayLength());
+
+        Assert.Empty(Directory.GetFiles(app.ChannelsDirectory));
+    }
+
+    [Fact]
+    public async Task Selected_channels_are_saved_disabled_and_deployed()
+    {
+        using var app = new SwitchboardApp();
+        var client = await app.LoginAsync();
+        var preview = await PreviewAsync(client, "mirth-server-export.xml");
+        var selected = new[] { "lab-results-router", "lab-archive" }.Select(id => Channel(preview, id).GetProperty("definition")).ToArray();
+
+        var res = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels = selected, disable = true });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.True(File.Exists(Path.Combine(app.ChannelsDirectory, "lab-results-router.json")));
+        var saved = Switchboard.Channels.ChannelJson.Deserialize(await File.ReadAllTextAsync(Path.Combine(app.ChannelsDirectory, "lab-archive.json")));
+        Assert.False(saved.Enabled);
+        await app.WaitForAsync(client, "/api/dashboard", d => d.GetProperty("channels").GetArrayLength() == 2);
+
+        // a second save of the same channel needs overwrite
+        var again = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels = selected[..1] });
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+        var overwrite = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels = selected[..1], overwrite = true, disable = true });
+        Assert.Equal(HttpStatusCode.OK, overwrite.StatusCode);
+    }
+
+    [Fact]
+    public async Task Invalid_channels_are_refused_and_nothing_is_saved()
+    {
+        using var app = new SwitchboardApp();
+        var client = await app.LoginAsync();
+        var preview = await PreviewAsync(client, "mirth-server-export.xml");
+        var selected = new[] { "inbound-files", "sftp-pickup" }.Select(id => Channel(preview, id).GetProperty("definition")).ToArray();
+
+        var res = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels = selected });
+
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        var problem = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains("hostKeyFingerprint", problem.GetProperty("errors").GetProperty("sftp-pickup")[0].GetString(), StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(app.ChannelsDirectory));
+    }
+
+    [Fact]
+    public async Task Import_is_for_admins_and_rejects_files_that_are_not_mirth_exports()
+    {
+        using var app = new SwitchboardApp();
+        var viewer = await app.LoginAsync("viewer", SwitchboardApp.ViewerPassword);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsync("/api/import/mirth", Xml(MirthImportTests.Fixture("mirth-adt-channel.xml")))).StatusCode);
+
+        var anonymous = app.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.PostAsync("/api/import/mirth", Xml("<channel/>"))).StatusCode);
+
+        var admin = await app.LoginAsync();
+        var res = await admin.PostAsync("/api/import/mirth", Xml("{\"not\": \"xml\"}"));
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Contains("not valid XML", await res.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        var empty = await admin.PostAsJsonAsync("/api/import/mirth/save", new { channels = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
+    }
+
+    [Fact]
+    public void Command_line_writes_channel_files_and_prints_the_report()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "switchboard-mirth-" + Guid.NewGuid().ToString("N")[..8]);
+        var export = Path.Combine(root, "export.xml");
+        var output = Path.Combine(root, "channels");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(export, MirthImportTests.Fixture("mirth-server-export.xml"));
+        try
+        {
+            var stdout = new StringWriter();
+            var code = MirthImportCommand.Run([export, "--out", output, "--disable"], stdout, new StringWriter());
+
+            Assert.Equal(0, code);
+            Assert.Equal(6, Directory.GetFiles(output, "*.json").Length);
+            Assert.All(Directory.GetFiles(output, "*.json"), f => Assert.False(Switchboard.Channels.ChannelJson.Deserialize(File.ReadAllText(f)).Enabled));
+            Assert.Contains("6 of 7 channels converted", stdout.ToString(), StringComparison.Ordinal);
+            Assert.Contains($"Wrote 6 channel files to {Path.GetFullPath(output)}.", stdout.ToString(), StringComparison.Ordinal);
+
+            // existing files are kept unless --force
+            var second = new StringWriter();
+            MirthImportCommand.Run([export, "--out", output], second, new StringWriter());
+            Assert.Contains("Wrote 0 channel files", second.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Run again with --force", second.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Command_line_explains_usage_and_unreadable_files()
+    {
+        var error = new StringWriter();
+        Assert.Equal(2, MirthImportCommand.Run([], new StringWriter(), error));
+        Assert.Contains("Usage: Switchboard.Server import-mirth", error.ToString(), StringComparison.Ordinal);
+
+        error = new StringWriter();
+        Assert.Equal(1, MirthImportCommand.Run([Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".xml")], new StringWriter(), error));
+        Assert.StartsWith("Could not import", error.ToString(), StringComparison.Ordinal);
+    }
+}
