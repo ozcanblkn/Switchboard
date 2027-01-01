@@ -26,8 +26,8 @@ public sealed class SwitchboardApp : WebApplicationFactory<Program>
     /// <summary>False leaves Switchboard:Users empty, so the server creates its first admin in users.json.</summary>
     public bool ConfigurationUsers { get; init; } = true;
 
-    /// <summary>More settings, applied after the defaults.</summary>
-    public Dictionary<string, string> Settings { get; } = [];
+    /// <summary>More settings (Switchboard:Oidc:..., Switchboard:Encryption:Key, ...), applied after the defaults.</summary>
+    public Dictionary<string, string?> Settings { get; } = [];
 
     /// <summary>Changes to the services after the host has registered its own, such as a static OIDC configuration.</summary>
     public Action<IServiceCollection>? TestServices { get; init; }

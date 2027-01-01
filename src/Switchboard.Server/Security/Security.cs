@@ -46,6 +46,11 @@ public sealed class SwitchboardOptions
 
     /// <summary>Days the audit trail keeps an entry; 0 keeps everything.</summary>
     public int AuditRetentionDays { get; set; } = 365;
+    /// <summary>Encryption of message content at rest (see docs/data-protection.md).</summary>
+    public EncryptionOptions Encryption { get; set; } = new();
+
+    /// <summary>Which roles see patient fields masked in message content.</summary>
+    public MaskingOptions Masking { get; set; } = new();
 }
 
 public sealed class UserOptions

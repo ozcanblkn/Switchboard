@@ -404,3 +404,5 @@ dialog.wide { width: min(1080px, 94vw); }
 .mirth-state.bad { color: var(--error); }
 td ul.errors { margin: 4px 0 0; padding-left: 16px; color: var(--error); font-size: 12.5px; max-width: 40ch; }
 .mirth-options { display: flex; gap: 16px; flex-wrap: wrap; }
+.search-note { margin: -4px 0 12px; }
+.masked-note { margin: 0 0 10px; }

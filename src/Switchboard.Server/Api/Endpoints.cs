@@ -115,7 +115,7 @@ public static class Endpoints
             return Results.Ok(new { valid = problems.Count == 0, errors = problems });
         });
 
-        api.MapPost("/channels/test", (TestRequest req, ChannelEngine engine) =>
+        api.MapPost("/channels/test", (TestRequest req, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user) =>
         {
             ChannelDefinition channel;
             try
@@ -126,7 +126,8 @@ public static class Endpoints
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["channel"] = [ex.Message] });
             }
-            return Results.Ok(engine.Test(channel, req.Message));
+            var result = engine.Test(channel, req.Message);
+            return Results.Ok(masking.AppliesTo(user) ? masking.Test(result) : result);
         }).RequireAuthorization(Roles.CanOperate);
 
         foreach (var action in new[] { "start", "stop", "pause" })
@@ -150,11 +151,12 @@ public static class Endpoints
             }).RequireAuthorization(Roles.CanOperate);
         }
 
-        api.MapPost("/channels/{id}/messages", async (string id, SendRequest req, ChannelEngine engine, CancellationToken ct) =>
+        api.MapPost("/channels/{id}/messages", async (string id, SendRequest req, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
         {
             try
             {
-                return Results.Ok(await engine.SendAsync(id, req.Message, ct));
+                var result = await engine.SendAsync(id, req.Message, ct);
+                return Results.Ok(masking.AppliesTo(user) ? masking.Result(result) : result);
             }
             catch (ChannelUnavailableException ex)
             {
@@ -182,20 +184,35 @@ public static class Endpoints
     {
         var api = app.MapGroup("/api");
 
-        api.MapGet("/messages", async (HttpRequest request, ChannelEngine engine, CancellationToken ct) =>
-            Results.Ok(await engine.Store.SearchAsync(MessageFilter.FromQuery(request.Query), ct)));
+        api.MapGet("/messages", async (HttpRequest request, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            var query = MessageFilter.FromQuery(request.Query);
+            if (!masking.AppliesTo(user)) return Results.Ok(await engine.Store.SearchAsync(query, ct));
+            if (masking.RefuseQuery(query) is { } refusal) return Results.Problem(refusal, statusCode: 403);
+            return Results.Ok(masking.Page(await engine.Store.SearchAsync(MaskingPolicy.RestrictSearch(query), ct)));
+        });
 
-        api.MapGet("/messages/{id:long}", async (long id, ChannelEngine engine, CancellationToken ct) =>
-            await engine.Store.GetAsync(id, ct) is { } m ? Results.Ok(m) : Results.NotFound());
+        api.MapGet("/messages/{id:long}", async (long id, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            try
+            {
+                if (await engine.Store.GetAsync(id, ct) is not { } m) return Results.NotFound();
+                return Results.Ok(masking.AppliesTo(user) ? masking.Detail(m) : m);
+            }
+            catch (ContentDecryptionException ex)
+            {
+                return Results.Problem(ex.Message, statusCode: 500);
+            }
+        });
 
-        api.MapPost("/messages/{id:long}/reprocess", async (long id, ChannelEngine engine, ClaimsPrincipal user, CancellationToken ct) =>
+        api.MapPost("/messages/{id:long}/reprocess", async (long id, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
         {
             try
             {
                 var result = await engine.ReprocessAsync(id, ct);
                 if (result is null) return Results.Problem("The message has no stored content to reprocess.", statusCode: 409);
                 await engine.Store.AddEventAsync("info", null, $"{user.Identity?.Name} reprocessed message {id} as {result.MessageId}", ct);
-                return Results.Ok(result);
+                return Results.Ok(masking.AppliesTo(user) ? masking.Result(result) : result);
             }
             catch (ChannelUnavailableException ex)
             {

@@ -103,9 +103,16 @@ public static class OperationsEndpoints
         });
 
         // Download the messages a search matches: as an HL7 batch (raw content) or as JSON lines (everything stored).
-        api.MapGet("/messages/export", async (HttpContext http, ChannelEngine engine, string? format, CancellationToken ct) =>
+        api.MapGet("/messages/export", async (HttpContext http, ChannelEngine engine, MaskingPolicy masking, string? format, CancellationToken ct) =>
         {
             var query = MessageFilter.FromQuery(http.Request.Query);
+            var masked = masking.AppliesTo(http.User);
+            if (masked && masking.RefuseQuery(query) is { } refusal)
+            {
+                await Results.Problem(refusal, statusCode: 403).ExecuteAsync(http);
+                return;
+            }
+            if (masked) query = MaskingPolicy.RestrictSearch(query);
             var ndjson = string.Equals(format, "ndjson", StringComparison.OrdinalIgnoreCase);
             http.Response.ContentType = ndjson ? "application/x-ndjson; charset=utf-8" : "text/plain; charset=utf-8";
             http.Response.Headers.ContentDisposition = $"attachment; filename=\"messages-{DateTime.UtcNow:yyyyMMdd-HHmmss}.{(ndjson ? "ndjson" : "hl7")}\"";
@@ -114,17 +121,23 @@ public static class OperationsEndpoints
             {
                 var detail = await engine.Store.GetAsync(summary.Id, ct);
                 if (detail is null) continue;
+                if (masked) detail = masking.Detail(detail);
                 if (ndjson) await writer.WriteAsync(JsonSerializer.Serialize(detail, AlertJson.Compact) + "\n");
                 else if (detail.Raw is { Length: > 0 } raw) await writer.WriteAsync(raw.TrimEnd('\r', '\n') + "\r\n");
             }
         });
 
         // Reprocess every message a search matches, oldest first, as new messages.
-        api.MapPost("/messages/reprocess", async (HttpRequest request, ChannelEngine engine, ClaimsPrincipal user, CancellationToken ct) =>
+        api.MapPost("/messages/reprocess", async (HttpRequest request, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
         {
             var query = MessageFilter.FromQuery(request.Query);
             if (query.ChannelId is null && query.Status is null && query.Text is null && query.Metadata is null && query.From is null)
                 return Results.Problem("Narrow the search (channel, status, text, metadata or time) before reprocessing in bulk.", statusCode: 400);
+            if (masking.AppliesTo(user))
+            {
+                if (masking.RefuseQuery(query) is { } refusal) return Results.Problem(refusal, statusCode: 403);
+                query = MaskingPolicy.RestrictSearch(query);
+            }
             var ids = new List<long>();
             await foreach (var m in MessageFilter.AllAsync(engine.Store, query, ReprocessLimit + 1, ct)) ids.Add(m.Id);
             if (ids.Count > ReprocessLimit)

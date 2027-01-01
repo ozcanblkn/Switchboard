@@ -464,13 +464,15 @@ function storage(model, ctx, changed) {
     fill(box, cols.map((c, i) => h('div', { class: 'rule' },
       h('input', { type: 'text', value: c.name, placeholder: 'mrn', 'aria-label': 'Column name', spellcheck: 'false', oninput: (e) => { c.name = e.target.value; changed(); } }),
       h('input', { type: 'text', value: c.field, placeholder: 'PID-3.1', 'aria-label': 'Field or template', spellcheck: 'false', oninput: (e) => { c.field = e.target.value; changed(); } }),
+      h('label', { class: 'check', title: 'Holds patient data: masked for viewers and other masked roles' },
+        h('input', { type: 'checkbox', checked: c.sensitive || null, onchange: (e) => { set(c, 'sensitive', e.target.checked || undefined); changed(); } }), 'sensitive'),
       h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': `Remove column ${c.name}`, onclick: () => { cols.splice(i, 1); commit(); draw(); } }, '✕'))),
     h('button', { type: 'button', class: 'btn small', onclick: () => { (model.metadata ??= []).push({ name: '', field: '' }); changed(); draw(); } }, 'Add column'));
   };
   draw();
   return [
     h('h4', {}, 'Metadata columns'),
-    h('p', { class: 'form-note' }, 'Values saved with every message, shown in the message browser and searchable with meta.name=value. A field path, a map value or a template like ${PID-5.1} ${PID-5.2}.'),
+    h('p', { class: 'form-note' }, 'Values saved with every message, shown in the message browser and searchable with meta.name=value. A field path, a map value or a template like ${PID-5.1} ${PID-5.2}. Mark columns that hold patient data as sensitive: they are masked for the roles set in Switchboard:Masking (viewers by default).'),
     box,
     h('h4', {}, 'Storage'),
     fields(model, [

@@ -95,16 +95,19 @@ public sealed class MapScript(IDictionary<string, object?> map)
 
 public sealed class LoggerScript(ILogger logger, ScriptLog log, string channelId)
 {
-    public void Debug(object? text) => Write(LogLevel.Debug, "debug", text);
-    public void Info(object? text) => Write(LogLevel.Information, "info", text);
-    public void Warn(object? text) => Write(LogLevel.Warning, "warn", text);
-    public void Error(object? text) => Write(LogLevel.Error, "error", text);
+    public void Debug(object? text) => Write("debug", text);
+    public void Info(object? text) => Write("info", text);
+    public void Warn(object? text) => Write("warn", text);
+    public void Error(object? text) => Write("error", text);
 
-    private void Write(LogLevel level, string name, object? text)
+    // Scripts routinely log message content (a patient name, an MRN). The line is kept with the message, where
+    // encryption and masking protect it; the server log only gets it at Debug, whatever level the script asked for,
+    // so content never reaches a production log by default.
+    private void Write(string name, object? text)
     {
         var s = Convert.ToString(text, CultureInfo.InvariantCulture) ?? "";
         log.Add(name, s);
-        logger.Log(level, "[{Channel}] {ScriptMessage}", channelId, s);
+        logger.Log(LogLevel.Debug, "[{Channel}] {Level}: {ScriptMessage}", channelId, name, s);
     }
 }
 

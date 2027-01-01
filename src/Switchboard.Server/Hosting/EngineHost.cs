@@ -29,10 +29,10 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
 {
     private readonly SemaphoreSlim _sync = new(1, 1);
 
+    // The store is created before the server starts listening (hosted services start first), so an early request
+    // to the dashboard or /metrics never meets a database without its tables.
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        // The API reads the store as soon as the server accepts requests, and ExecuteAsync runs concurrently with
-        // that. Create the schema first so an early request never meets an empty database.
         await engine.Store.InitializeAsync(cancellationToken).ConfigureAwait(false);
         await base.StartAsync(cancellationToken).ConfigureAwait(false);
     }
