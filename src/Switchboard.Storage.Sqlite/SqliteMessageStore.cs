@@ -13,7 +13,7 @@ namespace Switchboard.Storage.Sqlite;
 /// </summary>
 public sealed class SqliteMessageStore : IMessageStore, IDisposable
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string _connectionString;
     private readonly SemaphoreSlim _write = new(1, 1);
@@ -38,6 +38,13 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
         await ExecAsync(c, "PRAGMA journal_mode = WAL;", ct).ConfigureAwait(false);
         var version = Convert.ToInt32(await ScalarAsync(c, "PRAGMA user_version;", ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
         if (version >= SchemaVersion) return;
+        if (version == 1)
+        {
+            // 1 -> 2: custom metadata columns
+            await ExecAsync(c, "ALTER TABLE messages ADD COLUMN metadata TEXT;", ct).ConfigureAwait(false);
+            await ExecAsync(c, $"PRAGMA user_version = {SchemaVersion};", ct).ConfigureAwait(false);
+            return;
+        }
         await ExecAsync(c, """
             CREATE TABLE IF NOT EXISTS messages (
                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,7 +62,8 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
                 source_map      TEXT,
                 channel_map     TEXT,
                 log             TEXT,
-                processing_ms   REAL    NOT NULL DEFAULT 0
+                processing_ms   REAL    NOT NULL DEFAULT 0,
+                metadata        TEXT
             );
             CREATE INDEX IF NOT EXISTS ix_messages_channel ON messages (channel_id, id DESC);
             CREATE INDEX IF NOT EXISTS ix_messages_status ON messages (channel_id, status);
@@ -81,6 +89,7 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             );
             CREATE INDEX IF NOT EXISTS ix_destinations_queue ON destinations (channel_id, name, message_id) WHERE status = 'Queued';
             CREATE INDEX IF NOT EXISTS ix_destinations_status ON destinations (channel_id, name, status);
+            CREATE INDEX IF NOT EXISTS ix_destinations_errors ON destinations (updated_at) WHERE status = 'Error';
 
             CREATE VIRTUAL TABLE IF NOT EXISTS message_text USING fts5 (
                 raw, transformed, content = 'messages', content_rowid = 'id', tokenize = 'unicode61 remove_diacritics 2'
@@ -144,7 +153,8 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Transaction = tx;
             cmd.CommandText = """
                 UPDATE messages SET source_status = $status, summary = $summary, correlation_id = $corr, transformed = $transformed,
-                    response = $response, error = $error, filter_reason = $filter, channel_map = $cmap, log = $log, processing_ms = $ms
+                    response = $response, error = $error, filter_reason = $filter, channel_map = $cmap, log = $log, processing_ms = $ms,
+                    metadata = $meta
                 WHERE id = $id;
                 """;
             cmd.Parameters.AddWithValue("$id", id);
@@ -158,6 +168,7 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Parameters.AddWithValue("$cmap", s.ChannelMap is null ? DBNull.Value : ToJson(s.ChannelMap));
             cmd.Parameters.AddWithValue("$log", s.Log is null || s.Log.Count == 0 ? DBNull.Value : JsonSerializer.Serialize(s.Log, Json));
             cmd.Parameters.AddWithValue("$ms", s.ProcessingMs);
+            cmd.Parameters.AddWithValue("$meta", s.Metadata is null || s.Metadata.Count == 0 ? DBNull.Value : JsonSerializer.Serialize(s.Metadata, Json));
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         if (!storeContent)
@@ -290,6 +301,12 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
         if (q.From is not null) { where.Add("m.received_at >= $from"); cmd.Parameters.AddWithValue("$from", q.From.Value.ToUnixTimeMilliseconds()); }
         if (q.To is not null) { where.Add("m.received_at < $to"); cmd.Parameters.AddWithValue("$to", q.To.Value.ToUnixTimeMilliseconds()); }
         if (q.Before is not null) { where.Add("m.id < $before"); cmd.Parameters.AddWithValue("$before", q.Before.Value); }
+        foreach (var (i, (name, value)) in (q.Metadata ?? new Dictionary<string, string>()).Index())
+        {
+            where.Add($"json_extract(m.metadata, $mp{i}) = $mv{i}");
+            cmd.Parameters.AddWithValue($"$mp{i}", "$.\"" + name.Replace("\"", "", StringComparison.Ordinal) + "\"");
+            cmd.Parameters.AddWithValue($"$mv{i}", value);
+        }
         if (FtsQuery(q.Text) is { } fts)
         {
             where.Add("m.id IN (SELECT rowid FROM message_text WHERE message_text MATCH $text)");
@@ -297,21 +314,21 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
         }
         var limit = Math.Clamp(q.Limit, 1, 500);
         cmd.CommandText = $"""
-            SELECT m.id, m.channel_id, m.received_at, m.status, m.summary, m.correlation_id, m.error, m.processing_ms
+            SELECT m.id, m.channel_id, m.received_at, m.status, m.summary, m.correlation_id, m.error, m.processing_ms, m.metadata
             FROM messages m {(where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "")}
             ORDER BY m.id DESC LIMIT {limit + 1};
             """;
-        var rows = new List<(long Id, string Channel, long At, string Status, string? Summary, string? Corr, string? Error, double Ms)>();
+        var rows = new List<(long Id, string Channel, long At, string Status, string? Summary, string? Corr, string? Error, double Ms, string? Meta)>();
         await using (var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
-                rows.Add((r.GetInt64(0), r.GetString(1), r.GetInt64(2), r.GetString(3), Str(r, 4), Str(r, 5), Str(r, 6), r.GetDouble(7)));
+                rows.Add((r.GetInt64(0), r.GetString(1), r.GetInt64(2), r.GetString(3), Str(r, 4), Str(r, 5), Str(r, 6), r.GetDouble(7), Str(r, 8)));
         }
         var more = rows.Count > limit;
         if (more) rows.RemoveAt(rows.Count - 1);
         var destinations = await DestinationSummariesAsync(c, rows.Select(r => r.Id).ToList(), ct).ConfigureAwait(false);
         var items = rows.Select(r => new MessageSummary(r.Id, r.Channel, FromMs(r.At), Enum.Parse<MessageStatus>(r.Status), r.Summary, r.Corr, r.Error, r.Ms,
-            destinations.GetValueOrDefault(r.Id) ?? [])).ToList();
+            destinations.GetValueOrDefault(r.Id) ?? [], Metadata(r.Meta))).ToList();
         return new MessagePage(items, more ? items[^1].Id : null);
     }
 
@@ -337,7 +354,7 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
         await using var cmd = c.CreateCommand();
         cmd.CommandText = """
             SELECT id, channel_id, received_at, status, summary, correlation_id, error, processing_ms,
-                   raw, transformed, response, filter_reason, source_map, channel_map, log
+                   raw, transformed, response, filter_reason, source_map, channel_map, log, metadata
             FROM messages WHERE id = $id;
             """;
         cmd.Parameters.AddWithValue("$id", id);
@@ -347,7 +364,7 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
         {
             if (!await r.ReadAsync(ct).ConfigureAwait(false)) return null;
             summary = new MessageSummary(r.GetInt64(0), r.GetString(1), FromMs(r.GetInt64(2)), Enum.Parse<MessageStatus>(r.GetString(3)),
-                Str(r, 4), Str(r, 5), Str(r, 6), r.GetDouble(7), []);
+                Str(r, 4), Str(r, 5), Str(r, 6), r.GetDouble(7), [], Metadata(Str(r, 15)));
             (raw, transformed, response, filter, sourceMap, channelMap, log) = (Str(r, 8), Str(r, 9), Str(r, 10), Str(r, 11), Str(r, 12), Str(r, 13), Str(r, 14));
         }
         var destinations = new List<DestinationRecord>();
@@ -402,6 +419,55 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             result[r.GetString(0)] = new DestinationStatistics(r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4));
         return result;
     }
+
+    public async Task<IReadOnlyList<ThroughputBucket>> ThroughputAsync(string? channelId, DateTimeOffset since, TimeSpan bucket, CancellationToken ct)
+    {
+        var size = Math.Max(1000L, (long)bucket.TotalMilliseconds);
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT (received_at / $size) * $size AS b, COUNT(*), SUM(status = 'Error')
+            FROM messages WHERE received_at >= $since {(channelId is null ? "" : "AND channel_id = $c")}
+            GROUP BY b ORDER BY b;
+            """;
+        cmd.Parameters.AddWithValue("$size", size);
+        cmd.Parameters.AddWithValue("$since", since.ToUnixTimeMilliseconds());
+        if (channelId is not null) cmd.Parameters.AddWithValue("$c", channelId);
+        var list = new List<ThroughputBucket>();
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            list.Add(new ThroughputBucket(FromMs(r.GetInt64(0)), r.GetInt64(1), r.GetInt64(2)));
+        return list;
+    }
+
+    public async Task<IReadOnlyList<ErrorSummary>> ErrorsSinceAsync(DateTimeOffset since, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        // a message errors either on the source side (parse, filter or transformer) or in one of its deliveries
+        cmd.CommandText = """
+            SELECT channel_id, COUNT(*), MAX(message_id),
+                   (SELECT e.error FROM (
+                        SELECT id AS message_id, error FROM messages WHERE channel_id = x.channel_id AND source_status = 'Error' AND received_at >= $t
+                        UNION ALL
+                        SELECT message_id, error FROM destinations WHERE channel_id = x.channel_id AND status = 'Error' AND updated_at >= $t) e
+                    ORDER BY e.message_id DESC LIMIT 1)
+            FROM (
+                SELECT channel_id, id AS message_id FROM messages WHERE source_status = 'Error' AND received_at >= $t
+                UNION ALL
+                SELECT channel_id, message_id FROM destinations WHERE status = 'Error' AND updated_at >= $t) x
+            GROUP BY channel_id;
+            """;
+        cmd.Parameters.AddWithValue("$t", since.ToUnixTimeMilliseconds());
+        var list = new List<ErrorSummary>();
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            list.Add(new ErrorSummary(r.GetString(0), r.GetInt64(1), Str(r, 3), r.GetInt64(2)));
+        return list;
+    }
+
+    private static IReadOnlyDictionary<string, string>? Metadata(string? json) =>
+        json is null ? null : JsonSerializer.Deserialize<Dictionary<string, string>>(json, Json);
 
     /// <summary>Deletes old messages in batches, so pruning never holds the write lock for long.
     /// Messages with a destination still queued are never pruned.</summary>

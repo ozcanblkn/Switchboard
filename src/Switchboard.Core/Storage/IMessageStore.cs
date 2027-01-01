@@ -16,6 +16,7 @@ public sealed record SourceResult
     public string? FilterReason { get; init; }
     public IReadOnlyDictionary<string, object?>? ChannelMap { get; init; }
     public IReadOnlyList<Scripting.ScriptLogEntry>? Log { get; init; }
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
     public double ProcessingMs { get; init; }
 }
 
@@ -41,7 +42,8 @@ public sealed record DestinationRecord
 public sealed record PendingMessage(long Id, DateTimeOffset ReceivedAt, string Raw, IReadOnlyDictionary<string, object?> SourceMap);
 
 public sealed record MessageSummary(long Id, string ChannelId, DateTimeOffset ReceivedAt, MessageStatus Status, string? Summary,
-    string? CorrelationId, string? Error, double ProcessingMs, IReadOnlyList<DestinationSummary> Destinations);
+    string? CorrelationId, string? Error, double ProcessingMs, IReadOnlyList<DestinationSummary> Destinations,
+    IReadOnlyDictionary<string, string>? Metadata = null);
 
 public sealed record DestinationSummary(string Name, MessageStatus Status, int Attempts);
 
@@ -58,6 +60,8 @@ public sealed record MessageQuery
     public string? CorrelationId { get; init; }
     public DateTimeOffset? From { get; init; }
     public DateTimeOffset? To { get; init; }
+    /// <summary>Custom metadata columns that must match exactly, e.g. mrn = MRN100001.</summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
     /// <summary>Keyset paging: return messages with an id lower than this.</summary>
     public long? Before { get; init; }
     public int Limit { get; init; } = 50;
@@ -68,6 +72,12 @@ public sealed record MessagePage(IReadOnlyList<MessageSummary> Items, long? Next
 public sealed record ChannelStatistics(long Received, long Filtered, long Sent, long Queued, long Errored, DateTimeOffset? LastMessageAt);
 
 public sealed record DestinationStatistics(long Sent, long Filtered, long Queued, long Errored);
+
+/// <summary>Messages received in one time bucket, for throughput charts.</summary>
+public sealed record ThroughputBucket(DateTimeOffset Start, long Received, long Errored);
+
+/// <summary>Errors recorded for a channel since a point in time: failed messages and failed deliveries.</summary>
+public sealed record ErrorSummary(string ChannelId, long Count, string? LastError, long LastMessageId);
 
 public sealed record EngineEvent(long Id, DateTimeOffset At, string Level, string? ChannelId, string Text);
 
@@ -100,6 +110,12 @@ public interface IMessageStore
     Task<IReadOnlyDictionary<string, ChannelStatistics>> StatisticsAsync(CancellationToken ct);
 
     Task<IReadOnlyDictionary<string, DestinationStatistics>> DestinationStatisticsAsync(string channelId, CancellationToken ct);
+
+    /// <summary>Received and errored counts per bucket since a point in time, for one channel or all.</summary>
+    Task<IReadOnlyList<ThroughputBucket>> ThroughputAsync(string? channelId, DateTimeOffset since, TimeSpan bucket, CancellationToken ct);
+
+    /// <summary>Per channel: messages that failed on the source side or deliveries that failed, since a point in time.</summary>
+    Task<IReadOnlyList<ErrorSummary>> ErrorsSinceAsync(DateTimeOffset since, CancellationToken ct);
 
     Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, CancellationToken ct);
 
