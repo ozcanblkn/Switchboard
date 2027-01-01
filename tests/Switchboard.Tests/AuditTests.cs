@@ -172,4 +172,23 @@ public sealed class AuditTests
             Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task A_configuration_import_records_the_templates_lookups_and_alert_rules_it_wrote()
+    {
+        using var app = new SwitchboardApp();
+        var admin = await app.LoginAsync();
+        var bundle = new
+        {
+            format = "switchboard-config",
+            channels = Array.Empty<object>(),
+            templates = new Dictionary<string, string> { ["mrn-format"] = "function mrn(x) { return x; }" },
+            lookups = new Dictionary<string, string> { ["wards"] = "ICU,Intensive care" },
+            alerts = new { rules = Array.Empty<object>() },
+        };
+        Assert.Equal(HttpStatusCode.OK, (await admin.PostAsJsonAsync("/api/config/import", bundle)).StatusCode);
+
+        var entry = (await admin.GetFromJsonAsync<JsonElement>($"/api/audit?action={AuditActions.ConfigImport}")).GetProperty("items")[0];
+        Assert.Equal("channels: ; templates: mrn-format; lookups: wards; alert rules", entry.GetProperty("detail").GetString());
+    }
 }

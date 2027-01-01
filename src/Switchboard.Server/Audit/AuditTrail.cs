@@ -145,12 +145,24 @@ public sealed class AuditMiddleware(RequestDelegate next)
         using var body = await ReadBodyAsync(http);
         if (body is null || body.RootElement.ValueKind != JsonValueKind.Object) return default;
         var root = body.RootElement;
-        var channels = root.TryGetProperty("format", out _)
+        var bundle = root.TryGetProperty("format", out _);
+        var channels = bundle
             ? root.TryGetProperty("channels", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().ToList() : []
             : [root];
         var ids = channels.Select(c => c.ValueKind == JsonValueKind.Object && c.TryGetProperty("id", out var id) ? id.ToString() : "?");
-        var overwrite = http.Request.Query["overwrite"] == "true" ? ", overwrite" : "";
-        return new Inspection(Detail: $"channels: {string.Join(", ", ids)}{overwrite}");
+        var parts = new List<string> { $"channels: {string.Join(", ", ids)}" };
+        // a bundle also writes templates, lookups and alert rules, which get no entries of their own
+        if (bundle)
+        {
+            foreach (var key in new[] { "templates", "lookups" })
+            {
+                if (root.TryGetProperty(key, out var map) && map.ValueKind == JsonValueKind.Object && map.EnumerateObject().Any())
+                    parts.Add($"{key}: {string.Join(", ", map.EnumerateObject().Select(p => p.Name))}");
+            }
+            if (root.TryGetProperty("alerts", out var alerts) && alerts.ValueKind == JsonValueKind.Object) parts.Add("alert rules");
+        }
+        if (http.Request.Query["overwrite"] == "true") parts.Add("overwrite");
+        return new Inspection(Detail: string.Join("; ", parts));
     }
 
     /// <summary>Reads a JSON body and rewinds it for the endpoint. Anything unreadable leaves the entry without a detail.</summary>
