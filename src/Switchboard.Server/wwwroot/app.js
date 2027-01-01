@@ -5,6 +5,7 @@ import { throughputChart, sparkline } from './charts.js';
 import { mirthImportDialog } from './mirth.js';
 import { traceLink } from './trace.js';
 import { signInOptions, usersView, auditView, accountView } from './identity.js';
+import { icon } from './icons.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -72,6 +73,21 @@ function importConfig() {
   });
   document.body.append(input);
   input.click();
+}
+
+/** Light, dark, or whatever the operating system uses. Kept in this browser only. */
+function themeSwitch() {
+  const current = () => document.documentElement.dataset.theme ?? 'system';
+  const box = h('div', { class: 'theme-switch', role: 'group', 'aria-label': 'Theme' });
+  const draw = () => box.replaceChildren(...[['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['system', 'System', 'system']].map(([value, label, glyph]) =>
+    h('button', { type: 'button', 'aria-pressed': String(current() === value), title: value === 'system' ? 'Follow the operating system' : `${label} theme`,
+      onclick: () => {
+        if (value === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = value;
+        try { value === 'system' ? localStorage.removeItem('switchboard.theme') : localStorage.setItem('switchboard.theme', value); } catch { /* the choice lasts until the page reloads */ }
+        draw();
+      } }, icon(glyph), label)));
+  draw();
+  return box;
 }
 
 function debounce(fn, ms) {
@@ -149,7 +165,7 @@ const logo = () => {
 };
 
 function rail(section) {
-  const link = (href, label, key, extra) => h('a', { href, 'aria-current': section === key ? 'page' : null }, label, extra);
+  const link = (href, label, key, extra) => h('a', { href, 'aria-current': section === key ? 'page' : null }, icon(key), label, extra);
   const errors = state.dashboard?.totals?.errored;
   return h('nav', { class: 'rail', 'aria-label': 'Main' },
     h('div', { class: 'brand' }, logo(), 'Switchboard'),
@@ -158,15 +174,20 @@ function rail(section) {
     link('#/alerts', 'Alerts', 'alerts'),
     link('#/events', 'Events', 'events'),
     link('#/library', 'Templates & lookups', 'library'),
+    can('admin') ? h('div', { class: 'nav-group' }, 'Administration') : null,
     can('admin') ? link('#/users', 'Users', 'users') : null,
     can('admin') ? link('#/audit', 'Audit', 'audit') : null,
     h('div', { class: 'spacer' }),
     state.me.demo
-      ? h('div', { class: 'who' }, 'Demo visitor (read-only)', h('br'), h('a', { href: '#/login' }, 'Administrator sign-in'))
-      : h('div', { class: 'who' }, `${state.me.username} (${state.me.role})`, h('br'),
-        h('a', { href: '#/account', 'aria-current': section === 'account' ? 'page' : null }, 'Your account'), ' · ',
-        // ask the server who we are now: on a demo instance signing out turns the session back into a visitor
-        h('button', { type: 'button', onclick: async () => { await api('/api/auth/logout', { method: 'POST' }); state.me = undefined; render(); } }, 'Sign out')));
+      ? h('div', { class: 'who' }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, 'D'), h('span', { class: 'name' }, 'Demo visitor (read-only)'),
+        h('span', { class: 'links' }, h('a', { href: '#/login' }, 'Administrator sign-in')))
+      : h('div', { class: 'who' }, h('span', { class: 'avatar', 'aria-hidden': 'true' }, state.me.username.slice(0, 1)),
+        h('span', { class: 'name', title: `${state.me.username} (${state.me.role})` }, state.me.username, state.me.role !== state.me.username ? h('span', { class: 'role' }, ` · ${state.me.role}`) : null),
+        h('span', { class: 'links' },
+          h('a', { href: '#/account', 'aria-current': section === 'account' ? 'page' : null }, 'Your account'),
+          // ask the server who we are now: on a demo instance signing out turns the session back into a visitor
+          h('button', { type: 'button', onclick: async () => { await api('/api/auth/logout', { method: 'POST' }); state.me = undefined; render(); } }, 'Sign out'))),
+    themeSwitch());
 }
 
 // ---------------------------------------------------------------- login
@@ -185,13 +206,14 @@ function loginView() {
     },
   },
   h('h1', {}, logo(), 'Switchboard'),
+  h('p', { class: 'lede' }, 'Sign in to manage the interfaces on this engine.'),
   h('label', { class: 'field' }, 'Username', h('input', { type: 'text', name: 'username', autocomplete: 'username', required: true, autofocus: true })),
   h('label', { class: 'field' }, 'Password', h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true })),
   error,
   h('button', { class: 'btn primary', type: 'submit' }, 'Sign in'));
   // after the single sign-on button, if there is one
   signInOptions(form, error).finally(() => { if (state.me?.demo) form.append(h('a', { href: '#/', class: 'back' }, 'Back to the demo')); });
-  return h('div', { class: 'login' }, form);
+  return h('div', { class: 'login' }, themeSwitch(), form);
 }
 
 // ---------------------------------------------------------------- dashboard
@@ -201,26 +223,31 @@ async function dashboardView(main) {
   const chart = h('div');
   let sparks = null;
   const problems = h('div');
-  const body = h('tbody');
+  const summary = h('p');
+  const body = h('div', { role: 'rowgroup' });
   main.append(
     h('div', { class: 'page-head' },
-      h('div', {}, h('h1', {}, 'Channels'), h('p', {}, 'Every interface on this engine. Counts cover the retained message history.')),
-      can('admin') ? h('div', { class: 'actions' },
-        h('a', { class: 'btn', href: '/api/config/export', download: '' }, 'Export all'),
-        h('button', { class: 'btn', type: 'button', onclick: importConfig }, 'Import'),
-        h('button', { class: 'btn', type: 'button', onclick: () => mirthImportDialog({ api, toast, onSaved: render }) }, 'Import from Mirth'),
-        h('a', { class: 'btn primary', href: '#/new' }, 'New channel')) : null),
+      h('div', {}, h('h1', {}, 'Channels'), summary),
+      can('admin') ? h('div', { class: 'actions' }, configMenu(),
+        h('a', { class: 'btn primary', href: '#/new' }, icon('plus'), 'New channel')) : null),
     problems, totals, chart,
-    h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Channel'), h('th', {}, 'State'), h('th', {}, 'Source'),
-        h('th', { class: 'n' }, 'Received'), h('th', { class: 'n' }, 'Filtered'), h('th', { class: 'n' }, 'Queued'),
-        h('th', { class: 'n' }, 'Sent'), h('th', { class: 'n' }, 'Errors'), h('th', {}, 'Last 24 h'), h('th', {}, 'Last message'), h('th', {}, h('span', { class: 'hidden' }, 'Actions')))),
-      body)));
+    h('div', { class: 'lines', role: 'table', 'aria-label': 'Channels' },
+      h('div', { class: 'lines-head', role: 'row' },
+        h('span', { role: 'columnheader' }, 'Channel'), h('span', { role: 'columnheader', class: 'c-conn' }, 'Source'),
+        h('span', { role: 'columnheader' }, 'Messages'), h('span', { role: 'columnheader' }, 'Last 24 hours'),
+        h('span', { role: 'columnheader', class: 'c-last r' }, 'Last message'), h('span', { role: 'columnheader', class: 'r' }, h('span', { class: 'hidden' }, 'Actions'))),
+      body));
 
   const ranges = [[1, '1 h'], [24, '24 h'], [168, '7 days']];
   const drawChart = async () => {
-    const hours = state.chartHours ?? 24;
-    const all = await api(`/api/throughput?hours=${hours}`);
+    let hours = state.chartHours ?? 24;
+    let all = await api(`/api/throughput?hours=${hours}`);
+    // a fresh engine has a few minutes of traffic: open on the last hour rather than a nearly empty day
+    if (state.chartHours == null) {
+      const first = Math.min(...all.buckets.map((b) => new Date(b.start).getTime()));
+      state.chartHours = hours = all.buckets.length && Date.now() - first < 2 * 3600e3 ? 1 : 24;
+      if (hours === 1) all = await api('/api/throughput?hours=1');
+    }
     const picker = h('div', { class: 'seg chart-range', role: 'group', 'aria-label': 'Time range' }, ranges.map(([v, l]) =>
       h('button', { type: 'button', 'aria-pressed': String(v === hours), onclick: () => { state.chartHours = v; drawChart(); } }, l)));
     fill(chart, all.buckets.length ? throughputChart(all, picker) : null);
@@ -240,22 +267,63 @@ async function dashboardView(main) {
     fill(problems, ...(d.problems.length ? [h('div', { class: 'banner', role: 'alert' },
       h('strong', {}, `${d.problems.length} configuration file${d.problems.length > 1 ? 's' : ''} could not be deployed`),
       h('ul', {}, d.problems.map((p) => h('li', {}, h('span', { class: 'mono' }, p.file), ': ', p.error))))] : []));
+    const running = d.channels.filter((x) => x.channel.state === 'started').length;
+    summary.textContent = d.channels.length
+      ? `${running} of ${d.channels.length} channels running. Counts cover the retained message history.`
+      : 'Every interface on this engine appears here.';
     if (!d.channels.length) {
-      body.replaceChildren(h('tr', {}, h('td', { colspan: 11, class: 'empty' }, 'No channels yet. Add a JSON file to the channels folder, or create one here.')));
+      body.replaceChildren(h('div', { class: 'empty' }, 'No channels yet. Add a JSON file to the channels folder, or create one here.'));
       return;
     }
-    body.replaceChildren(...d.channels.map(({ channel: c, stats: s }) => h('tr', { class: 'clickable', onclick: (e) => { if (!e.target.closest('button, a')) go(`#/channels/${c.id}`); } },
-      h('td', {}, h('a', { class: 'name', href: `#/channels/${c.id}` }, c.name), c.tags.length ? h('span', { class: 'tags' }, c.tags.map((tag) => h('span', { class: 'tag' }, tag))) : null,
-        c.description ? h('span', { class: 'sub' }, c.description) : null),
-      h('td', {}, h('span', { class: `state ${c.state}`, title: c.lastError ?? '' }, c.state)),
-      h('td', { class: 'mono' }, c.source),
-      h('td', { class: 'n' }, num(s.received)), h('td', { class: 'n' }, num(s.filtered)),
-      h('td', { class: 'n' + (s.queued ? ' q-nonzero' : '') }, num(s.queued)), h('td', { class: 'n' }, num(s.sent)),
-      h('td', { class: 'n' + (s.errored ? ' e-nonzero' : '') }, s.errored ? h('a', { href: `#/messages?channel=${c.id}&status=error` }, num(s.errored)) : '0'),
-      h('td', {}, sparks ? sparkline(sparks.series[c.id], sparks.since, sparks.bucketSeconds) : null),
-      h('td', { class: 'muted' }, ago(s.lastMessageAt)),
-      h('td', {}, can('operate') ? channelButtons(c, () => render()) : null))));
+    body.replaceChildren(...d.channels.map(({ channel: c, stats: s }) => channelLine(c, s, sparks)));
   });
+}
+
+const SOURCE_LABELS = { mllp: 'MLLP', http: 'HTTP', file: 'File', sftp: 'SFTP', database: 'Database', channel: 'Channel reader', script: 'JavaScript', email: 'E-mail' };
+const DATA_TYPES = { hl7v2: 'HL7 v2', json: 'JSON', xml: 'XML', raw: 'Raw text', delimited: 'Delimited' };
+
+/** "MLLP 0.0.0.0:6661" reads better as a label and an address. */
+function connectorCell(c) {
+  const label = SOURCE_LABELS[c.sourceType] ?? c.sourceType;
+  const rest = c.source.startsWith(label) ? c.source.slice(label.length).trim() : c.source === label ? '' : c.source;
+  return h('div', { class: 'conn', role: 'cell' }, h('b', {}, label), h('span', { title: c.source }, rest || DATA_TYPES[c.dataType] || c.dataType));
+}
+
+function channelLine(c, s, sparks) {
+  const metric = (value, label, cls, href) => h(href && value ? 'a' : 'span', { class: `m${value ? ` ${cls}` : ' zero'}`, href: href && value ? href : null }, h('b', {}, num(value)), h('span', {}, label));
+  const stateNote = c.state === 'started' ? null
+    : h('span', { class: `line-state ${c.state}`, title: c.lastError ?? '' }, c.state === 'failed' ? `Failed: ${c.lastError ?? 'see events'}` : c.state === 'paused' ? 'Paused' : 'Stopped');
+  return h('div', { class: 'line', role: 'row', onclick: (e) => { if (!e.target.closest('button, a')) go(`#/channels/${c.id}`); } },
+    h('div', { class: 'line-id', role: 'cell' },
+      h('span', { class: `lamp ${c.state}`, title: c.state, role: 'img', 'aria-label': c.state }),
+      h('div', { class: 'line-title' }, h('a', { class: 'line-name', href: `#/channels/${c.id}` }, c.name),
+        c.tags.length ? h('span', { class: 'tags' }, c.tags.map((tag) => h('span', { class: 'tag' }, tag))) : null),
+      c.description ? h('span', { class: 'line-desc', title: c.description }, c.description) : null,
+      stateNote),
+    connectorCell(c),
+    h('div', { class: 'flow', role: 'cell' },
+      metric(s.received, 'received', ''), icon('arrow'), metric(s.sent, 'sent', ''),
+      h('span', { class: 'sep', 'aria-hidden': 'true' }),
+      metric(s.errored, 'errors', 'err', `#/messages?channel=${c.id}&status=error`),
+      s.queued ? metric(s.queued, 'queued', 'q') : null,
+      s.filtered ? metric(s.filtered, 'filtered', '') : null),
+    h('div', { class: 'spark-cell', role: 'cell' }, sparks ? sparkline(sparks.series[c.id], sparks.since, sparks.bucketSeconds) : null),
+    h('div', { class: 'line-last', role: 'cell' }, ago(s.lastMessageAt)),
+    h('div', { role: 'cell' }, can('operate') ? channelButtons(c, () => render()) : null));
+}
+
+/** Export, import and the Mirth importer behind one button. */
+function configMenu() {
+  const menu = h('details', { class: 'menu' });
+  const pick = (fn) => () => { menu.open = false; fn(); };
+  menu.append(h('summary', { class: 'btn' }, icon('transfer'), 'Import and export'),
+    h('div', {},
+      h('a', { href: '/api/config/export', download: '', onclick: () => { menu.open = false; } }, 'Export all', h('span', {}, 'Channels, templates, lookups and alert rules as one file')),
+      h('button', { type: 'button', onclick: pick(importConfig) }, 'Import a file', h('span', {}, 'A channel or a configuration bundle exported here')),
+      h('button', { type: 'button', onclick: pick(() => mirthImportDialog({ api, toast, onSaved: render })) }, 'Import from Mirth Connect', h('span', {}, 'Convert channel or server exports, with a preview'))));
+  const close = (e) => { if (!menu.isConnected) document.removeEventListener('click', close); else if (!menu.contains(e.target)) menu.open = false; };
+  document.addEventListener('click', close);
+  return menu;
 }
 
 function channelButtons(c, after, size = 'small') {
@@ -264,11 +332,14 @@ function channelButtons(c, after, size = 'small') {
     catch (e) { toast(e.message, true); }
   };
   const running = c.state === 'started';
-  const cls = `btn ${size}`;
+  const compact = size === 'small';
+  const cls = `btn ${size}${compact ? ' icon-btn' : ''}`;
+  const button = (action, label, glyph, title) => h('button', { class: cls, type: 'button', onclick: act(action), title: compact ? `${label}: ${title}` : title, 'aria-label': compact ? `${label} ${c.name}` : null },
+    icon(glyph), compact ? null : label);
   return h('div', { class: 'row-actions' },
-    running ? h('button', { class: cls, type: 'button', onclick: act('pause'), title: 'Stop accepting messages; queues keep sending' }, 'Pause') : null,
-    c.state !== 'started' ? h('button', { class: cls, type: 'button', onclick: act('start') }, c.state === 'paused' ? 'Resume' : 'Start') : null,
-    c.state !== 'stopped' ? h('button', { class: cls, type: 'button', onclick: act('stop') }, 'Stop') : null);
+    running ? button('pause', 'Pause', 'pause', 'Stop accepting messages; queues keep sending') : null,
+    c.state !== 'started' ? button('start', c.state === 'paused' ? 'Resume' : 'Start', 'play', 'Accept and process messages') : null,
+    c.state !== 'stopped' ? button('stop', 'Stop', 'stop', 'Stop receiving and sending') : null);
 }
 
 // ---------------------------------------------------------------- channel page
@@ -347,7 +418,7 @@ function patchBay(c) {
   });
   const src = s('g', { class: 'jack source', transform: `translate(0 ${srcY - 34})` });
   src.append(s('rect', { width: srcW, height: 68, rx: 6 }), s('circle', { cx: srcW, cy: 34, r: 5 }),
-    s('text', { x: 14, y: 24 }, `Source: ${c.sourceType}`),
+    s('text', { x: 14, y: 24 }, `Source: ${SOURCE_LABELS[c.sourceType] ?? c.sourceType}`),
     s('text', { x: 14, y: 42, class: 'meta' }, c.source),
     s('text', { x: 14, y: 58, class: 'meta' }, `${c.dataType}${c.startedAt ? `, up since ${new Date(c.startedAt).toLocaleTimeString()}` : ''}`));
   svg.append(src);

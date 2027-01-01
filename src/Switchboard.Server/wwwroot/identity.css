@@ -4,9 +4,11 @@
 .login .or { display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: 12.5px; }
 .login .or::before, .login .or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 
-.rail .who a { display: inline; padding: 0; border-radius: 0; color: var(--patch); font-weight: 400; }
-.rail .who a:hover { background: none; text-decoration: underline; }
-.rail .who a[aria-current="page"] { background: none; font-weight: 600; }
+.rail .who a { display: inline; padding: 0; border-radius: 0; color: var(--rail-muted); font-weight: 400; }
+.rail .who a:hover { background: none; color: #fff; text-decoration: underline; }
+.rail .who a[aria-current="page"] { background: none; color: #fff; }
+.rail .who a[aria-current="page"]::before { display: none; }
+.rail .who .role { color: var(--rail-muted); font-weight: 400; }
 
 dialog.narrow { width: min(460px, 92vw); }
 .password-row { display: flex; gap: 8px; }

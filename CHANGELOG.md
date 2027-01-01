@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- A light, dark and system theme switch at the bottom of the navigation rail and on the sign-in page. The choice is kept in the browser and applied before the first paint.
+
+### Changed
+
+- Redesigned console. A navigation rail with icons, and a channel list where each row shows the channel's state, source, received, sent and error counts, the last 24 hours and quick actions. Export, import and the Mirth importer sit in one menu. The chart opens on the last hour when the engine has less than two hours of history. Instrument Sans and JetBrains Mono ship with the server under the SIL Open Font License, so the console still works with no internet access.
+
+### Fixed
+
+- The HL7 viewer drew a border around every segment, because its class name clashed with the segmented control's.
+- A long message list no longer widens the page past the window.
+
 ## [0.2.0] - 2027-01-02
 
 ### Added
