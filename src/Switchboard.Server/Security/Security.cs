@@ -35,6 +35,15 @@ public sealed class SwitchboardOptions
     public Switchboard.Alerts.AlertMailSettings Smtp { get; set; } = new();
 
     public int AlertCheckSeconds { get; set; } = 30;
+
+    /// <summary>Single sign-on with an OpenID Connect provider such as Entra ID or Keycloak.</summary>
+    public OidcOptions Oidc { get; set; } = new();
+
+    /// <summary>Username and password sign-in. Turning it off takes effect only while OIDC is enabled, so nobody is locked out.</summary>
+    public bool LocalLogin { get; set; } = true;
+
+    /// <summary>Days the audit trail keeps an entry; 0 keeps everything.</summary>
+    public int AuditRetentionDays { get; set; } = 365;
 }
 
 public sealed class UserOptions
@@ -95,50 +104,6 @@ public static class Passwords
     }
 
     public static string Generate() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).Replace('+', 'x').Replace('/', 'y');
-}
-
-/// <summary>
-/// The user list. With no users configured, an <c>admin</c> account is created on first start with a random
-/// password written to <c>data/initial-admin-password.txt</c> and the log, so a fresh install is never open.
-/// </summary>
-public sealed class UserDirectory
-{
-    private readonly List<UserOptions> _users;
-
-    public UserDirectory(IOptions<SwitchboardOptions> options, ILogger<UserDirectory> log)
-    {
-        _users = [.. options.Value.Users.Where(u => u.Username.Length > 0)];
-        if (_users.Count > 0) return;
-
-        var file = Path.Combine(options.Value.DataDirectory, "initial-admin.json");
-        Directory.CreateDirectory(options.Value.DataDirectory);
-        UserOptions admin;
-        if (File.Exists(file))
-        {
-            admin = System.Text.Json.JsonSerializer.Deserialize<UserOptions>(File.ReadAllText(file))!;
-        }
-        else
-        {
-            var password = Passwords.Generate();
-            admin = new UserOptions { Username = "admin", PasswordHash = Passwords.Hash(password), Role = Roles.Admin };
-            File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(admin));
-            File.WriteAllText(Path.Combine(options.Value.DataDirectory, "initial-admin-password.txt"),
-                $"username: admin\npassword: {password}\n\nConfigure Switchboard:Users and delete this file.\n");
-            log.LogWarning("No users configured. Created 'admin' with password {Password} (also in {File}). Configure Switchboard:Users for production.",
-                password, Path.GetFullPath(Path.Combine(options.Value.DataDirectory, "initial-admin-password.txt")));
-        }
-        _users.Add(admin);
-    }
-
-    public UserOptions? Authenticate(string username, string password)
-    {
-        var user = _users.FirstOrDefault(u => string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase));
-        // verify against a dummy hash for unknown users so response time does not reveal which usernames exist
-        var ok = Passwords.Verify(password, user?.PasswordHash ?? DummyHash);
-        return ok && user is not null ? user : null;
-    }
-
-    private static readonly string DummyHash = Passwords.Hash(Guid.NewGuid().ToString());
 }
 
 public sealed class ApiKeyHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder,

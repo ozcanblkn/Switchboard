@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Switchboard.Server.Security;
 
 namespace Switchboard.Tests;
@@ -19,6 +21,17 @@ public sealed class SwitchboardApp : WebApplicationFactory<Program>
 
     public string ChannelsDirectory => Path.Combine(Root, "config", "channels");
 
+    public string DataDirectory => Path.Combine(Root, "data");
+
+    /// <summary>False leaves Switchboard:Users empty, so the server creates its first admin in users.json.</summary>
+    public bool ConfigurationUsers { get; init; } = true;
+
+    /// <summary>More settings, applied after the defaults.</summary>
+    public Dictionary<string, string> Settings { get; } = [];
+
+    /// <summary>Changes to the services after the host has registered its own, such as a static OIDC configuration.</summary>
+    public Action<IServiceCollection>? TestServices { get; init; }
+
     public SwitchboardApp(params (string Id, string Json)[] channels)
     {
         System.IO.Directory.CreateDirectory(ChannelsDirectory);
@@ -30,16 +43,21 @@ public sealed class SwitchboardApp : WebApplicationFactory<Program>
         // UseSetting, not ConfigureAppConfiguration: Program reads these before the host is built
         builder.UseEnvironment("Testing");
         builder.UseSetting("Switchboard:ConfigDirectory", Path.Combine(Root, "config"));
-        builder.UseSetting("Switchboard:DataDirectory", Path.Combine(Root, "data"));
-        builder.UseSetting("Switchboard:Users:0:Username", "admin");
-        builder.UseSetting("Switchboard:Users:0:PasswordHash", Passwords.Hash(AdminPassword));
-        builder.UseSetting("Switchboard:Users:0:Role", "admin");
-        builder.UseSetting("Switchboard:Users:1:Username", "viewer");
-        builder.UseSetting("Switchboard:Users:1:PasswordHash", Passwords.Hash(ViewerPassword));
-        builder.UseSetting("Switchboard:Users:1:Role", "viewer");
+        builder.UseSetting("Switchboard:DataDirectory", DataDirectory);
+        if (ConfigurationUsers)
+        {
+            builder.UseSetting("Switchboard:Users:0:Username", "admin");
+            builder.UseSetting("Switchboard:Users:0:PasswordHash", Passwords.Hash(AdminPassword));
+            builder.UseSetting("Switchboard:Users:0:Role", "admin");
+            builder.UseSetting("Switchboard:Users:1:Username", "viewer");
+            builder.UseSetting("Switchboard:Users:1:PasswordHash", Passwords.Hash(ViewerPassword));
+            builder.UseSetting("Switchboard:Users:1:Role", "viewer");
+        }
         builder.UseSetting("Switchboard:ApiKeys:0:Name", "ci");
         builder.UseSetting("Switchboard:ApiKeys:0:Key", OperatorKey);
         builder.UseSetting("Switchboard:ApiKeys:0:Role", "operator");
+        foreach (var (key, value) in Settings) builder.UseSetting(key, value);
+        if (TestServices is not null) builder.ConfigureTestServices(TestServices);
     }
 
     public async Task<HttpClient> LoginAsync(string user = "admin", string password = AdminPassword)
