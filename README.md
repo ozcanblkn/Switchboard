@@ -49,6 +49,10 @@ Switchboard is not a fork and shares no code with them. It is a clean implementa
     <td><img src="docs/screenshots/channels.png" alt="Dashboard with throughput chart and per-channel sparklines"></td>
     <td><img src="docs/screenshots/alerts.png" alt="Alert rules and recent notices"></td>
   </tr>
+  <tr>
+    <td><img src="docs/screenshots/mirth-import.png" alt="Import from Mirth: preview of converted channels with findings"></td>
+    <td><img src="docs/screenshots/audit.png" alt="Audit trail of sign-ins, message views and changes"></td>
+  </tr>
 </table>
 
 ## Quick start
