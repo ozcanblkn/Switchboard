@@ -144,6 +144,20 @@ public sealed class MirthImportServerTests
     }
 
     [Fact]
+    public async Task Exports_over_the_size_limit_are_refused_before_they_are_read()
+    {
+        using var app = new SwitchboardApp();
+        var admin = await app.LoginAsync();
+        var content = new ByteArrayContent(new byte[33 * 1024 * 1024]);
+        content.Headers.ContentType = new("application/xml");
+
+        var res = await admin.PostAsync("/api/import/mirth", content);
+
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, res.StatusCode);
+        Assert.Contains("larger than 32 MB", await res.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Command_line_writes_channel_files_and_prints_the_report()
     {
         var root = Path.Combine(Path.GetTempPath(), "switchboard-mirth-" + Guid.NewGuid().ToString("N")[..8]);

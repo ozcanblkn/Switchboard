@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Http.Features;
 using Switchboard.Channels;
 using Switchboard.Migration;
 using Switchboard.Server.Hosting;
@@ -29,6 +30,9 @@ public static class ImportEndpoints
         {
             if (request.ContentLength > MaxExportBytes)
                 return Results.Problem($"The export is larger than {MaxExportBytes / 1024 / 1024} MB.", statusCode: 413);
+            // Kestrel stops reading bodies at about 28 MB by default; a large server export is allowed up to the limit above
+            if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
+                bodyLimit.MaxRequestBodySize = MaxExportBytes;
             using var reader = new StreamReader(request.Body, Encoding.UTF8);
             var xml = await reader.ReadToEndAsync(ct);
 
