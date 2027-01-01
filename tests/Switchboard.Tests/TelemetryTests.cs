@@ -273,6 +273,28 @@ public sealed class TelemetryTests
     }
 
     [Fact]
+    public async Task A_listening_source_does_not_put_its_messages_in_the_trace_of_whoever_deployed_the_channel()
+    {
+        using var spans = new SpanCollector();
+        await using var t = await TestEngine.CreateAsync();
+        var id = Unique("otel-mllp-in");
+        var port = TestEngine.FreePort();
+
+        // a deploy usually runs inside a request span; the source's accept loop must not inherit it
+        var deploy = new Activity("deploy").SetIdFormat(ActivityIdFormat.W3C).Start();
+        await t.DeployAsync(Samples.Channel(id, new MllpSource { Host = "127.0.0.1", Port = port }, Samples.Capture()));
+        deploy.Stop();
+        Activity.Current = null;
+
+        await using var sender = new MllpTestClient(port);
+        await sender.SendAsync(Samples.Adt());
+
+        var receive = await WaitForSpanAsync(spans, s => s.OperationName == $"receive {id}");
+        Assert.NotEqual(deploy.TraceId, receive.TraceId);
+        Assert.Equal(default, receive.ParentSpanId);
+    }
+
+    [Fact]
     public void Only_well_formed_ids_in_a_source_map_count_as_a_trace_context()
     {
         var context = SwitchboardTelemetry.ContextFrom(new Dictionary<string, object?>

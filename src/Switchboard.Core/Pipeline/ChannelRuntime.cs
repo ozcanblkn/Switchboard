@@ -59,6 +59,10 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public async Task StartAsync(CancellationToken ct)
     {
         if (State is ChannelState.Started) return;
+        // The source loop and the workers started below capture the current execution context and outlive the caller,
+        // typically a deploy request. Without this they would inherit its span, and every message a listening source
+        // receives would join that request's long-finished trace. The change stays local to this async method.
+        Activity.Current = null;
         if (State is ChannelState.Paused)
         {
             await StartSourceAsync(ct).ConfigureAwait(false);
