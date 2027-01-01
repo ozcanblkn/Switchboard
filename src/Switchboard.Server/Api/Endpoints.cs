@@ -252,7 +252,7 @@ public static class Endpoints
             };
             try
             {
-                var response = await handler(new InboundMessage(body, sourceMap), ct);
+                var response = await handler(new InboundMessage(body, sourceMap) { Parent = CallerTrace(request) }, ct);
                 return response is null ? Results.Accepted() : Results.Text(response, settings.ResponseContentType);
             }
             catch (ChannelUnavailableException ex)
@@ -261,6 +261,14 @@ public static class Endpoints
             }
         }).AllowAnonymous().DisableAntiforgery();
     }
+
+    /// <summary>The sender's W3C trace context. When ASP.NET Core created a request span it already continues the
+    /// caller's trace and the message span becomes its child; otherwise the header is the only link.</summary>
+    private static System.Diagnostics.ActivityContext? CallerTrace(HttpRequest request) =>
+        System.Diagnostics.Activity.Current is null
+        && System.Diagnostics.ActivityContext.TryParse(request.Headers.TraceParent, request.Headers.TraceState, isRemote: true, out var parent)
+            ? parent
+            : null;
 
     private static async Task<(ChannelDefinition? Channel, string? Error)> ReadChannelAsync(HttpRequest request, CancellationToken ct)
     {

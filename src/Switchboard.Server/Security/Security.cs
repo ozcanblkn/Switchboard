@@ -35,6 +35,9 @@ public sealed class SwitchboardOptions
     public Switchboard.Alerts.AlertMailSettings Smtp { get; set; } = new();
 
     public int AlertCheckSeconds { get; set; } = 30;
+
+    /// <summary>OpenTelemetry traces and metrics; see docs/observability.md.</summary>
+    public Hosting.TelemetryOptions Telemetry { get; set; } = new();
 }
 
 public sealed class UserOptions

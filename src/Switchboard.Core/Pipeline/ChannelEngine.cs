@@ -39,6 +39,7 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
         var steps = new StepRunner(Scripts, Lookups);
         var connectors = new ConnectorFactory(httpSources, http, this, Scripts, loggers);
         _svc = new RuntimeServices(store, steps, Scripts, connectors, GlobalMap, loggers, time ?? TimeProvider.System);
+        SwitchboardTelemetry.Track(this);
     }
 
     public IMessageStore Store { get; }
@@ -228,6 +229,7 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
     {
         // the host stops it on shutdown and the container disposes it again afterwards
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        SwitchboardTelemetry.Untrack(this);
         foreach (var c in _channels.Values)
         {
             try
