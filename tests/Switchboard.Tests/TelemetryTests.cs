@@ -273,6 +273,26 @@ public sealed class TelemetryTests
     }
 
     [Fact]
+    public async Task A_reprocessed_message_starts_a_new_trace_linked_to_the_original()
+    {
+        using var spans = new SpanCollector();
+        await using var t = await TestEngine.CreateAsync();
+        var id = Unique("otel-reprocess");
+        await t.DeployAsync(Samples.Channel(id, destinations: Samples.Capture()));
+        var first = await t.SendAsync(id, Samples.Adt());
+        var original = spans.Receive(id);
+
+        var again = await t.Engine.ReprocessAsync(first.MessageId, CancellationToken.None);
+
+        var replay = Assert.Single(spans.Spans, s => s.OperationName == $"receive {id}" && s.SpanId != original.SpanId);
+        Assert.NotEqual(original.TraceId, replay.TraceId);
+        var link = Assert.Single(replay.Links);
+        Assert.Equal(original.SpanId, link.Context.SpanId);
+        var stored = await t.Store.GetAsync(again!.MessageId, CancellationToken.None);
+        Assert.Equal(replay.TraceId.ToHexString(), stored!.SourceMap[SwitchboardTelemetry.TraceIdKey]);
+    }
+
+    [Fact]
     public async Task A_listening_source_does_not_put_its_messages_in_the_trace_of_whoever_deployed_the_channel()
     {
         using var spans = new SpanCollector();
@@ -406,6 +426,18 @@ public sealed class TelemetryServerTests
         var id = page.GetProperty("items")[0].GetProperty("id").GetInt64();
         var detail = await admin.GetFromJsonAsync<System.Text.Json.JsonElement>($"/api/messages/{id}");
         Assert.Equal(caller.ToHexString(), detail.GetProperty("sourceMap").GetProperty("traceId").GetString());
+    }
+
+    [Theory]
+    [InlineData("localhost:4317")] // parses as a URI with the scheme "localhost"
+    [InlineData("collector")]
+    [InlineData("ftp://collector:4317")]
+    public void An_otlp_endpoint_that_is_not_an_http_url_is_rejected_with_the_setting_name(string endpoint)
+    {
+        var options = new Switchboard.Server.Hosting.TelemetryOptions { Enabled = true, OtlpEndpoint = endpoint };
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            Switchboard.Server.Hosting.TelemetrySetup.AddSwitchboardTelemetry(new Microsoft.Extensions.DependencyInjection.ServiceCollection(), options));
+        Assert.Contains("Switchboard:Telemetry:OtlpEndpoint", error.Message);
     }
 
     [Fact]
