@@ -1,0 +1,150 @@
+using Microsoft.Extensions.Options;
+using Switchboard.Channels;
+using Switchboard.Pipeline;
+using Switchboard.Server.Security;
+using Switchboard.Storage;
+
+namespace Switchboard.Server.Hosting;
+
+/// <summary>Problems found while loading configuration, shown on the dashboard.</summary>
+public sealed class ConfigurationState
+{
+    private volatile IReadOnlyList<ChannelLoadError> _channelErrors = [];
+    private volatile IReadOnlyDictionary<string, string> _templateErrors = new Dictionary<string, string>();
+
+    public IReadOnlyList<ChannelLoadError> ChannelErrors { get => _channelErrors; set => _channelErrors = value; }
+    public IReadOnlyDictionary<string, string> TemplateErrors { get => _templateErrors; set => _templateErrors = value; }
+    public DateTimeOffset? LoadedAt { get; set; }
+}
+
+/// <summary>
+/// Starts the engine: store, code templates, lookup tables, then every channel. Watches the config directory and
+/// redeploys only the channels whose files actually changed, so a <c>git pull</c> on the server is a deployment.
+/// </summary>
+public sealed class EngineHost(ChannelEngine engine, ChannelRepository repository, ConfigurationState state,
+    IOptions<SwitchboardOptions> options, ILogger<EngineHost> log) : BackgroundService
+{
+    private readonly SemaphoreSlim _sync = new(1, 1);
+
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        await engine.Store.InitializeAsync(ct).ConfigureAwait(false);
+        repository.EnsureCreated();
+        await SyncAsync(ct).ConfigureAwait(false);
+        await engine.Store.AddEventAsync("info", null, $"Engine started with {engine.Channels.Count} channels", ct).ConfigureAwait(false);
+
+        if (!options.Value.WatchConfig) return;
+        using var watcher = new FileSystemWatcher(repository.Root) { IncludeSubdirectories = true, EnableRaisingEvents = true };
+        var changed = 0;
+        void OnChange(object? _, FileSystemEventArgs e)
+        {
+            if (!e.FullPath.EndsWith(".tmp", StringComparison.Ordinal)) Interlocked.Exchange(ref changed, 1);
+        }
+        watcher.Changed += OnChange;
+        watcher.Created += OnChange;
+        watcher.Deleted += OnChange;
+        watcher.Renamed += (s, e) => OnChange(s, e);
+
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(750)); // debounce: editors write files in several steps
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                if (Interlocked.Exchange(ref changed, 0) == 1) await SyncAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    /// <summary>Brings the engine in line with the files: deploys new and changed channels, undeploys removed ones.</summary>
+    public async Task SyncAsync(CancellationToken ct)
+    {
+        await _sync.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            state.TemplateErrors = engine.Templates.Load(repository.LoadTemplates());
+            foreach (var (name, error) in state.TemplateErrors) log.LogError("Code template {Template}: {Error}", name, error);
+            engine.Lookups.Load(repository.LoadLookups());
+
+            var (channels, errors) = repository.LoadChannels();
+            var invalid = new List<ChannelLoadError>(errors);
+            foreach (var channel in channels)
+            {
+                var problems = ChannelValidator.Validate(channel, channels);
+                if (problems.Count > 0)
+                {
+                    invalid.Add(new ChannelLoadError(channel.Id + ".json", string.Join(" ", problems)));
+                    continue;
+                }
+                var deployed = engine.Find(channel.Id);
+                if (deployed is not null && ChannelJson.Serialize(deployed.Definition) == ChannelJson.Serialize(channel)) continue;
+                await engine.DeployAsync(channel, ct).ConfigureAwait(false);
+            }
+            // A file that exists but does not parse (an editor mid-save, a typo) must not take its running channel down:
+            // the channel keeps its last good definition until the file is fixed or deleted.
+            var unreadable = errors.Select(e => Path.GetFileNameWithoutExtension(e.File)).ToHashSet(StringComparer.Ordinal);
+            foreach (var gone in engine.Channels.Where(c => channels.All(x => x.Id != c.Definition.Id) && !unreadable.Contains(c.Definition.Id)).ToList())
+                await engine.UndeployAsync(gone.Definition.Id, ct).ConfigureAwait(false);
+
+            foreach (var e in invalid.Where(e => state.ChannelErrors.All(old => old != e)))
+            {
+                log.LogError("Channel file {File}: {Error}", e.File, e.Error);
+                await engine.Store.AddEventAsync("error", null, $"{e.File}: {e.Error}", ct).ConfigureAwait(false);
+            }
+            state.ChannelErrors = invalid;
+            state.LoadedAt = DateTimeOffset.UtcNow;
+        }
+        finally
+        {
+            _sync.Release();
+        }
+    }
+
+    public override void Dispose()
+    {
+        _sync.Dispose();
+        base.Dispose();
+    }
+}
+
+/// <summary>Deletes messages past each channel's retention, in small batches, once per interval.</summary>
+public sealed class Pruner(ChannelEngine engine, IOptions<SwitchboardOptions> options, ILogger<Pruner> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Max(1, options.Value.PruneIntervalMinutes)));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                foreach (var c in engine.Channels.Where(c => c.Definition.Storage.RetainDays > 0))
+                {
+                    var removed = await engine.Store.PruneAsync(c.Definition.Id, DateTimeOffset.UtcNow.AddDays(-c.Definition.Storage.RetainDays), ct).ConfigureAwait(false);
+                    if (removed > 0)
+                    {
+                        log.LogInformation("Pruned {Count} messages from {Channel}", removed, c.Definition.Id);
+                        await engine.Store.AddEventAsync("info", c.Definition.Id, $"Pruned {removed} messages older than {c.Definition.Storage.RetainDays} days", ct).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+}
+
+/// <summary>Stops channels cleanly on shutdown so senders get their last ACKs and queues are left consistent.</summary>
+public sealed class EngineShutdown(ChannelEngine engine) : IHostedService
+{
+    public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public async Task StopAsync(CancellationToken cancellationToken) => await engine.DisposeAsync().ConfigureAwait(false);
+}
+
+public static class StatusExtensions
+{
+    public static long Total(this IReadOnlyDictionary<string, ChannelStatistics> stats, Func<ChannelStatistics, long> f) => stats.Values.Sum(f);
+}
