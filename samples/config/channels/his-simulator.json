@@ -1,0 +1,32 @@
+{
+  "id": "his-simulator",
+  "name": "HIS simulator",
+  "description": "Generates synthetic ADT and lab traffic every few seconds and sends it over MLLP, like a hospital information system would. Every 40th patient has no MRN, so you can watch a rejection travel back. Disable the channel when you connect real systems.",
+  "tags": ["demo"],
+  "dataType": "hl7v2",
+  "source": {
+    "type": "script",
+    "pollSeconds": 3,
+    "response": "none",
+    "code": "var family = ['Yilmaz', 'Kaya', 'Demir', 'Petrov', 'Ivanova', 'Schmidt', 'Rossi', 'Novak', 'Costa', 'Becker'];\nvar given = ['Ayse', 'Mehmet', 'Elena', 'Georgi', 'Anna', 'Luca', 'Mira', 'Jonas', 'Sofia', 'Emre'];\nvar wards = ['ICU', 'CCU', 'ER', 'MED2', 'SURG1'];\nfunction pick(a) { return a[Math.floor(Math.random() * a.length)]; }\nvar n = (globalChannelMap.get('seq') || 0) + 1;\nglobalChannelMap.put('seq', n);\nvar mrn = 'MRN' + (100000 + Math.floor(Math.random() * 400));\nvar ts = hl7.timestamp();\nvar sex = Math.random() < 0.5 ? 'F' : 'M';\nvar dob = (1940 + Math.floor(Math.random() * 60)) + '0' + (1 + Math.floor(Math.random() * 9)) + '1' + Math.floor(Math.random() * 9);\nvar pid = 'PID|1||' + (n % 40 === 0 ? '' : mrn + '^^^NORTH^MR') + '||' + pick(family) + '^' + pick(given) + '||' + dob + '|' + sex;\nif (Math.random() < 0.7) {\n  var ev = pick(['A01', 'A01', 'A02', 'A03', 'A08']);\n  return 'MSH|^~\\\\&|HIS|NORTH|SWITCHBOARD|NORTH|' + ts + '||ADT^' + ev + '|HIS' + n + '|P|2.5\\rEVN|' + ev + '|' + ts + '\\r' + pid + '\\rPV1|1|I|' + pick(wards) + '^' + (1 + Math.floor(Math.random() * 12)) + '^A';\n}\nvar hb = (6 + Math.random() * 12).toFixed(1), plt = Math.floor(20 + Math.random() * 400), k = (2.5 + Math.random() * 4).toFixed(1);\nreturn 'MSH|^~\\\\&|LIS|NORTH|SWITCHBOARD|NORTH|' + ts + '||ORU^R01|LIS' + n + '|P|2.5\\r' + pid + '\\rOBR|1|ORD' + n + '||CBC^Blood count and electrolytes|||' + ts + '\\rOBX|1|NM|718-7^Hemoglobin^LN||' + hb + '|g/dL|12-16||||F\\rOBX|2|NM|777-3^Platelets^LN||' + plt + '|10*3/uL|150-400||||F\\rOBX|3|NM|2823-3^Potassium^LN||' + k + '|mmol/L|3.5-5.1||||F';"
+  },
+  "destinations": [
+    {
+      "type": "mllp",
+      "name": "adt-feed",
+      "host": "127.0.0.1",
+      "port": 6661,
+      "queue": { "mode": "onFailure", "retryIntervalSeconds": 5, "maxRetries": 3 },
+      "filter": { "rules": [{ "field": "MSH-9.1", "op": "equals", "value": "ADT" }] }
+    },
+    {
+      "type": "mllp",
+      "name": "lab-feed",
+      "host": "127.0.0.1",
+      "port": 6662,
+      "queue": { "mode": "onFailure", "retryIntervalSeconds": 5, "maxRetries": 3 },
+      "filter": { "rules": [{ "field": "MSH-9.1", "op": "equals", "value": "ORU" }] }
+    }
+  ],
+  "storage": { "retainDays": 2 }
+}

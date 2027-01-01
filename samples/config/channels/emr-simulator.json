@@ -1,0 +1,16 @@
+{
+  "id": "emr-simulator",
+  "name": "EMR simulator",
+  "description": "Stands in for the receiving EMR: acknowledges ADT with AA, and rejects (AR) messages without a medical record number, the way a real EMR would.",
+  "tags": ["demo"],
+  "dataType": "hl7v2",
+  "source": { "type": "mllp", "port": 6670, "respondFrom": "ehr-store" },
+  "destinations": [
+    {
+      "type": "script",
+      "name": "ehr-store",
+      "code": "if (!msg.get('PID-3.1')) return ack('AR', 'PID-3 patient identifier is required');\nglobalMap.put('emrPatients', (globalMap.get('emrPatients') || 0) + 1);\nreturn ack('AA', null);"
+    }
+  ],
+  "storage": { "retainDays": 2 }
+}

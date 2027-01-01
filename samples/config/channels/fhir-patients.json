@@ -1,0 +1,31 @@
+{
+  "id": "fhir-patients",
+  "name": "FHIR patient index",
+  "description": "Turns admissions into FHIR R4 Patient resources. Writes them to disk; enable the fhir-server destination and set FHIR_BASE_URL to upsert them into a FHIR server.",
+  "tags": ["fhir"],
+  "dataType": "hl7v2",
+  "source": { "type": "channel" },
+  "filter": { "rules": [{ "name": "Has an MRN", "field": "PID-3.1", "op": "exists" }] },
+  "destinations": [
+    {
+      "type": "file",
+      "name": "fhir-json",
+      "directory": "out/fhir",
+      "fileName": "Patient-${PID-3.1}.json",
+      "outboundDataType": "json",
+      "transformer": [{ "type": "script", "name": "HL7 PID to FHIR Patient", "code": "tmp = fhirPatient(msg);" }]
+    },
+    {
+      "type": "http",
+      "name": "fhir-server",
+      "enabled": false,
+      "method": "PUT",
+      "url": "http://localhost:8091/fhir/Patient?identifier=${PID-3.1}",
+      "contentType": "application/fhir+json",
+      "headers": { "Authorization": "Bearer ${env:FHIR_TOKEN}" },
+      "outboundDataType": "json",
+      "transformer": [{ "type": "script", "code": "tmp = fhirPatient(msg);" }],
+      "queue": { "mode": "onFailure", "retryIntervalSeconds": 30 }
+    }
+  ]
+}

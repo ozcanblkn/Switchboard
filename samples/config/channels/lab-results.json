@@ -1,0 +1,37 @@
+{
+  "id": "lab-results",
+  "name": "Lab results",
+  "description": "Receives ORU^R01 from the lab system, flags critical values against a LOINC table, publishes results as JSON and raises an alert for criticals.",
+  "tags": ["lab", "production"],
+  "dataType": "hl7v2",
+  "source": { "type": "mllp", "port": 6662 },
+  "filter": { "rules": [{ "field": "MSH-9", "op": "equals", "value": "ORU^R01" }] },
+  "transformer": [
+    {
+      "type": "script",
+      "name": "Flag critical values",
+      "code": "var critical = [];\nfor (var i = 1; i <= msg.count('OBX'); i++) {\n  var code = msg.get('OBX[' + i + ']-3.1'), value = msg.get('OBX[' + i + ']-5');\n  if (isCritical(code, value)) {\n    msg.set('OBX[' + i + ']-8', 'AA');\n    critical.push(msg.get('OBX[' + i + ']-3.2') + ' ' + value + ' ' + msg.get('OBX[' + i + ']-6'));\n  }\n}\nif (critical.length) channelMap.put('critical', critical.join('; '));"
+    }
+  ],
+  "destinations": [
+    {
+      "type": "file",
+      "name": "results-json",
+      "directory": "out/results",
+      "fileName": "${date:yyyy-MM-dd}/${MSH-10}.json",
+      "outboundDataType": "json",
+      "transformer": [
+        {
+          "type": "script",
+          "code": "var obs = [];\nfor (var i = 1; i <= msg.count('OBX'); i++) obs.push({ loinc: msg.get('OBX[' + i + ']-3.1'), name: msg.get('OBX[' + i + ']-3.2'), value: parseFloat(msg.get('OBX[' + i + ']-5')), unit: msg.get('OBX[' + i + ']-6'), range: msg.get('OBX[' + i + ']-7'), flag: msg.get('OBX[' + i + ']-8') });\ntmp = { mrn: msg.get('PID-3.1'), order: msg.get('OBR-2'), collected: hl7.toIso(msg.get('OBR-7')), observations: obs };"
+        }
+      ]
+    },
+    {
+      "type": "script",
+      "name": "critical-alert",
+      "filter": { "rules": [{ "field": "${critical}", "op": "exists" }] },
+      "code": "logger.warn('CRITICAL for ' + msg.get('PID-3.1') + ': ' + $('critical'));\nglobalMap.put('lastCritical', msg.get('PID-3.1') + ' ' + $('critical'));\nreturn 'paged on-call: ' + $('critical');"
+    }
+  ]
+}
