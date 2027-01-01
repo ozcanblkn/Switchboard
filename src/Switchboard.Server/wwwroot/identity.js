@@ -129,7 +129,8 @@ function addUser(ui, reload) {
 }
 
 function resetPassword(ui, user, reload) {
-  formDialog(`Reset the password of ${user.username}`, 'Their current sessions end when you save.', [passwordField('New password', 'password', 'new-password', true)],
+  const self = user.username.toLowerCase() === ui.me.username.toLowerCase();
+  formDialog(`Reset the password of ${user.username}`, self ? 'Your other sessions end when you save. This one stays signed in.' : 'Their current sessions end when you save.', [passwordField('New password', 'password', 'new-password', true)],
     'Reset password', async (v) => {
       await ui.api(`/api/users/${encodeURIComponent(user.username)}/password`, { method: 'POST', body: JSON.stringify(v) });
       ui.toast(`Password of ${user.username} reset`);

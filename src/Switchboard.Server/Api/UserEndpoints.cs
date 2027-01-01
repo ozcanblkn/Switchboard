@@ -39,7 +39,7 @@ public static class UserEndpoints
                 await http.AuditAsync(AuditActions.SignInFailed, detail: $"{options.Value.Oidc.DisplayName}: the identity provider is unreachable");
                 return Results.Redirect("/#/?signin-error=unavailable");
             }
-        }).AllowAnonymous();
+        }).AllowAnonymous().RequireRateLimiting("login"); // anonymous, and it writes to the audit trail when the provider is down
 
         auth.MapPost("/password", (ChangePasswordRequest req, UserDirectory users, ClaimsPrincipal user, HttpContext http) =>
         {
@@ -50,7 +50,7 @@ public static class UserEndpoints
                 () => users.ChangeOwnPassword(name, req.CurrentPassword, req.NewPassword),
                 // the new stamp ended every session of this user; this one carries on with a fresh cookie
                 account => Sessions.SignInAsync(http, account));
-        });
+        }).RequireRateLimiting("login"); // it checks a password, so it must not be a way around the sign-in limit
 
         var api = app.MapGroup("/api/users").RequireAuthorization(Roles.CanAdminister);
 
@@ -62,8 +62,10 @@ public static class UserEndpoints
         api.MapPut("/{name}/role", (string name, RoleRequest req, UserDirectory users, HttpContext http) =>
             ChangeAsync(http, AuditActions.UserRole, name, $"{users.Find(name)?.Role} to {req.Role}", () => users.SetRole(name, req.Role)));
 
-        api.MapPost("/{name}/password", (string name, PasswordRequest req, UserDirectory users, HttpContext http) =>
-            ChangeAsync(http, AuditActions.UserPasswordReset, name, null, () => users.ResetPassword(name, req.Password)));
+        api.MapPost("/{name}/password", (string name, PasswordRequest req, UserDirectory users, ClaimsPrincipal user, HttpContext http) =>
+            ChangeAsync(http, AuditActions.UserPasswordReset, name, null, () => users.ResetPassword(name, req.Password),
+                // an admin who resets their own password keeps this session, as under Your account; other sessions end
+                account => IsSelf(user, account) ? Sessions.SignInAsync(http, account) : Task.CompletedTask));
 
         api.MapPost("/{name}/disable", (string name, UserDirectory users, HttpContext http) =>
             ChangeAsync(http, AuditActions.UserDisable, name, null, () => users.SetDisabled(name, true)));
@@ -78,6 +80,9 @@ public static class UserEndpoints
                 return null;
             }));
     }
+
+    private static bool IsSelf(ClaimsPrincipal user, UserAccount account) =>
+        Sessions.SourceOf(user) == Sessions.Local && string.Equals(user.Identity?.Name, account.Username, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Runs a user change, records it in the audit trail when it succeeds, and turns a broken rule into a problem response.</summary>
     private static async Task<IResult> ChangeAsync(HttpContext http, string action, string target, string? detail,

@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -36,7 +37,6 @@ public sealed class UserDirectoryException(int status, string message) : Excepti
 public sealed partial class UserDirectory
 {
     public const int MinimumPasswordLength = 12;
-    private const string ConfigurationStamp = "configuration";
     private static readonly string[] AllRoles = [Roles.Viewer, Roles.Operator, Roles.Admin];
     private static readonly string DummyHash = Passwords.Hash(Guid.NewGuid().ToString());
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
@@ -46,9 +46,11 @@ public sealed partial class UserDirectory
     private readonly string _file;
     private readonly Lock _lock = new();
     private readonly bool _unreadable;
+    private readonly ILogger<UserDirectory> _log;
 
     public UserDirectory(IOptions<SwitchboardOptions> options, ILogger<UserDirectory> log)
     {
+        _log = log;
         var dataDirectory = options.Value.DataDirectory;
         Directory.CreateDirectory(dataDirectory);
         _file = Path.Combine(dataDirectory, "users.json");
@@ -87,8 +89,9 @@ public sealed partial class UserDirectory
         UserAccount? account;
         lock (_lock)
         {
-            // a configuration user shadows a stored one with the same name, as in FindAccount
-            hash = FindBootstrap(username)?.PasswordHash ?? FindManaged(username)?.PasswordHash;
+            // take the hash from the account that is returned: a configuration user shadows a stored one with the same name
+            var bootstrap = FindBootstrap(username);
+            hash = bootstrap is not null ? bootstrap.PasswordHash : FindManaged(username)?.PasswordHash;
             account = FindAccount(username);
         }
         // verify outside the lock (it takes a while on purpose), and against a dummy hash for unknown users so
@@ -108,20 +111,24 @@ public sealed partial class UserDirectory
             return [.. _bootstrap.Select(ToAccount).Concat(_managed.Select(ToAccount)).OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase)];
     }
 
+    // Hashing and verifying a password take a noticeable fraction of a second on purpose. They run outside the lock,
+    // because every request that carries a session cookie takes the lock to look its user up.
+
     public UserAccount Create(string username, string password, string role)
     {
+        RequireWritable();
+        if (!UsernamePattern().IsMatch(username ?? ""))
+            throw new UserDirectoryException(400, "Use 1 to 64 letters, digits, dots, dashes, underscores or @ for the username.");
+        RequireRole(role);
+        RequirePassword(password);
+        var hash = Passwords.Hash(password);
         lock (_lock)
         {
-            RequireWritable();
-            if (!UsernamePattern().IsMatch(username ?? ""))
-                throw new UserDirectoryException(400, "Use 1 to 64 letters, digits, dots, dashes, underscores or @ for the username.");
-            RequireRole(role);
-            RequirePassword(password);
             if (FindAccount(username!) is not null) throw new UserDirectoryException(409, $"A user named '{username}' already exists.");
             var now = DateTimeOffset.UtcNow;
-            var user = new StoredUser { Username = username!, PasswordHash = Passwords.Hash(password), Role = role, Stamp = NewStamp(), CreatedAt = now, UpdatedAt = now };
+            var user = new StoredUser { Username = username!, PasswordHash = hash, Role = role, Stamp = NewStamp(), CreatedAt = now, UpdatedAt = now };
             _managed.Add(user);
-            Save();
+            Save(undo: () => _managed.Remove(user));
             return ToAccount(user);
         }
     }
@@ -153,12 +160,13 @@ public sealed partial class UserDirectory
 
     public UserAccount ResetPassword(string username, string password)
     {
+        RequirePassword(password);
+        var hash = Passwords.Hash(password);
         lock (_lock)
         {
-            RequirePassword(password);
             return Update(Editable(username), u =>
             {
-                u.PasswordHash = Passwords.Hash(password);
+                u.PasswordHash = hash;
                 u.Stamp = NewStamp();
             });
         }
@@ -166,14 +174,19 @@ public sealed partial class UserDirectory
 
     public UserAccount ChangeOwnPassword(string username, string currentPassword, string newPassword)
     {
+        string oldHash;
+        lock (_lock) oldHash = Editable(username).PasswordHash;
+        if (!Passwords.Verify(currentPassword ?? "", oldHash)) throw new UserDirectoryException(400, "The current password is wrong.");
+        RequirePassword(newPassword);
+        var hash = Passwords.Hash(newPassword);
         lock (_lock)
         {
             var user = Editable(username);
-            if (!Passwords.Verify(currentPassword ?? "", user.PasswordHash)) throw new UserDirectoryException(400, "The current password is wrong.");
-            RequirePassword(newPassword);
+            // the current password was checked against the hash read above; a reset since then must not be undone
+            if (user.PasswordHash != oldHash) throw new UserDirectoryException(409, "Your password was changed meanwhile. Sign in again and retry.");
             return Update(user, u =>
             {
-                u.PasswordHash = Passwords.Hash(newPassword);
+                u.PasswordHash = hash;
                 u.Stamp = NewStamp();
             });
         }
@@ -185,8 +198,9 @@ public sealed partial class UserDirectory
         {
             var user = Editable(username);
             if (user.Role == Roles.Admin) RequireAnotherAdmin(user);
-            _managed.Remove(user);
-            Save();
+            var index = _managed.IndexOf(user);
+            _managed.RemoveAt(index);
+            Save(undo: () => _managed.Insert(index, user));
         }
     }
 
@@ -207,9 +221,10 @@ public sealed partial class UserDirectory
 
     private UserAccount Update(StoredUser user, Action<StoredUser> change)
     {
+        var before = user.Copy();
         change(user);
         user.UpdatedAt = DateTimeOffset.UtcNow;
-        Save();
+        Save(undo: () => user.Restore(before));
         return ToAccount(user);
     }
 
@@ -241,18 +256,36 @@ public sealed partial class UserDirectory
     private UserAccount? FindAccount(string username) =>
         FindBootstrap(username) is { } b ? ToAccount(b) : FindManaged(username) is { } m ? ToAccount(m) : null;
 
-    private static UserAccount ToAccount(UserOptions u) => new(u.Username, u.Role, false, false, null, null) { Stamp = ConfigurationStamp };
+    /// <summary>A configuration user's stamp follows its password hash, so changing the password in the configuration
+    /// ends the sessions that were signed in with the old one.</summary>
+    private static UserAccount ToAccount(UserOptions u) => new(u.Username, u.Role, false, false, null, null)
+    {
+        Stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(u.PasswordHash ?? "")))[..24],
+    };
 
     private static UserAccount ToAccount(StoredUser u) => new(u.Username, u.Role, u.Disabled, true, u.CreatedAt, u.UpdatedAt) { Stamp = u.Stamp };
 
     private static string NewStamp() => Convert.ToHexString(RandomNumberGenerator.GetBytes(12));
 
-    /// <summary>Write to a temporary file and move it over the old one, so a crash mid-write never leaves half a user list.</summary>
-    private void Save()
+    /// <summary>
+    /// Writes to a temporary file and moves it over the old one, so a crash mid-write never leaves half a user list.
+    /// When the file cannot be written, <paramref name="undo"/> puts the list back: the change is refused rather than
+    /// living on in memory until some unrelated change writes it.
+    /// </summary>
+    private void Save(Action? undo = null)
     {
         var temp = _file + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(new UserFile { Users = _managed }, Json));
-        File.Move(temp, _file, overwrite: true);
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(new UserFile { Users = _managed }, Json));
+            File.Move(temp, _file, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            undo?.Invoke();
+            _log.LogError(ex, "Could not write {File}", _file);
+            throw new UserDirectoryException(503, "The user list could not be saved. Check that the data folder is writable and try again.");
+        }
     }
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$")]
@@ -273,5 +306,16 @@ public sealed partial class UserDirectory
         public string Stamp { get; set; } = "";
         public DateTimeOffset CreatedAt { get; set; }
         public DateTimeOffset UpdatedAt { get; set; }
+
+        public StoredUser Copy() => (StoredUser)MemberwiseClone();
+
+        public void Restore(StoredUser copy)
+        {
+            PasswordHash = copy.PasswordHash;
+            Role = copy.Role;
+            Disabled = copy.Disabled;
+            Stamp = copy.Stamp;
+            UpdatedAt = copy.UpdatedAt;
+        }
     }
 }
