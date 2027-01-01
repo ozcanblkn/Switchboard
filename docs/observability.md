@@ -24,7 +24,7 @@ Switchboard reports what it does in three ways:
 | Setting | Default | Meaning |
 |---|---|---|
 | `Enabled` | `false` | Registers the OpenTelemetry SDK with the OTLP exporter, ASP.NET Core and HttpClient instrumentation. |
-| `OtlpEndpoint` | exporter default | An OTLP/gRPC endpoint, usually a collector. When it is empty, the standard `OTEL_EXPORTER_OTLP_*` environment variables apply, and so does `OTEL_EXPORTER_OTLP_PROTOCOL` for OTLP over HTTP. |
+| `OtlpEndpoint` | exporter default | An OTLP/gRPC endpoint, usually a collector, as an http or https URL; the server refuses to start with anything else. When it is empty, the standard `OTEL_EXPORTER_OTLP_*` environment variables apply, and so does `OTEL_EXPORTER_OTLP_PROTOCOL` for OTLP over HTTP. |
 | `ServiceName` | `switchboard` | `service.name` on every span and metric. Give each instance its own name if you run several. |
 | `TraceUrlTemplate` | none | Turns the trace id in the console's message detail into a link. `{traceId}` is replaced. This setting works even when `Enabled` is false, for example when another process exports the traces. |
 
@@ -69,7 +69,7 @@ To find the message's span, the worker reads the message's source map from the s
 
 - **HTTP sources** continue the caller's `traceparent`. With telemetry on, the ASP.NET Core span does this and the message span becomes its child. Without a request span, the endpoint reads the header itself.
 - **HTTP destinations** send `traceparent` for the current send span (or for the HttpClient span under it, when HttpClient instrumentation is on). This comes from .NET's built-in propagation in `HttpClient`, and a test covers it.
-- MLLP has no header for trace context, so MLLP messages start a new trace.
+- MLLP has no header for trace context, so MLLP messages start a new trace. So do messages from file, SFTP, database and polling script sources, even when the channel was deployed from an API request.
 
 ### Trace id in the source map
 
