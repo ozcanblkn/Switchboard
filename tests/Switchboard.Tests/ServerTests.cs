@@ -19,6 +19,9 @@ public sealed class SwitchboardApp : WebApplicationFactory<Program>
 
     public string ChannelsDirectory => Path.Combine(Root, "config", "channels");
 
+    /// <summary>Extra configuration (Switchboard:Encryption:Key, Switchboard:Masking:...), applied before the host starts.</summary>
+    public Dictionary<string, string?> Settings { get; } = new();
+
     public SwitchboardApp(params (string Id, string Json)[] channels)
     {
         System.IO.Directory.CreateDirectory(ChannelsDirectory);
@@ -40,6 +43,7 @@ public sealed class SwitchboardApp : WebApplicationFactory<Program>
         builder.UseSetting("Switchboard:ApiKeys:0:Name", "ci");
         builder.UseSetting("Switchboard:ApiKeys:0:Key", OperatorKey);
         builder.UseSetting("Switchboard:ApiKeys:0:Role", "operator");
+        foreach (var (key, value) in Settings) builder.UseSetting(key, value);
     }
 
     public async Task<HttpClient> LoginAsync(string user = "admin", string password = AdminPassword)

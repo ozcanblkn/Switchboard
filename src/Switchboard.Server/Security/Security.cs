@@ -35,6 +35,12 @@ public sealed class SwitchboardOptions
     public Switchboard.Alerts.AlertMailSettings Smtp { get; set; } = new();
 
     public int AlertCheckSeconds { get; set; } = 30;
+
+    /// <summary>Encryption of message content at rest (see docs/data-protection.md).</summary>
+    public EncryptionOptions Encryption { get; set; } = new();
+
+    /// <summary>Which roles see patient fields masked in message content.</summary>
+    public MaskingOptions Masking { get; set; } = new();
 }
 
 public sealed class UserOptions

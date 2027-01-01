@@ -508,13 +508,15 @@ function messageTable(items, onSelect, showChannel = true, selected, compact = f
 
 async function messagesView(main, params) {
   const channels = (state.dashboard ?? await api('/api/dashboard')).channels.map((c) => c.channel);
+  const protection = await api('/api/data-protection').catch(() => null);
+  const contentSearch = protection?.fullTextSearch !== false;
   const set = (k, v) => {
     v ? params.set(k, v) : params.delete(k);
     if (k !== 'id') params.delete('id');
     if (k === 'channel') for (const key of [...params.keys()]) if (key.startsWith('meta.')) params.delete(key);
     go(`#/messages?${params}`);
   };
-  const search = h('input', { type: 'search', placeholder: 'Search message content: name, MRN, code, control ID', value: params.get('q') ?? '', 'aria-label': 'Search messages',
+  const search = h('input', { type: 'search', placeholder: contentSearch ? 'Search message content: name, MRN, code, control ID' : 'Search by control ID or message type', value: params.get('q') ?? '', 'aria-label': 'Search messages',
     onkeydown: (e) => { if (e.key === 'Enter') set('q', search.value.trim()); } });
   const channel = h('select', { 'aria-label': 'Channel', onchange: () => set('channel', channel.value) },
     h('option', { value: '' }, 'All channels'), channels.map((c) => h('option', { value: c.id, selected: params.get('channel') === c.id || null }, c.name)));
@@ -523,7 +525,8 @@ async function messagesView(main, params) {
 
   // a selected channel's metadata columns become filters (meta.name=value)
   const selected = params.get('channel');
-  const metaCols = selected ? ((await api(`/api/channels/${encodeURIComponent(selected)}`).catch(() => null))?.definition?.metadata ?? []) : [];
+  const metaCols = (selected ? ((await api(`/api/channels/${encodeURIComponent(selected)}`).catch(() => null))?.definition?.metadata ?? []) : [])
+    .filter((c) => !(protection?.masked && c.sensitive)); // the server refuses searches on masked columns
   const metaInputs = metaCols.map((c) => {
     const input = h('input', { type: 'search', class: 'meta-filter', placeholder: c.name, 'aria-label': `Filter by ${c.name}`, value: params.get(`meta.${c.name}`) ?? '',
       onkeydown: (e) => { if (e.key === 'Enter') set(`meta.${c.name}`, input.value.trim()); } });
@@ -553,6 +556,7 @@ async function messagesView(main, params) {
       for (const [i, c] of metaCols.entries()) { const v = metaInputs[i].value.trim(); v ? params.set(`meta.${c.name}`, v) : params.delete(`meta.${c.name}`); }
       set('q', search.value.trim());
     } }, 'Search')),
+    ...(contentSearch ? [] : [h('p', { class: 'note search-note' }, 'Message content is encrypted at rest, so search finds control IDs and message types, not names or MRNs. To find a patient, filter on a metadata column.')]),
     tools, split);
   let items = [];
   let next = null;
@@ -568,10 +572,10 @@ async function messagesView(main, params) {
       next ? h('div', { class: 'more' }, h('button', { class: 'btn', type: 'button', onclick: () => load(next) }, 'Load older messages')) : null);
   };
   await load();
-  if (selectedId) await messageDetail(detail, selectedId, params);
+  if (selectedId) await messageDetail(detail, selectedId, params, protection?.masked);
 }
 
-async function messageDetail(container, id, params) {
+async function messageDetail(container, id, params, masked = false) {
   const m = await api(`/api/messages/${id}`);
   const s = m.message;
   const tabs = [['raw', 'Received', m.raw], ['transformed', 'Transformed', m.transformed], ['response', 'Response', m.response],
@@ -614,6 +618,7 @@ async function messageDetail(container, id, params) {
       s.error ? [h('dt', {}, 'Error'), h('dd', { style: 'color:var(--error)' }, s.error)] : null,
       mapView('Metadata', s.metadata), mapView('sourceMap', m.sourceMap), mapView('channelMap', m.channelMap),
       m.log?.length ? [h('dt', {}, 'Script log'), h('dd', { class: 'mono' }, m.log.map((l) => h('div', {}, `${l.level} ${l.text}`)))] : null),
+    ...(masked ? [h('p', { class: 'note masked-note' }, 'Patient fields are masked for your role and shown as ***.')] : []),
     tabBar, pane);
   show(current);
 }

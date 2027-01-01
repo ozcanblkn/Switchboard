@@ -51,6 +51,10 @@ public sealed record MetadataColumn
 {
     public required string Name { get; init; }
     public required string Field { get; init; }
+
+    /// <summary>Holds patient data (a name, a birth date): masked for the roles in Switchboard:Masking.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Sensitive { get; init; }
 }
 
 public sealed record StorageSettings

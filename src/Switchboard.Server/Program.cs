@@ -32,13 +32,20 @@ var section = builder.Configuration.GetSection(SwitchboardOptions.Section);
 builder.Services.Configure<SwitchboardOptions>(section);
 var settings = section.Get<SwitchboardOptions>() ?? new SwitchboardOptions();
 
+if (args is ["reencrypt", ..])
+{
+    Environment.ExitCode = await DataProtectionSetup.ReencryptAsync(settings);
+    return;
+}
+var cipher = builder.AddDataProtection(settings);
+
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
     o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
     o.SerializerOptions.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull;
 });
 
-builder.Services.AddSingleton<IMessageStore>(_ => new SqliteMessageStore(Path.Combine(settings.DataDirectory, "messages.db")));
+builder.Services.AddSingleton<IMessageStore>(_ => new SqliteMessageStore(Path.Combine(settings.DataDirectory, "messages.db"), cipher));
 builder.Services.AddSingleton<HttpSourceRegistry>();
 builder.Services.AddHttpClient("destinations").ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
 builder.Services.AddSingleton(sp => new ChannelEngine(
@@ -122,6 +129,7 @@ app.MapHttpSources();
 app.MapMetrics();
 app.MapAlerts();
 app.MapOperations();
+app.MapDataProtection();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready") }).AllowAnonymous();
 app.MapFallbackToFile("index.html").AllowAnonymous();

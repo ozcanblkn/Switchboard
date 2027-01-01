@@ -9,17 +9,19 @@ namespace Switchboard.Storage.Sqlite;
 /// <summary>
 /// SQLite message store (WAL mode). One writer at a time, serialised in-process so writers queue on a semaphore
 /// instead of spinning on SQLITE_BUSY; readers run concurrently. Content is full-text indexed with FTS5, so the
-/// message browser can find a patient name or an MRN across millions of messages.
+/// message browser can find a patient name or an MRN across millions of messages. Given a <see cref="ContentCipher"/>,
+/// the content columns are encrypted at rest instead (see SqliteMessageStore.Encryption.cs).
 /// </summary>
-public sealed class SqliteMessageStore : IMessageStore, IDisposable
+public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
 {
     private const int SchemaVersion = 2;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string _connectionString;
     private readonly SemaphoreSlim _write = new(1, 1);
 
-    public SqliteMessageStore(string path)
+    public SqliteMessageStore(string path, ContentCipher? cipher = null)
     {
+        _cipher = cipher;
         var dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (dir is not null) Directory.CreateDirectory(dir);
         _connectionString = new SqliteConnectionStringBuilder
@@ -35,6 +37,12 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
     public async Task InitializeAsync(CancellationToken ct)
     {
         await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await MigrateAsync(c, ct).ConfigureAwait(false);
+        await InstallSearchTriggersAsync(c, ct).ConfigureAwait(false);
+    }
+
+    private static async Task MigrateAsync(SqliteConnection c, CancellationToken ct)
+    {
         await ExecAsync(c, "PRAGMA journal_mode = WAL;", ct).ConfigureAwait(false);
         var version = Convert.ToInt32(await ScalarAsync(c, "PRAGMA user_version;", ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
         if (version >= SchemaVersion) return;
@@ -94,16 +102,6 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             CREATE VIRTUAL TABLE IF NOT EXISTS message_text USING fts5 (
                 raw, transformed, content = 'messages', content_rowid = 'id', tokenize = 'unicode61 remove_diacritics 2'
             );
-            CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-                INSERT INTO message_text (rowid, raw, transformed) VALUES (new.id, new.raw, new.transformed);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-                INSERT INTO message_text (message_text, rowid, raw, transformed) VALUES ('delete', old.id, old.raw, old.transformed);
-            END;
-            CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF raw, transformed ON messages BEGIN
-                INSERT INTO message_text (message_text, rowid, raw, transformed) VALUES ('delete', old.id, old.raw, old.transformed);
-                INSERT INTO message_text (rowid, raw, transformed) VALUES (new.id, new.raw, new.transformed);
-            END;
 
             CREATE TABLE IF NOT EXISTS events (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,8 +125,8 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             """;
         cmd.Parameters.AddWithValue("$channel", m.ChannelId);
         cmd.Parameters.AddWithValue("$at", m.ReceivedAt.ToUnixTimeMilliseconds());
-        cmd.Parameters.AddWithValue("$raw", m.StoreContent ? m.Raw : DBNull.Value);
-        cmd.Parameters.AddWithValue("$map", ToJson(m.SourceMap));
+        cmd.Parameters.AddWithValue("$raw", m.StoreContent ? Seal(m.Raw) : DBNull.Value);
+        cmd.Parameters.AddWithValue("$map", Seal(ToJson(m.SourceMap)));
         return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
     }, ct);
 
@@ -141,7 +139,7 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
         var list = new List<PendingMessage>();
         await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
-            list.Add(new PendingMessage(r.GetInt64(0), FromMs(r.GetInt64(1)), r.GetString(2), FromJson(r.IsDBNull(3) ? null : r.GetString(3))));
+            list.Add(new PendingMessage(r.GetInt64(0), FromMs(r.GetInt64(1)), Open(r.GetString(2)), FromJson(Open(Str(r, 3)))));
         return list;
     }
 
@@ -161,12 +159,12 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Parameters.AddWithValue("$status", s.Status.ToString());
             cmd.Parameters.AddWithValue("$summary", (object?)s.Summary ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$corr", (object?)s.CorrelationId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$transformed", storeContent ? (object?)s.Transformed ?? DBNull.Value : DBNull.Value);
-            cmd.Parameters.AddWithValue("$response", storeContent ? (object?)s.Response ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$transformed", storeContent ? (object?)Seal(s.Transformed) ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$response", storeContent ? (object?)Seal(s.Response) ?? DBNull.Value : DBNull.Value);
             cmd.Parameters.AddWithValue("$error", (object?)s.Error ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$filter", (object?)s.FilterReason ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$cmap", s.ChannelMap is null ? DBNull.Value : ToJson(s.ChannelMap));
-            cmd.Parameters.AddWithValue("$log", s.Log is null || s.Log.Count == 0 ? DBNull.Value : JsonSerializer.Serialize(s.Log, Json));
+            cmd.Parameters.AddWithValue("$cmap", s.ChannelMap is null ? DBNull.Value : Seal(ToJson(s.ChannelMap)));
+            cmd.Parameters.AddWithValue("$log", s.Log is null || s.Log.Count == 0 ? DBNull.Value : Seal(JsonSerializer.Serialize(s.Log, Json)));
             cmd.Parameters.AddWithValue("$ms", s.ProcessingMs);
             cmd.Parameters.AddWithValue("$meta", s.Metadata is null || s.Metadata.Count == 0 ? DBNull.Value : JsonSerializer.Serialize(s.Metadata, Json));
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -206,15 +204,15 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Parameters.AddWithValue("$c", d.ChannelId);
             cmd.Parameters.AddWithValue("$n", d.Name);
             cmd.Parameters.AddWithValue("$s", d.Status.ToString());
-            cmd.Parameters.AddWithValue("$enc", keep ? (object?)d.Encoded ?? DBNull.Value : DBNull.Value);
-            cmd.Parameters.AddWithValue("$resp", keep ? (object?)d.Response ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$enc", keep ? (object?)Seal(d.Encoded) ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$resp", keep ? (object?)Seal(d.Response) ?? DBNull.Value : DBNull.Value);
             cmd.Parameters.AddWithValue("$err", (object?)d.Error ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$filter", (object?)d.FilterReason ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$att", d.Attempts);
             cmd.Parameters.AddWithValue("$next", d.NextAttemptAt is { } n ? n.ToUnixTimeMilliseconds() : DBNull.Value);
             cmd.Parameters.AddWithValue("$sent", d.SentAt is { } s ? s.ToUnixTimeMilliseconds() : DBNull.Value);
             cmd.Parameters.AddWithValue("$upd", d.UpdatedAt.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("$cmap", d.Status == MessageStatus.Queued && d.ChannelMap is not null ? ToJson(d.ChannelMap) : DBNull.Value);
+            cmd.Parameters.AddWithValue("$cmap", d.Status == MessageStatus.Queued && d.ChannelMap is not null ? Seal(ToJson(d.ChannelMap)) : DBNull.Value);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         await RecomputeStatusAsync(c, tx, d.MessageId, ct).ConfigureAwait(false);
@@ -307,11 +305,7 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Parameters.AddWithValue($"$mp{i}", "$.\"" + name.Replace("\"", "", StringComparison.Ordinal) + "\"");
             cmd.Parameters.AddWithValue($"$mv{i}", value);
         }
-        if (FtsQuery(q.Text) is { } fts)
-        {
-            where.Add("m.id IN (SELECT rowid FROM message_text WHERE message_text MATCH $text)");
-            cmd.Parameters.AddWithValue("$text", fts);
-        }
+        if (TextCondition(cmd, q.Text) is { } text) where.Add(text);
         var limit = Math.Clamp(q.Limit, 1, 500);
         cmd.CommandText = $"""
             SELECT m.id, m.channel_id, m.received_at, m.status, m.summary, m.correlation_id, m.error, m.processing_ms, m.metadata
@@ -365,7 +359,7 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
             if (!await r.ReadAsync(ct).ConfigureAwait(false)) return null;
             summary = new MessageSummary(r.GetInt64(0), r.GetString(1), FromMs(r.GetInt64(2)), Enum.Parse<MessageStatus>(r.GetString(3)),
                 Str(r, 4), Str(r, 5), Str(r, 6), r.GetDouble(7), [], Metadata(Str(r, 15)));
-            (raw, transformed, response, filter, sourceMap, channelMap, log) = (Str(r, 8), Str(r, 9), Str(r, 10), Str(r, 11), Str(r, 12), Str(r, 13), Str(r, 14));
+            (raw, transformed, response, filter, sourceMap, channelMap, log) = (Open(Str(r, 8)), Open(Str(r, 9)), Open(Str(r, 10)), Str(r, 11), Open(Str(r, 12)), Open(Str(r, 13)), Open(Str(r, 14)));
         }
         var destinations = new List<DestinationRecord>();
         await using (var d = c.CreateCommand())
@@ -522,22 +516,22 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
     private const string DestinationColumns =
         "message_id, idx, channel_id, name, status, encoded, response, error, filter_reason, attempts, next_attempt_at, sent_at, updated_at, channel_map";
 
-    private static DestinationRecord ReadDestination(SqliteDataReader r) => new()
+    private DestinationRecord ReadDestination(SqliteDataReader r) => new()
     {
         MessageId = r.GetInt64(0),
         Index = r.GetInt32(1),
         ChannelId = r.GetString(2),
         Name = r.GetString(3),
         Status = Enum.Parse<MessageStatus>(r.GetString(4)),
-        Encoded = Str(r, 5),
-        Response = Str(r, 6),
+        Encoded = Open(Str(r, 5)),
+        Response = Open(Str(r, 6)),
         Error = Str(r, 7),
         FilterReason = Str(r, 8),
         Attempts = r.GetInt32(9),
         NextAttemptAt = r.IsDBNull(10) ? null : FromMs(r.GetInt64(10)),
         SentAt = r.IsDBNull(11) ? null : FromMs(r.GetInt64(11)),
         UpdatedAt = FromMs(r.GetInt64(12)),
-        ChannelMap = r.IsDBNull(13) ? null : FromJson(r.GetString(13)),
+        ChannelMap = r.IsDBNull(13) ? null : FromJson(Open(r.GetString(13))),
     };
 
     /// <summary>Turns free text into a safe FTS5 query: every word must match, as a prefix. Quotes stop users from

@@ -384,3 +384,5 @@ details.dest[open] > summary { border-bottom: 1px solid var(--line); }
 .chart-range { margin: 0; }
 .chart-range button { padding: 2px 10px; font-size: 12.5px; }
 .chart-range button[aria-pressed="true"] { background: var(--patch-soft); color: var(--patch); }
+.search-note { margin: -4px 0 12px; }
+.masked-note { margin: 0 0 10px; }
