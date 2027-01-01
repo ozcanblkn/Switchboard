@@ -1,0 +1,22 @@
+# SITE_ADDRESS is the demo's domain (https profile: certificates are obtained and renewed automatically)
+# or ":80" (http profile: plain HTTP, no certificates). It is set by docker-compose.yml.
+{
+	admin localhost:2019
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	# Prometheus metrics are for your own monitoring, not for the internet. The wildcard matters: the server's
+	# routing also answers /metrics/, which an exact match would let through.
+	respond /metrics* 404
+
+	# Switchboard sets CSP, X-Frame-Options, X-Content-Type-Options and Referrer-Policy itself; Caddy passes
+	# them through unchanged and only adds what belongs to the TLS edge. Browsers ignore HSTS over plain HTTP.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy switchboard:8080
+}

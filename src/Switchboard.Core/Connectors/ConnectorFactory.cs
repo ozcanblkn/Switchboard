@@ -47,7 +47,8 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
     public static string DescribeDestination(DestinationDefinition destination) => destination switch
     {
         MllpDestination d => $"MLLP {d.Host}:{d.Port}",
-        HttpDestination d => $"HTTP {d.Method} {d.Url}",
+        // shown to every console user, viewers included: a password in the URL must not leak through the status
+        HttpDestination d => $"HTTP {d.Method} {SecretRedactor.RedactUrl(d.Url)}",
         FileDestination d => $"File {d.Directory.TrimEnd('/', '\\')}/{d.FileName}",
         ChannelDestination d => $"Channel {d.ChannelId}",
         ScriptDestination => "JavaScript",

@@ -406,3 +406,6 @@ td ul.errors { margin: 4px 0 0; padding-left: 16px; color: var(--error); font-si
 .mirth-options { display: flex; gap: 16px; flex-wrap: wrap; }
 .search-note { margin: -4px 0 12px; }
 .masked-note { margin: 0 0 10px; }
+/* ---------- public demo */
+.demo-banner { margin: -8px 0 18px; padding: 6px 12px; font-size: 13px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--patch); border-radius: var(--radius); }
+.login .back { font-size: 13px; justify-self: center; }

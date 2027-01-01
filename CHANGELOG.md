@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Audit trail in `data/audit.db`: sign-ins and failures, sign-outs, message content views, exports and reprocessing with their filters, channel, template, lookup, alert, configuration and user changes. Append-only, pruned after `Switchboard:AuditRetentionDays` (365 by default), filterable on the Audit page and `/api/audit`, downloadable as CSV.
 - Encryption at rest of message content with AES-256-GCM (`Switchboard:Encryption:Key`), key rotation with previous keys and a `reencrypt` command; masking of patient fields in API responses for chosen roles (`Switchboard:Masking`), including sensitive metadata columns. See docs/data-protection.md.
 - Reproducible benchmarks: `tools/Switchboard.Bench` drives a channel end to end over MLLP and reports throughput and ACK latency percentiles, and `tools/Switchboard.Bench.Micro` times the HL7 codec with BenchmarkDotNet. Results and method are in `docs/benchmarks.md`.
+- Public read-only demo mode (`Switchboard:Demo`): anonymous visitors signed in as a viewer, per-address rate limits, capped search pages and downloads, retention forced to `ResetHours`, a console banner, and a Docker Compose and Caddy deployment kit in `deploy/demo`. See docs/demo.md.
 
 ### Changed
 
@@ -22,6 +23,10 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - The server creates the message store's schema before it takes requests. On a fresh data directory the first dashboard, metrics or readiness request could fail with "no such table: messages".
+
+### Security
+
+- Channel definitions, channel exports and alert rules returned to non-administrators have passwords, API keys, tokens, authorization headers, connection string passwords, URL credentials and the paths of alert webhook URLs redacted. HTTP destination endpoints in status and logs no longer include URL credentials.
 
 ## [0.1.0] - 2027-01-01
 

@@ -119,6 +119,9 @@ public interface IMessageStore
 
     Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, CancellationToken ct);
 
+    /// <summary>Deletes engine events older than a point in time.</summary>
+    Task<int> PruneEventsAsync(DateTimeOffset olderThan, CancellationToken ct);
+
     Task AddEventAsync(string level, string? channelId, string text, CancellationToken ct);
 
     Task<IReadOnlyList<EngineEvent>> EventsAsync(string? channelId, int limit, CancellationToken ct);

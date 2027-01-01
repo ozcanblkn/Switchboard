@@ -51,6 +51,8 @@ public sealed class SwitchboardOptions
 
     /// <summary>Which roles see patient fields masked in message content.</summary>
     public MaskingOptions Masking { get; set; } = new();
+    /// <summary>Public read-only demo: anonymous visitors, rate limits and short retention. See docs/demo.md.</summary>
+    public DemoOptions Demo { get; set; } = new();
 }
 
 public sealed class UserOptions

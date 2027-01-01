@@ -17,7 +17,9 @@ async function api(path, options = {}) {
   const text = await res.text();
   const data = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
   if (!res.ok) {
-    const detail = data?.errors ? Object.values(data.errors).flat().join('\n') : data?.detail ?? data?.title ?? res.statusText;
+    // rate limit rejections have no body, and the bare status text reads like an error in the app
+    const detail = res.status === 429 ? 'Too many requests. Wait a minute and try again.'
+      : data?.errors ? Object.values(data.errors).flat().join('\n') : data?.detail ?? data?.title ?? res.statusText;
     const err = new Error(detail || `HTTP ${res.status}`);
     err.status = res.status;
     err.data = data;
@@ -115,11 +117,13 @@ async function render() {
   }
   // a newer render (hash change while we awaited) owns the page now
   if (id !== state.renderId) return;
-  if (!state.me) { root.replaceChildren(loginView()); return; }
-
   const { parts, params } = route();
+  // on the public demo everyone is signed in as a visitor, so #/login is how an administrator reaches the form
+  if (!state.me || (parts[0] === 'login' && state.me.demo)) { root.replaceChildren(loginView()); return; }
+
   const section = parts[0] ?? 'channels';
   const main = h('main', { id: 'main', tabindex: '-1' });
+  if (state.me.demo) main.append(h('p', { class: 'demo-banner', role: 'note' }, state.me.demo.banner));
   root.replaceChildren(h('div', { class: 'shell' }, rail(section), main));
   try {
     if (section === 'channels' && parts[1]) await channelView(main, decodeURIComponent(parts[1]), params);
@@ -157,9 +161,12 @@ function rail(section) {
     can('admin') ? link('#/users', 'Users', 'users') : null,
     can('admin') ? link('#/audit', 'Audit', 'audit') : null,
     h('div', { class: 'spacer' }),
-    h('div', { class: 'who' }, `${state.me.username} (${state.me.role})`, h('br'),
-      h('a', { href: '#/account', 'aria-current': section === 'account' ? 'page' : null }, 'Your account'), ' · ',
-      h('button', { type: 'button', onclick: async () => { await api('/api/auth/logout', { method: 'POST' }); state.me = null; render(); } }, 'Sign out')));
+    state.me.demo
+      ? h('div', { class: 'who' }, 'Demo visitor (read-only)', h('br'), h('a', { href: '#/login' }, 'Administrator sign-in'))
+      : h('div', { class: 'who' }, `${state.me.username} (${state.me.role})`, h('br'),
+        h('a', { href: '#/account', 'aria-current': section === 'account' ? 'page' : null }, 'Your account'), ' · ',
+        // ask the server who we are now: on a demo instance signing out turns the session back into a visitor
+        h('button', { type: 'button', onclick: async () => { await api('/api/auth/logout', { method: 'POST' }); state.me = undefined; render(); } }, 'Sign out')));
 }
 
 // ---------------------------------------------------------------- login
@@ -172,7 +179,8 @@ function loginView() {
       const data = Object.fromEntries(new FormData(form));
       try {
         state.me = await api('/api/auth/login', { method: 'POST', body: JSON.stringify(data) });
-        render();
+        // the demo's #/login page has done its job; anywhere else stay on the page that asked for a sign-in
+        if (route().parts[0] === 'login') go('#/'); else render();
       } catch (err) { error.textContent = err.status === 429 ? 'Too many attempts. Wait a minute and try again.' : err.message; }
     },
   },
@@ -181,7 +189,8 @@ function loginView() {
   h('label', { class: 'field' }, 'Password', h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true })),
   error,
   h('button', { class: 'btn primary', type: 'submit' }, 'Sign in'));
-  signInOptions(form, error);
+  // after the single sign-on button, if there is one
+  signInOptions(form, error).finally(() => { if (state.me?.demo) form.append(h('a', { href: '#/', class: 'back' }, 'Back to the demo')); });
   return h('div', { class: 'login' }, form);
 }
 
@@ -465,7 +474,7 @@ async function editorPage(container, id, definition) {
   // test bench: runs filters and transformers on a pasted message, nothing is stored or sent
   const sample = h('textarea', { rows: 9, spellcheck: 'false', 'aria-label': 'Test message' }, sampleFor((definition ?? NEW_CHANNEL).dataType));
   const out = h('div', { 'aria-live': 'polite' });
-  const run = h('button', { class: 'btn', type: 'button', disabled: !can('operate') || null, onclick: async () => {
+  const run = h('button', { class: 'btn', type: 'button', onclick: async () => {
     const value = parse();
     if (value instanceof Error) return toast('Fix the JSON first', true);
     try {
@@ -476,7 +485,7 @@ async function editorPage(container, id, definition) {
 
   container.append(h('div', { class: 'editor-grid' },
     h('div', { class: 'editor' }, modeTabs, formWrap, jsonWrap, problems,
-      h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, save,
+      readOnly ? null : h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, save,
         !isNew && can('admin') ? h('button', { class: 'btn danger', type: 'button', onclick: async () => {
           if (!confirm(`Delete channel ${id}? Its file is removed and the channel undeployed. Stored messages are kept until pruned.`)) return;
           await api(`/api/channels/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -485,7 +494,7 @@ async function editorPage(container, id, definition) {
         } }, 'Delete') : null)),
     h('div', { class: 'panel' }, h('h3', {}, 'Test bench'),
       h('p', { class: 'muted', style: 'margin:0 0 8px;font-size:13px' }, 'Runs the filters and transformers in the editor (saved or not) against this message. Nothing is stored or sent.'),
-      sample, h('div', { style: 'margin:8px 0 12px' }, run), out)));
+      sample, h('div', { style: 'margin:8px 0 12px' }, can('operate') ? run : h('span', { class: 'muted' }, 'Sign in as an operator or administrator to run tests.')), out)));
 }
 
 function testResult(r) {

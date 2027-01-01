@@ -72,6 +72,7 @@ builder.Services.AddSingleton(sp => new AlertMonitor(
 builder.Services.AddSingleton<UserDirectory>();
 builder.Services.AddSingleton(sp => new AuditLog(Path.Combine(settings.DataDirectory, "audit.db"), sp.GetRequiredService<ILogger<AuditLog>>()));
 builder.Services.AddHostedService<AuditPruner>();
+builder.Services.AddSingleton<DemoMode>();
 builder.Services.AddSingleton<EngineShutdown>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EngineShutdown>());
 builder.Services.AddSingleton<EngineHost>();
@@ -85,7 +86,9 @@ builder.Services.AddAuthentication(o =>
         o.DefaultChallengeScheme = "smart";
     })
     .AddPolicyScheme("smart", "Cookie or API key", o =>
-        o.ForwardDefaultSelector = ctx => ctx.Request.Headers.ContainsKey(ApiKeyHandler.Header) ? ApiKeyHandler.SchemeName : CookieAuthenticationDefaults.AuthenticationScheme)
+        o.ForwardDefaultSelector = ctx => ctx.Request.Headers.ContainsKey(ApiKeyHandler.Header) ? ApiKeyHandler.SchemeName
+            : settings.Demo.Enabled ? DemoAuthenticationHandler.SchemeName
+            : CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(o =>
     {
         o.Cookie.Name = "switchboard";
@@ -100,7 +103,8 @@ builder.Services.AddAuthentication(o =>
         o.Events.OnValidatePrincipal = Sessions.ValidateAsync;
     })
     .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, ApiKeyHandler>(ApiKeyHandler.SchemeName, null)
-    .AddSwitchboardOidc(settings);
+    .AddSwitchboardOidc(settings)
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, DemoAuthenticationHandler>(DemoAuthenticationHandler.SchemeName, null);
 
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
@@ -110,6 +114,8 @@ builder.Services.AddAuthorizationBuilder()
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = 429;
+    o.GlobalLimiter = DemoMode.CreateLimiter(settings.Demo);
+    o.OnRejected = DemoMode.OnRejected;
     o.AddPolicy("login", ctx => RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "?",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1) }));
 });
@@ -130,6 +136,7 @@ app.Use(async (ctx, next) =>
 });
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = "no-cache" });
+app.UseDemoMode();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();

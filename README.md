@@ -289,6 +289,7 @@ Switchboard can export OpenTelemetry traces and metrics over OTLP. Every message
 ```
 
 Telemetry is off by default and costs nothing while it is off. `deploy/observability` runs an OpenTelemetry Collector, Jaeger, Prometheus and Grafana with a ready-made Switchboard dashboard. [docs/observability.md](docs/observability.md) lists every span, attribute and metric.
+
 ### Protecting patient data
 
 - **Encryption at rest.** Set `Switchboard__Encryption__Key` to 32 random bytes in base64 (`openssl rand -base64 32`) and message content, maps and script logs are stored with AES-256-GCM. Old plain rows stay readable; `dotnet Switchboard.Server.dll reencrypt` encrypts them, and moves rows to a new key after a rotation (`PreviousKeys`). Encrypted content is not full-text indexed: search then finds control ids, message types and metadata.
@@ -296,6 +297,10 @@ Telemetry is off by default and costs nothing while it is off. `deploy/observabi
 - Message content stays out of the server log at the Information level.
 
 Back up the key separately from `messages.db`: without it the encrypted rows cannot be read. Details, the threat model and rotation steps are in [docs/data-protection.md](docs/data-protection.md).
+
+### Public demo
+
+`Switchboard:Demo:Enabled` turns an instance into a read-only showcase: visitors are signed in as a `demo` viewer without a form, write endpoints stay closed, visitor traffic is rate limited and stored data is deleted after `ResetHours`. Administrators sign in at `/#/login`. Whatever the mode, only administrators see credentials in channel definitions and alert rules; everyone else gets them redacted. [`deploy/demo`](deploy/demo) runs it behind Caddy with automatic HTTPS; details are in [docs/demo.md](docs/demo.md).
 
 ## If you know Mirth Connect
 
@@ -350,6 +355,7 @@ tests/Switchboard.Tests         Unit, pipeline, scripting and in-memory server t
 tools/Switchboard.Bench*        End-to-end MLLP benchmark and BenchmarkDotNet micro-benchmarks.
 samples/config                  Channels, templates and lookups that run out of the box.
 deploy/observability            Collector, Jaeger, Prometheus and Grafana for local tracing and dashboards.
+deploy/demo                     Docker Compose and Caddy setup for a public read-only demo.
 docs/                           Architecture, decision records, benchmarks, screenshots.
 ```
 

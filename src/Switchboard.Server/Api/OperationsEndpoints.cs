@@ -103,7 +103,7 @@ public static class OperationsEndpoints
         });
 
         // Download the messages a search matches: as an HL7 batch (raw content) or as JSON lines (everything stored).
-        api.MapGet("/messages/export", async (HttpContext http, ChannelEngine engine, MaskingPolicy masking, string? format, CancellationToken ct) =>
+        api.MapGet("/messages/export", async (HttpContext http, ChannelEngine engine, MaskingPolicy masking, DemoMode demo, string? format, CancellationToken ct) =>
         {
             var query = MessageFilter.FromQuery(http.Request.Query);
             var masked = masking.AppliesTo(http.User);
@@ -117,7 +117,7 @@ public static class OperationsEndpoints
             http.Response.ContentType = ndjson ? "application/x-ndjson; charset=utf-8" : "text/plain; charset=utf-8";
             http.Response.Headers.ContentDisposition = $"attachment; filename=\"messages-{DateTime.UtcNow:yyyyMMdd-HHmmss}.{(ndjson ? "ndjson" : "hl7")}\"";
             await using var writer = new StreamWriter(http.Response.Body, new UTF8Encoding(false));
-            await foreach (var summary in MessageFilter.AllAsync(engine.Store, query, ExportLimit, ct))
+            await foreach (var summary in MessageFilter.AllAsync(engine.Store, query, demo.ExportSize(http.User, ExportLimit), ct))
             {
                 var detail = await engine.Store.GetAsync(summary.Id, ct);
                 if (detail is null) continue;
@@ -161,9 +161,9 @@ public static class OperationsEndpoints
             return Results.Ok(new { reprocessed = done, skipped, failures });
         }).RequireAuthorization(Roles.CanOperate);
 
-        api.MapGet("/channels/{id}/export", (string id, ChannelRepository repo) =>
+        api.MapGet("/channels/{id}/export", (string id, ChannelRepository repo, ClaimsPrincipal user) =>
             repo.LoadText(id) is { } text
-                ? Results.File(Encoding.UTF8.GetBytes(text), "application/json", $"{id}.json")
+                ? Results.File(Encoding.UTF8.GetBytes(text.RedactJsonFor(user)), "application/json", $"{id}.json")
                 : Results.NotFound());
 
         api.MapPost("/channels/{id}/clone", async (string id, CloneRequest req, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
@@ -250,10 +250,12 @@ public static class OperationsEndpoints
     {
         var api = app.MapGroup("/api/alerts");
 
-        api.MapGet("", (AlertMonitor monitor, ChannelRepository repo, ConfigurationState state) => Results.Ok(new
+        // webhook actions carry URLs and headers (Authorization), so viewers get the rules redacted
+        api.MapGet("", (AlertMonitor monitor, ChannelRepository repo, ConfigurationState state, ClaimsPrincipal user,
+            Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json) => Results.Ok(new
         {
-            rules = monitor.Rules,
-            text = repo.LoadAlertsText() ?? AlertJson.Serialize(new AlertFile()),
+            rules = JsonSerializer.SerializeToNode(monitor.Rules, json.Value.SerializerOptions).RedactFor(user),
+            text = (repo.LoadAlertsText() ?? AlertJson.Serialize(new AlertFile())).RedactJsonFor(user),
             error = state.AlertsError,
             smtpConfigured = monitor.Mail.Host is not null,
             history = monitor.History,

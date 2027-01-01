@@ -1,0 +1,109 @@
+# Public read-only demo of Switchboard behind Caddy. Deployment steps are in README.md next to this file.
+#
+#   https profile: Caddy on ports 80 and 443 with automatic certificates for DEMO_DOMAIN
+#   http profile:  Caddy on DEMO_HTTP_PORT (default 8080), plain HTTP, for trying the stack on your own machine
+#
+# Switchboard itself publishes no port: only the proxy can reach it, which is what makes trusting its
+# X-Forwarded-For header (for per-visitor rate limits) safe.
+name: switchboard-demo
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-proxy: &proxy
+  image: caddy:2-alpine
+  restart: unless-stopped
+  volumes:
+    - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    - caddy-data:/data
+    - caddy-config:/config
+  depends_on:
+    switchboard:
+      condition: service_healthy
+  healthcheck:
+    # the admin API listens on localhost inside the container only
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+  security_opt:
+    - no-new-privileges:true
+  deploy:
+    resources:
+      limits:
+        cpus: "0.50"
+        memory: 128M
+  logging: *logging
+
+services:
+  switchboard:
+    image: ${SWITCHBOARD_IMAGE:-ghcr.io/ozcanblkn/switchboard:latest}
+    build:
+      context: ../..
+    restart: unless-stopped
+    environment:
+      Switchboard__Demo__Enabled: "true"
+      Switchboard__Demo__ResetHours: ${DEMO_RESET_HOURS:-24}
+      Switchboard__Demo__Banner: ${DEMO_BANNER:-Public demo with synthetic data. Changes are disabled.}
+      # optional fixed administrator; left empty, a first admin is generated into /data/initial-admin-password.txt
+      Switchboard__Users__0__Username: ${SWITCHBOARD_ADMIN_USER:-}
+      Switchboard__Users__0__PasswordHash: ${SWITCHBOARD_ADMIN_PASSWORD_HASH:-}
+      Switchboard__Users__0__Role: admin
+      # take the visitor address from Caddy's X-Forwarded-For and the scheme from X-Forwarded-Proto
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      TZ: UTC
+    volumes:
+      - ../../samples/config:/config:ro
+      - switchboard-data:/data
+      - switchboard-out:/app/out
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8080"
+    healthcheck:
+      # the runtime image has no curl or wget; bash can speak just enough HTTP
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+          pids: 256
+    logging: *logging
+
+  caddy:
+    <<: *proxy
+    profiles: ["https"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      # required for this profile; Caddy refuses to start without it
+      SITE_ADDRESS: ${DEMO_DOMAIN:-}
+
+  caddy-http:
+    <<: *proxy
+    profiles: ["http"]
+    ports:
+      - "${DEMO_HTTP_PORT:-8080}:80"
+    environment:
+      SITE_ADDRESS: ":80"
+
+volumes:
+  switchboard-data:
+  switchboard-out:
+  caddy-data:
+  caddy-config:

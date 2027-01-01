@@ -65,7 +65,8 @@ public sealed class HttpSourceConnector(string channelId, HttpSource settings, H
 
 public sealed class HttpDestinationConnector(HttpDestination settings, HttpClient http) : IDestinationConnector
 {
-    public string Endpoint => $"HTTP {settings.Method} {settings.Url}";
+    // written to logs, so a password in the URL must not leak
+    public string Endpoint => $"HTTP {settings.Method} {SecretRedactor.RedactUrl(settings.Url)}";
 
     public async Task<SendResult> SendAsync(OutboundMessage message, CancellationToken ct)
     {
