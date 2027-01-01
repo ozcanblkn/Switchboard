@@ -298,7 +298,7 @@ public sealed class MirthImportTests
         Assert.Equal(("sftp.north.example", 2222, "archiver"), (sftp.Connection.Host, sftp.Connection.Port, sftp.Connection.Username));
         Assert.Equal("${env:LAB_ARCHIVE_DEST_PARTNER_SFTP_PASSWORD}", sftp.Connection.Password);
         Assert.True(sftp.Connection.TrustAnyHostKey);
-        Assert.Equal("archive/lab", sftp.Directory);
+        Assert.Equal("/archive/lab", sftp.Directory);
         Assert.Equal("${messageId}.hl7", sftp.FileName);
 
         Finding(channel, FindingLevel.Manual, "destination 'Warehouse' (Database Writer)", "not supported; the destination was left out");
@@ -351,7 +351,7 @@ public sealed class MirthImportTests
         Assert.Equal("${env:SFTP_PICKUP_SOURCE_KEY_PASSWORD}", source.Connection.PrivateKeyPassphrase);
         Assert.Null(source.Connection.Password);
         Assert.False(source.Connection.TrustAnyHostKey);
-        Assert.Equal(("outgoing", "/outgoing/done", 60, 0), (source.Directory, source.MoveTo, source.PollSeconds, source.MinAgeSeconds));
+        Assert.Equal(("/outgoing", "/outgoing/done", 60, 0), (source.Directory, source.MoveTo, source.PollSeconds, source.MinAgeSeconds));
         Assert.Equal("*", source.Pattern);
 
         Finding(channel, FindingLevel.Manual, "source (File Reader)", "is a regular expression");
@@ -551,6 +551,29 @@ public sealed class MirthImportTests
         Assert.Equal(("Facility", "MSH-4.1", "-MAIN", ""), (replace.Name, replace.Field, replace.Pattern, replace.Replacement));
         var computed = Assert.IsType<ScriptStep>(transformer[2]);
         Assert.Equal("var value = formatSsn($('ssn'));\nif (value === undefined || value === null || String(value) === '') value = '000';\nmsg.set('PID-19', value);", computed.Code);
+    }
+
+    [Theory]
+    [InlineData("sftp.north.example/home/north/out", "sftp.north.example", 22, "/home/north/out")]
+    [InlineData("sftp.north.example:2022/", "sftp.north.example", 2022, "/")]
+    [InlineData("sftp.north.example", "sftp.north.example", 22, ".")]
+    public void Sftp_paths_are_absolute_like_the_uri_mirth_builds(string address, string host, int port, string directory)
+    {
+        var destination = $"""
+            <connector>
+              <metaDataId>1</metaDataId><name>Partner</name>
+              <properties>
+                <destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties>
+                <scheme>SFTP</scheme>
+                <schemeProperties><hostKeyChecking>no</hostKeyChecking></schemeProperties>
+                <host>{address}</host><username>north</username>
+              </properties>
+              <transportName>File Writer</transportName>
+            </connector>
+            """;
+        var sftp = Assert.IsType<SftpDestination>(One(Channel("Remote", "Channel Reader", "", destination)).Definition!.Destinations.Single());
+
+        Assert.Equal((host, port, directory), (sftp.Connection.Host, sftp.Connection.Port, sftp.Directory));
     }
 
     [Fact]

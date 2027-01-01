@@ -445,12 +445,12 @@ internal sealed partial class MirthChannelConverter
 
     private (SftpConnection Connection, string Directory) Sftp(XElement? props, string suffix, string element)
     {
-        // the File connector keeps host, port and path in one "host:port/path" field for remote schemes
+        // the File connector keeps host, port and path in one "host:port/path" field for remote schemes. Mirth reads it
+        // as the URI sftp://host:port/path, so the path is absolute: "host/outgoing" means /outgoing, not ~/outgoing
         var address = Text(props, "host") ?? "";
         var slash = address.IndexOf('/', StringComparison.Ordinal);
         var hostPort = slash >= 0 ? address[..slash] : address;
-        var directory = slash >= 0 ? address[(slash + 1)..] : ".";
-        if (directory.Length == 0) directory = ".";
+        var directory = slash >= 0 ? address[slash..] : ".";
         var host = hostPort;
         var port = 22;
         if (hostPort.LastIndexOf(':') is var colon and > 0 && int.TryParse(hostPort[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var p))

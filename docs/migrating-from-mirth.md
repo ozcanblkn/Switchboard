@@ -77,7 +77,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | TCP Listener, MLLP mode | `mllp`: host, port, encoding, connection limit, idle timeout |
 | HTTP Listener | `http`: the context path becomes `path` (served at `/in/{path}` on Switchboard's port), response content type |
 | File Reader, local | `file`: directory, filter, poll interval, minimum file age, move-to directory, error directory, batch splitting, encoding |
-| File Reader, SFTP | `sftp`: host, port and directory from the host field, user, key file, filter, poll interval, move-to directory |
+| File Reader, SFTP | `sftp`: host, port and directory from the host field (`host:port/path`; the path is absolute, as in Mirth), user, key file, filter, poll interval, move-to directory |
 | Database Reader | `database`: driver and connection string from the JDBC URL, query, poll interval; the update statement becomes `afterRead` with `${column}` turned into `@column` |
 | Channel Reader | `channel` |
 | JavaScript Reader | `script`, with the poll interval |
