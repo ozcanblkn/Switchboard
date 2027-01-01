@@ -14,7 +14,9 @@ async function api(path, options = {}) {
   const text = await res.text();
   const data = text ? (() => { try { return JSON.parse(text); } catch { return text; } })() : null;
   if (!res.ok) {
-    const detail = data?.errors ? Object.values(data.errors).flat().join('\n') : data?.detail ?? data?.title ?? res.statusText;
+    // rate limit rejections have no body, and the bare status text reads like an error in the app
+    const detail = res.status === 429 ? 'Too many requests. Wait a minute and try again.'
+      : data?.errors ? Object.values(data.errors).flat().join('\n') : data?.detail ?? data?.title ?? res.statusText;
     const err = new Error(detail || `HTTP ${res.status}`);
     err.status = res.status;
     err.data = data;
