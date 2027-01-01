@@ -228,6 +228,9 @@ public sealed class DemoModeTests
     // Routes that accept a write verb but change nothing on the server.
     private static readonly string[] HarmlessWrites = ["/api/auth/login", "/api/auth/logout", "/api/channels/validate"];
 
+    // Routes any signed-in user may call for their own account; they refuse the demo visitor themselves.
+    private static readonly string[] SelfService = ["/api/auth/password"];
+
     [Fact]
     public async Task Every_mutating_endpoint_requires_an_operator_or_administrator()
     {
@@ -247,7 +250,7 @@ public sealed class DemoModeTests
         foreach (var (endpoint, route, methods) in writes)
         {
             var policies = endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>().Select(a => a.Policy).ToList();
-            Assert.True(policies.Contains(Roles.CanOperate) || policies.Contains(Roles.CanAdminister), $"{route} can be called by viewers");
+            Assert.True(SelfService.Contains(route) || policies.Contains(Roles.CanOperate) || policies.Contains(Roles.CanAdminister), $"{route} can be called by viewers");
 
             var url = Regex.Replace(route, @"\{[^}]+\}", "1");
             foreach (var method in methods.Where(m => m is not ("GET" or "HEAD")))

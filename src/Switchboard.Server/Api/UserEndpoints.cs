@@ -43,6 +43,8 @@ public static class UserEndpoints
 
         auth.MapPost("/password", (ChangePasswordRequest req, UserDirectory users, ClaimsPrincipal user, HttpContext http) =>
         {
+            if (DemoMode.IsVisitor(user))
+                return Task.FromResult(Results.Problem("Changes are disabled on the public demo.", statusCode: 403));
             if (Sessions.SourceOf(user) != Sessions.Local)
                 return Task.FromResult(Results.Problem("Only users stored by Switchboard can change their password here.", statusCode: 409));
             var name = user.Identity!.Name!;
