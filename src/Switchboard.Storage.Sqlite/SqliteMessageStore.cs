@@ -1,0 +1,564 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Switchboard.Scripting;
+
+namespace Switchboard.Storage.Sqlite;
+
+/// <summary>
+/// SQLite message store (WAL mode). One writer at a time, serialised in-process so writers queue on a semaphore
+/// instead of spinning on SQLITE_BUSY; readers run concurrently. Content is full-text indexed with FTS5, so the
+/// message browser can find a patient name or an MRN across millions of messages.
+/// </summary>
+public sealed class SqliteMessageStore : IMessageStore, IDisposable
+{
+    private const int SchemaVersion = 1;
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly string _connectionString;
+    private readonly SemaphoreSlim _write = new(1, 1);
+
+    public SqliteMessageStore(string path)
+    {
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (dir is not null) Directory.CreateDirectory(dir);
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Private,
+            Pooling = true,
+            DefaultTimeout = 30,
+        }.ToString();
+    }
+
+    public async Task InitializeAsync(CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await ExecAsync(c, "PRAGMA journal_mode = WAL;", ct).ConfigureAwait(false);
+        var version = Convert.ToInt32(await ScalarAsync(c, "PRAGMA user_version;", ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+        if (version >= SchemaVersion) return;
+        await ExecAsync(c, """
+            CREATE TABLE IF NOT EXISTS messages (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id      TEXT    NOT NULL,
+                received_at     INTEGER NOT NULL,
+                status          TEXT    NOT NULL,
+                source_status   TEXT    NOT NULL,
+                summary         TEXT,
+                correlation_id  TEXT,
+                raw             TEXT,
+                transformed     TEXT,
+                response        TEXT,
+                error           TEXT,
+                filter_reason   TEXT,
+                source_map      TEXT,
+                channel_map     TEXT,
+                log             TEXT,
+                processing_ms   REAL    NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS ix_messages_channel ON messages (channel_id, id DESC);
+            CREATE INDEX IF NOT EXISTS ix_messages_status ON messages (channel_id, status);
+            CREATE INDEX IF NOT EXISTS ix_messages_correlation ON messages (correlation_id) WHERE correlation_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS ix_messages_received ON messages (received_at);
+
+            CREATE TABLE IF NOT EXISTS destinations (
+                message_id      INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+                idx             INTEGER NOT NULL,
+                channel_id      TEXT    NOT NULL,
+                name            TEXT    NOT NULL,
+                status          TEXT    NOT NULL,
+                encoded         TEXT,
+                response        TEXT,
+                error           TEXT,
+                filter_reason   TEXT,
+                attempts        INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at INTEGER,
+                sent_at         INTEGER,
+                updated_at      INTEGER NOT NULL,
+                channel_map     TEXT,
+                PRIMARY KEY (message_id, idx)
+            );
+            CREATE INDEX IF NOT EXISTS ix_destinations_queue ON destinations (channel_id, name, message_id) WHERE status = 'Queued';
+            CREATE INDEX IF NOT EXISTS ix_destinations_status ON destinations (channel_id, name, status);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS message_text USING fts5 (
+                raw, transformed, content = 'messages', content_rowid = 'id', tokenize = 'unicode61 remove_diacritics 2'
+            );
+            CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+                INSERT INTO message_text (rowid, raw, transformed) VALUES (new.id, new.raw, new.transformed);
+            END;
+            CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+                INSERT INTO message_text (message_text, rowid, raw, transformed) VALUES ('delete', old.id, old.raw, old.transformed);
+            END;
+            CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF raw, transformed ON messages BEGIN
+                INSERT INTO message_text (message_text, rowid, raw, transformed) VALUES ('delete', old.id, old.raw, old.transformed);
+                INSERT INTO message_text (rowid, raw, transformed) VALUES (new.id, new.raw, new.transformed);
+            END;
+
+            CREATE TABLE IF NOT EXISTS events (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                at          INTEGER NOT NULL,
+                level       TEXT    NOT NULL,
+                channel_id  TEXT,
+                text        TEXT    NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_events_channel ON events (channel_id, id DESC);
+            """, ct).ConfigureAwait(false);
+        await ExecAsync(c, $"PRAGMA user_version = {SchemaVersion};", ct).ConfigureAwait(false);
+    }
+
+    public Task<long> InsertAsync(NewMessage m, CancellationToken ct) => WriteAsync(async c =>
+    {
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO messages (channel_id, received_at, status, source_status, raw, source_map)
+            VALUES ($channel, $at, 'Received', 'Received', $raw, $map)
+            RETURNING id;
+            """;
+        cmd.Parameters.AddWithValue("$channel", m.ChannelId);
+        cmd.Parameters.AddWithValue("$at", m.ReceivedAt.ToUnixTimeMilliseconds());
+        cmd.Parameters.AddWithValue("$raw", m.StoreContent ? m.Raw : DBNull.Value);
+        cmd.Parameters.AddWithValue("$map", ToJson(m.SourceMap));
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+    }, ct);
+
+    public async Task<IReadOnlyList<PendingMessage>> UnprocessedAsync(string channelId, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id, received_at, raw, source_map FROM messages WHERE channel_id = $c AND source_status = 'Received' AND raw IS NOT NULL ORDER BY id;";
+        cmd.Parameters.AddWithValue("$c", channelId);
+        var list = new List<PendingMessage>();
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            list.Add(new PendingMessage(r.GetInt64(0), FromMs(r.GetInt64(1)), r.GetString(2), FromJson(r.IsDBNull(3) ? null : r.GetString(3))));
+        return list;
+    }
+
+    public Task CompleteSourceAsync(long id, SourceResult s, bool storeContent, CancellationToken ct) => WriteAsync(async c =>
+    {
+        await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using (var cmd = c.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE messages SET source_status = $status, summary = $summary, correlation_id = $corr, transformed = $transformed,
+                    response = $response, error = $error, filter_reason = $filter, channel_map = $cmap, log = $log, processing_ms = $ms
+                WHERE id = $id;
+                """;
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.Parameters.AddWithValue("$status", s.Status.ToString());
+            cmd.Parameters.AddWithValue("$summary", (object?)s.Summary ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$corr", (object?)s.CorrelationId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$transformed", storeContent ? (object?)s.Transformed ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$response", storeContent ? (object?)s.Response ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$error", (object?)s.Error ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$filter", (object?)s.FilterReason ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$cmap", s.ChannelMap is null ? DBNull.Value : ToJson(s.ChannelMap));
+            cmd.Parameters.AddWithValue("$log", s.Log is null || s.Log.Count == 0 ? DBNull.Value : JsonSerializer.Serialize(s.Log, Json));
+            cmd.Parameters.AddWithValue("$ms", s.ProcessingMs);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        if (!storeContent)
+        {
+            await using var clear = c.CreateCommand();
+            clear.Transaction = tx;
+            clear.CommandText = "UPDATE messages SET raw = NULL WHERE id = $id AND raw IS NOT NULL;";
+            clear.Parameters.AddWithValue("$id", id);
+            await clear.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        await RecomputeStatusAsync(c, tx, id, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return 0;
+    }, ct);
+
+    public Task SaveDestinationAsync(DestinationRecord d, bool storeContent, CancellationToken ct) => WriteAsync(async c =>
+    {
+        // queued content must be kept whatever the storage policy says: it is what will be sent
+        var keep = storeContent || d.Status == MessageStatus.Queued;
+        await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using (var cmd = c.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO destinations (message_id, idx, channel_id, name, status, encoded, response, error, filter_reason, attempts,
+                                          next_attempt_at, sent_at, updated_at, channel_map)
+                VALUES ($m, $i, $c, $n, $s, $enc, $resp, $err, $filter, $att, $next, $sent, $upd, $cmap)
+                ON CONFLICT (message_id, idx) DO UPDATE SET
+                    status = excluded.status, encoded = excluded.encoded, response = excluded.response, error = excluded.error,
+                    filter_reason = excluded.filter_reason, attempts = excluded.attempts, next_attempt_at = excluded.next_attempt_at,
+                    sent_at = excluded.sent_at, updated_at = excluded.updated_at, channel_map = excluded.channel_map;
+                """;
+            cmd.Parameters.AddWithValue("$m", d.MessageId);
+            cmd.Parameters.AddWithValue("$i", d.Index);
+            cmd.Parameters.AddWithValue("$c", d.ChannelId);
+            cmd.Parameters.AddWithValue("$n", d.Name);
+            cmd.Parameters.AddWithValue("$s", d.Status.ToString());
+            cmd.Parameters.AddWithValue("$enc", keep ? (object?)d.Encoded ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$resp", keep ? (object?)d.Response ?? DBNull.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$err", (object?)d.Error ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$filter", (object?)d.FilterReason ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$att", d.Attempts);
+            cmd.Parameters.AddWithValue("$next", d.NextAttemptAt is { } n ? n.ToUnixTimeMilliseconds() : DBNull.Value);
+            cmd.Parameters.AddWithValue("$sent", d.SentAt is { } s ? s.ToUnixTimeMilliseconds() : DBNull.Value);
+            cmd.Parameters.AddWithValue("$upd", d.UpdatedAt.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$cmap", d.Status == MessageStatus.Queued && d.ChannelMap is not null ? ToJson(d.ChannelMap) : DBNull.Value);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        await RecomputeStatusAsync(c, tx, d.MessageId, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return 0;
+    }, ct);
+
+    /// <summary>A message's status summarises its source and destinations: any error wins, then anything queued.</summary>
+    private static async Task RecomputeStatusAsync(SqliteConnection c, SqliteTransaction tx, long id, CancellationToken ct)
+    {
+        await using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            UPDATE messages SET status = CASE
+                WHEN source_status IN ('Error', 'Filtered', 'Received') THEN source_status
+                WHEN EXISTS (SELECT 1 FROM destinations WHERE message_id = $id AND status = 'Error') THEN 'Error'
+                WHEN EXISTS (SELECT 1 FROM destinations WHERE message_id = $id AND status = 'Queued') THEN 'Queued'
+                WHEN EXISTS (SELECT 1 FROM destinations WHERE message_id = $id AND status = 'Sent') THEN 'Sent'
+                WHEN EXISTS (SELECT 1 FROM destinations WHERE message_id = $id) THEN 'Filtered'
+                ELSE source_status END
+            WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<DestinationRecord?> NextQueuedAsync(string channelId, string destination, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = $"SELECT {DestinationColumns} FROM destinations WHERE channel_id = $c AND name = $n AND status = 'Queued' ORDER BY message_id LIMIT 1;";
+        cmd.Parameters.AddWithValue("$c", channelId);
+        cmd.Parameters.AddWithValue("$n", destination);
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        return await r.ReadAsync(ct).ConfigureAwait(false) ? ReadDestination(r) : null;
+    }
+
+    public async Task<int> QueueDepthAsync(string channelId, string destination, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM destinations WHERE channel_id = $c AND name = $n AND status = 'Queued';";
+        cmd.Parameters.AddWithValue("$c", channelId);
+        cmd.Parameters.AddWithValue("$n", destination);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+    }
+
+    public Task<int> ClearQueueAsync(string channelId, string destination, string reason, CancellationToken ct) => WriteAsync(async c =>
+    {
+        await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(ct).ConfigureAwait(false);
+        var ids = new List<long>();
+        await using (var select = c.CreateCommand())
+        {
+            select.Transaction = tx;
+            select.CommandText = "SELECT message_id FROM destinations WHERE channel_id = $c AND name = $n AND status = 'Queued';";
+            select.Parameters.AddWithValue("$c", channelId);
+            select.Parameters.AddWithValue("$n", destination);
+            await using var r = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await r.ReadAsync(ct).ConfigureAwait(false)) ids.Add(r.GetInt64(0));
+        }
+        await using (var update = c.CreateCommand())
+        {
+            update.Transaction = tx;
+            update.CommandText = "UPDATE destinations SET status = 'Error', error = $reason, next_attempt_at = NULL, updated_at = $now WHERE channel_id = $c AND name = $n AND status = 'Queued';";
+            update.Parameters.AddWithValue("$c", channelId);
+            update.Parameters.AddWithValue("$n", destination);
+            update.Parameters.AddWithValue("$reason", reason);
+            update.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        foreach (var id in ids) await RecomputeStatusAsync(c, tx, id, ct).ConfigureAwait(false);
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return ids.Count;
+    }, ct);
+
+    public async Task<MessagePage> SearchAsync(MessageQuery q, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        var where = new List<string>();
+        if (q.ChannelId is not null) { where.Add("m.channel_id = $channel"); cmd.Parameters.AddWithValue("$channel", q.ChannelId); }
+        if (q.Status is not null) { where.Add("m.status = $status"); cmd.Parameters.AddWithValue("$status", q.Status.Value.ToString()); }
+        if (q.CorrelationId is not null) { where.Add("m.correlation_id = $corr"); cmd.Parameters.AddWithValue("$corr", q.CorrelationId); }
+        if (q.From is not null) { where.Add("m.received_at >= $from"); cmd.Parameters.AddWithValue("$from", q.From.Value.ToUnixTimeMilliseconds()); }
+        if (q.To is not null) { where.Add("m.received_at < $to"); cmd.Parameters.AddWithValue("$to", q.To.Value.ToUnixTimeMilliseconds()); }
+        if (q.Before is not null) { where.Add("m.id < $before"); cmd.Parameters.AddWithValue("$before", q.Before.Value); }
+        if (FtsQuery(q.Text) is { } fts)
+        {
+            where.Add("m.id IN (SELECT rowid FROM message_text WHERE message_text MATCH $text)");
+            cmd.Parameters.AddWithValue("$text", fts);
+        }
+        var limit = Math.Clamp(q.Limit, 1, 500);
+        cmd.CommandText = $"""
+            SELECT m.id, m.channel_id, m.received_at, m.status, m.summary, m.correlation_id, m.error, m.processing_ms
+            FROM messages m {(where.Count > 0 ? "WHERE " + string.Join(" AND ", where) : "")}
+            ORDER BY m.id DESC LIMIT {limit + 1};
+            """;
+        var rows = new List<(long Id, string Channel, long At, string Status, string? Summary, string? Corr, string? Error, double Ms)>();
+        await using (var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+                rows.Add((r.GetInt64(0), r.GetString(1), r.GetInt64(2), r.GetString(3), Str(r, 4), Str(r, 5), Str(r, 6), r.GetDouble(7)));
+        }
+        var more = rows.Count > limit;
+        if (more) rows.RemoveAt(rows.Count - 1);
+        var destinations = await DestinationSummariesAsync(c, rows.Select(r => r.Id).ToList(), ct).ConfigureAwait(false);
+        var items = rows.Select(r => new MessageSummary(r.Id, r.Channel, FromMs(r.At), Enum.Parse<MessageStatus>(r.Status), r.Summary, r.Corr, r.Error, r.Ms,
+            destinations.GetValueOrDefault(r.Id) ?? [])).ToList();
+        return new MessagePage(items, more ? items[^1].Id : null);
+    }
+
+    private static async Task<Dictionary<long, List<DestinationSummary>>> DestinationSummariesAsync(SqliteConnection c, List<long> ids, CancellationToken ct)
+    {
+        var result = new Dictionary<long, List<DestinationSummary>>();
+        if (ids.Count == 0) return result;
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = $"SELECT message_id, name, status, attempts FROM destinations WHERE message_id IN ({string.Join(',', ids)}) ORDER BY message_id, idx;";
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+        {
+            var id = r.GetInt64(0);
+            if (!result.TryGetValue(id, out var list)) result[id] = list = [];
+            list.Add(new DestinationSummary(r.GetString(1), Enum.Parse<MessageStatus>(r.GetString(2)), r.GetInt32(3)));
+        }
+        return result;
+    }
+
+    public async Task<MessageDetail?> GetAsync(long id, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT id, channel_id, received_at, status, summary, correlation_id, error, processing_ms,
+                   raw, transformed, response, filter_reason, source_map, channel_map, log
+            FROM messages WHERE id = $id;
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        MessageSummary summary;
+        string? raw, transformed, response, filter, sourceMap, channelMap, log;
+        await using (var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            if (!await r.ReadAsync(ct).ConfigureAwait(false)) return null;
+            summary = new MessageSummary(r.GetInt64(0), r.GetString(1), FromMs(r.GetInt64(2)), Enum.Parse<MessageStatus>(r.GetString(3)),
+                Str(r, 4), Str(r, 5), Str(r, 6), r.GetDouble(7), []);
+            (raw, transformed, response, filter, sourceMap, channelMap, log) = (Str(r, 8), Str(r, 9), Str(r, 10), Str(r, 11), Str(r, 12), Str(r, 13), Str(r, 14));
+        }
+        var destinations = new List<DestinationRecord>();
+        await using (var d = c.CreateCommand())
+        {
+            d.CommandText = $"SELECT {DestinationColumns} FROM destinations WHERE message_id = $id ORDER BY idx;";
+            d.Parameters.AddWithValue("$id", id);
+            await using var r = await d.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await r.ReadAsync(ct).ConfigureAwait(false)) destinations.Add(ReadDestination(r));
+        }
+        summary = summary with { Destinations = [.. destinations.Select(x => new DestinationSummary(x.Name, x.Status, x.Attempts))] };
+        var entries = log is null ? [] : JsonSerializer.Deserialize<List<ScriptLogEntry>>(log, Json) ?? [];
+        return new MessageDetail(summary, raw, transformed, response, filter, FromJson(sourceMap), FromJson(channelMap), entries, destinations);
+    }
+
+    public async Task<IReadOnlyDictionary<string, ChannelStatistics>> StatisticsAsync(CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        var stats = new Dictionary<string, ChannelStatistics>(StringComparer.Ordinal);
+        await using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT channel_id, COUNT(*), SUM(status = 'Filtered'), SUM(status = 'Sent'), SUM(status = 'Error'), MAX(received_at)
+                FROM messages GROUP BY channel_id;
+                """;
+            await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+                stats[r.GetString(0)] = new ChannelStatistics(r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), 0, r.GetInt64(4), FromMs(r.GetInt64(5)));
+        }
+        await using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "SELECT channel_id, COUNT(*) FROM destinations WHERE status = 'Queued' GROUP BY channel_id;";
+            await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+                if (stats.TryGetValue(r.GetString(0), out var s)) stats[r.GetString(0)] = s with { Queued = r.GetInt64(1) };
+        }
+        return stats;
+    }
+
+    public async Task<IReadOnlyDictionary<string, DestinationStatistics>> DestinationStatisticsAsync(string channelId, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            SELECT name, SUM(status = 'Sent'), SUM(status = 'Filtered'), SUM(status = 'Queued'), SUM(status = 'Error')
+            FROM destinations WHERE channel_id = $c GROUP BY name;
+            """;
+        cmd.Parameters.AddWithValue("$c", channelId);
+        var result = new Dictionary<string, DestinationStatistics>(StringComparer.Ordinal);
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            result[r.GetString(0)] = new DestinationStatistics(r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4));
+        return result;
+    }
+
+    /// <summary>Deletes old messages in batches, so pruning never holds the write lock for long.
+    /// Messages with a destination still queued are never pruned.</summary>
+    public async Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, CancellationToken ct)
+    {
+        var total = 0;
+        while (true)
+        {
+            var deleted = await WriteAsync(async c =>
+            {
+                await using var cmd = c.CreateCommand();
+                cmd.CommandText = """
+                    DELETE FROM messages WHERE id IN (
+                        SELECT id FROM messages m
+                        WHERE m.channel_id = $c AND m.received_at < $t
+                          AND NOT EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND d.status = 'Queued')
+                        LIMIT 2000);
+                    """;
+                cmd.Parameters.AddWithValue("$c", channelId);
+                cmd.Parameters.AddWithValue("$t", olderThan.ToUnixTimeMilliseconds());
+                return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false);
+            total += deleted;
+            if (deleted < 2000) return total;
+        }
+    }
+
+    public Task AddEventAsync(string level, string? channelId, string text, CancellationToken ct) => WriteAsync(async c =>
+    {
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = "INSERT INTO events (at, level, channel_id, text) VALUES ($at, $l, $c, $t);";
+        cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        cmd.Parameters.AddWithValue("$l", level);
+        cmd.Parameters.AddWithValue("$c", (object?)channelId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$t", text);
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }, ct);
+
+    public async Task<IReadOnlyList<EngineEvent>> EventsAsync(string? channelId, int limit, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = $"SELECT id, at, level, channel_id, text FROM events {(channelId is null ? "" : "WHERE channel_id = $c")} ORDER BY id DESC LIMIT {Math.Clamp(limit, 1, 1000)};";
+        if (channelId is not null) cmd.Parameters.AddWithValue("$c", channelId);
+        var list = new List<EngineEvent>();
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            list.Add(new EngineEvent(r.GetInt64(0), FromMs(r.GetInt64(1)), r.GetString(2), Str(r, 3), r.GetString(4)));
+        return list;
+    }
+
+    private const string DestinationColumns =
+        "message_id, idx, channel_id, name, status, encoded, response, error, filter_reason, attempts, next_attempt_at, sent_at, updated_at, channel_map";
+
+    private static DestinationRecord ReadDestination(SqliteDataReader r) => new()
+    {
+        MessageId = r.GetInt64(0),
+        Index = r.GetInt32(1),
+        ChannelId = r.GetString(2),
+        Name = r.GetString(3),
+        Status = Enum.Parse<MessageStatus>(r.GetString(4)),
+        Encoded = Str(r, 5),
+        Response = Str(r, 6),
+        Error = Str(r, 7),
+        FilterReason = Str(r, 8),
+        Attempts = r.GetInt32(9),
+        NextAttemptAt = r.IsDBNull(10) ? null : FromMs(r.GetInt64(10)),
+        SentAt = r.IsDBNull(11) ? null : FromMs(r.GetInt64(11)),
+        UpdatedAt = FromMs(r.GetInt64(12)),
+        ChannelMap = r.IsDBNull(13) ? null : FromJson(r.GetString(13)),
+    };
+
+    /// <summary>Turns free text into a safe FTS5 query: every word must match, as a prefix. Quotes stop users from
+    /// injecting FTS syntax (NEAR, column filters) by accident.</summary>
+    private static string? FtsQuery(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var terms = text.Split([' ', '\t', '|', '^', '~', '&'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => t.Replace("\"", "", StringComparison.Ordinal))
+            .Where(t => t.Length > 0)
+            .Select(t => $"\"{t}\"*");
+        var q = string.Join(' ', terms);
+        return q.Length == 0 ? null : q;
+    }
+
+    private async Task<T> WriteAsync<T>(Func<SqliteConnection, Task<T>> work, CancellationToken ct)
+    {
+        await _write.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await using var c = await OpenAsync(ct).ConfigureAwait(false);
+            return await work(c).ConfigureAwait(false);
+        }
+        finally
+        {
+            _write.Release();
+        }
+    }
+
+    private async Task<SqliteConnection> OpenAsync(CancellationToken ct)
+    {
+        var c = new SqliteConnection(_connectionString);
+        await c.OpenAsync(ct).ConfigureAwait(false);
+        await ExecAsync(c, "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 10000;", ct).ConfigureAwait(false);
+        return c;
+    }
+
+    private static async Task ExecAsync(SqliteConnection c, string sql, CancellationToken ct)
+    {
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task<object?> ScalarAsync(SqliteConnection c, string sql, CancellationToken ct)
+    {
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+    }
+
+    private static string? Str(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
+
+    private static DateTimeOffset FromMs(long ms) => DateTimeOffset.FromUnixTimeMilliseconds(ms);
+
+    private static string ToJson(IReadOnlyDictionary<string, object?> map)
+    {
+        try
+        {
+            return JsonSerializer.Serialize(map, Json);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
+        {
+            // a script put something unserialisable in a map: keep the text form rather than fail the message
+            var sb = new StringBuilder("{");
+            sb.AppendJoin(',', map.Select(kv => $"{JsonSerializer.Serialize(kv.Key)}:{JsonSerializer.Serialize(Convert.ToString(kv.Value, CultureInfo.InvariantCulture))}"));
+            return sb.Append('}').ToString();
+        }
+    }
+
+    private static Dictionary<string, object?> FromJson(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return [];
+        var doc = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json, Json) ?? [];
+        return doc.ToDictionary(kv => kv.Key, kv => (object?)(kv.Value.ValueKind switch
+        {
+            JsonValueKind.String => kv.Value.GetString(),
+            JsonValueKind.Number => kv.Value.TryGetInt64(out var l) ? l : (object)kv.Value.GetDouble(),
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Null or JsonValueKind.Undefined => null,
+            _ => kv.Value.GetRawText(),
+        }));
+    }
+
+    // The write semaphore is deliberately not disposed: channels flush their last events while the
+    // host shuts down, and the container may dispose the store first. SemaphoreSlim holds no handle
+    // unless AvailableWaitHandle is used.
+    public void Dispose() => SqliteConnection.ClearPool(new SqliteConnection(_connectionString));
+}
