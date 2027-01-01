@@ -235,6 +235,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             throw;
         }
 
+        if (span is null && !SwitchboardTelemetry.ProcessingDuration.Enabled) return result;
         var status = result.Status.ToString().ToLowerInvariant();
         SwitchboardTelemetry.ProcessingDuration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds,
             SwitchboardTelemetry.Channel(Definition.Id), new KeyValuePair<string, object?>(SwitchboardTelemetry.Tags.Status, status));

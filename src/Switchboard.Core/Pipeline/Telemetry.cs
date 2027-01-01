@@ -92,7 +92,8 @@ public static class SwitchboardTelemetry
         {
             foreach (var channel in engine.Channels)
             {
-                foreach (var destination in channel.Destinations)
+                // a copy: stopping a channel clears its live list, which would fail the whole collection mid-loop
+                foreach (var destination in channel.Destinations.ToArray())
                 {
                     try
                     {
