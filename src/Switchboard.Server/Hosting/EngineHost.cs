@@ -29,9 +29,16 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
 {
     private readonly SemaphoreSlim _sync = new(1, 1);
 
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        // The API reads the store as soon as the server accepts requests, and ExecuteAsync runs concurrently with
+        // that. Create the schema first so an early request never meets an empty database.
+        await engine.Store.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await base.StartAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        await engine.Store.InitializeAsync(ct).ConfigureAwait(false);
         repository.EnsureCreated();
         await SyncAsync(ct).ConfigureAwait(false);
         await engine.Store.AddEventAsync("info", null, $"Engine started with {engine.Channels.Count} channels", ct).ConfigureAwait(false);
