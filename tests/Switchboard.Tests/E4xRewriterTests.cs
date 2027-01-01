@@ -50,6 +50,31 @@ public sealed class E4xRewriterTests
     }
 
     [Fact]
+    public void Dot_access_to_segments_is_rewritten_like_brackets_and_flagged_when_it_cannot_be()
+    {
+        var result = E4xRewriter.Rewrite(
+            """
+            var family = msg.PID['PID.5']['PID.5.1'].toString();
+            msg.PV1['PV1.3']['PV1.3.1'] = 'ICU';
+            var n = msg.OBX.length();
+            var pid = msg.PID;
+            var ok = msg.get('PID-3.1');
+            """);
+
+        Assert.Equal(
+            """
+            var family = msg.get('PID-5.1');
+            msg.set('PV1-3.1', 'ICU');
+            var n = msg.count('OBX');
+            var pid = msg.PID;
+            var ok = msg.get('PID-3.1');
+            """.ReplaceLineEndings("\n"), result.Code);
+        Assert.Equal(3, result.Rewrites);
+        Assert.Equal([4], result.E4xLines.Select(l => l.Line));
+        Assert.Equal("PID-5.1", E4xRewriter.ToPath("msg.PID['PID.5']['PID.5.1'].toString()"));
+    }
+
+    [Fact]
     public void Map_shortcuts_become_map_calls()
     {
         var result = E4xRewriter.Rewrite("$c('mrn', $('x')); var w = $gc(\"ward\"); $g('n', 1); $r('emr', r); var s = $s('remoteAddress'); var id = UUIDGenerator.getUUID();");

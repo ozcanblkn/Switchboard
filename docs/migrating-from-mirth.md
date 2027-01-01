@@ -148,6 +148,7 @@ Mirth scripts usually read HL7 through E4X, which Switchboard does not have. The
 | Mirth | Switchboard |
 |---|---|
 | `msg['PID']['PID.5']['PID.5.1'].toString()` | `msg.get('PID-5.1')` |
+| `msg.PID['PID.5']['PID.5.1'].toString()` (dot access to the segment) | `msg.get('PID-5.1')`, and the same for assignments and `.length()` |
 | `msg['PID']['PID.8'] = 'F';` on one line | `msg.set('PID-8', 'F');` |
 | `msg['OBX'][i]['OBX.5']['OBX.5.1'].toString()` | `msg.get('OBX[' + (i + 1) + ']-5.1')` |
 | `msg['OBX'].length()` | `msg.count('OBX')` |

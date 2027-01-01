@@ -27,7 +27,7 @@ public sealed record ScriptRewrite
 /// <remarks>
 /// Rewritten:
 /// <list type="bullet">
-/// <item><c>msg['PID']['PID.3']['PID.3.1'].toString()</c> becomes <c>msg.get('PID-3.1')</c>;</item>
+/// <item><c>msg['PID']['PID.3']['PID.3.1'].toString()</c> becomes <c>msg.get('PID-3.1')</c>, and <c>msg.PID['PID.3']</c> is read the same way;</item>
 /// <item><c>msg['PID']['PID.8'] = 'F';</c> (a whole statement on one line) becomes <c>msg.set('PID-8', 'F');</c>;</item>
 /// <item>segment and repetition indexes, literal or a variable: <c>msg['OBX'][i]['OBX.5']</c> addresses <c>'OBX[' + (i + 1) + ']-5'</c>;</item>
 /// <item><c>msg['OBX'].length()</c> becomes <c>msg.count('OBX')</c>;</item>
@@ -40,9 +40,10 @@ public static partial class E4xRewriter
 {
     private const string Ident = @"[A-Za-z_$][\w$]*";
 
-    // msg['SEG'][i]['SEG.n'][r]['SEG.n.m']['SEG.n.m.s'], quotes either kind, indexes optional
+    // msg['SEG'][i]['SEG.n'][r]['SEG.n.m']['SEG.n.m.s'], quotes either kind, indexes optional; msg.SEG is the same
+    // E4X property access as msg['SEG'] (the field names hold a dot, so they are always in brackets)
     private const string Reference =
-        @"\bmsg\s*\[\s*(?<q>['""])(?<seg>[A-Z][A-Z0-9]{2})\k<q>\s*\]" +
+        @"\bmsg\s*(?:\[\s*(?<q>['""])(?<seg>[A-Z][A-Z0-9]{2})\k<q>\s*\]|\.\s*(?<seg>[A-Z][A-Z0-9]{2})\b)" +
         @"(?:\s*\[\s*(?<segIdx>\d+|" + Ident + @")\s*\])?" +
         @"(?:\s*\[\s*(?<q2>['""])\k<seg>\.(?<field>\d+)\k<q2>\s*\]" +
         @"(?:\s*\[\s*(?<repIdx>\d+|" + Ident + @")\s*\])?" +
@@ -222,7 +223,7 @@ public static partial class E4xRewriter
     [GeneratedRegex(@"^(?<indent>\s*)" + Reference + @"\s*=(?!=)\s*(?<rhs>[^;]+?)\s*;(?<tail>\s*(?://.*)?)$")]
     private static partial Regex AssignmentRegex();
 
-    [GeneratedRegex(@"\bmsg\s*\[\s*(?<q>['""])(?<seg>[A-Z][A-Z0-9]{2})\k<q>\s*\]\s*\.\s*length\s*\(\s*\)")]
+    [GeneratedRegex(@"\bmsg\s*(?:\[\s*(?<q>['""])(?<seg>[A-Z][A-Z0-9]{2})\k<q>\s*\]|\.\s*(?<seg>[A-Z][A-Z0-9]{2}))\s*\.\s*length\s*\(\s*\)")]
     private static partial Regex LengthRegex();
 
     [GeneratedRegex(@"(?<![\w$])\$(?<map>gc|c|g|r|s)\(\s*(?<key>'[^'\\\r\n]*'|""[^""\\\r\n]*"")\s*(?<end>\)|,)")]
@@ -234,7 +235,7 @@ public static partial class E4xRewriter
     [GeneratedRegex(@"^(?<q>['""])(?<body>(?:\\.|(?!\k<q>).)*)\k<q>$")]
     private static partial Regex StringLiteralRegex();
 
-    [GeneratedRegex(@"\b(?:msg|tmp)\s*(?:\[|\.\.)|\bnew\s+XML(?:List)?\s*\(|\bfor\s+each\s*\(|\bdelete\s+(?:msg|tmp)\b|\.@[A-Za-z*]|\w\.\.[A-Za-z*]" +
+    [GeneratedRegex(@"\b(?:msg|tmp)\s*(?:\[|\.\.|\.\s*[A-Z][A-Z0-9]{2}\b)|\bnew\s+XML(?:List)?\s*\(|\bfor\s+each\s*\(|\bdelete\s+(?:msg|tmp)\b|\.@[A-Za-z*]|\w\.\.[A-Za-z*]" +
         @"|\.\s*(?:children|descendants|elements|appendChild|prependChild|insertChildAfter|insertChildBefore|text|length|toXMLString|localName|attributes)\s*\(\s*\)" +
         @"|(?:=|\breturn|\()\s*<[A-Za-z][\w.:-]*[\s>/]")]
     private static partial Regex E4xRegex();
