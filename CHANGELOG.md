@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Public read-only demo mode (`Switchboard:Demo`): anonymous visitors signed in as a viewer, per-address rate limits, capped search pages and downloads, retention forced to `ResetHours`, a console banner, and a Docker Compose and Caddy deployment kit in `deploy/demo`. See docs/demo.md.
+
+### Security
+
+- Channel definitions, channel exports and alert rules returned to non-administrators have passwords, API keys, tokens, authorization headers, connection string passwords and URL credentials redacted. HTTP destination endpoints in status and logs no longer include URL credentials.
+
 ## [0.1.0] - 2027-01-01
 
 First public release.

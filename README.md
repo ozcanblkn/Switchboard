@@ -261,6 +261,10 @@ Rules live in `config/alerts.json` and reload like channels. The console lists t
 
 Errors within the throttle window are counted and reported together. Queue and inactivity alerts send one notice when the condition starts, a reminder per throttle window while it lasts, and a "resolved" notice when it clears. E-mail uses `Switchboard:Smtp` (`Host`, `Port`, `Security`, `Username`, `Password`, `From`).
 
+### Public demo
+
+`Switchboard:Demo:Enabled` turns an instance into a read-only showcase: visitors are signed in as a `demo` viewer without a form, write endpoints stay closed, visitor traffic is rate limited and stored data is deleted after `ResetHours`. Administrators sign in at `/#/login`. Whatever the mode, only administrators see credentials in channel definitions and alert rules; everyone else gets them redacted. [`deploy/demo`](deploy/demo) runs it behind Caddy with automatic HTTPS; details are in [docs/demo.md](docs/demo.md).
+
 ## If you know Mirth Connect
 
 | Mirth Connect | Switchboard |
@@ -306,6 +310,7 @@ src/Switchboard.Storage.Sqlite  Message store: SQLite, WAL, FTS5.
 src/Switchboard.Server          Host, REST API, auth, metrics, web console (vanilla JS, no build step).
 tests/Switchboard.Tests         Unit, pipeline, scripting and in-memory server tests.
 samples/config                  Channels, templates and lookups that run out of the box.
+deploy/demo                     Docker Compose and Caddy setup for a public read-only demo.
 docs/                           Architecture, decision records, screenshots.
 ```
 
