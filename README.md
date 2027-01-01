@@ -261,6 +261,14 @@ Rules live in `config/alerts.json` and reload like channels. The console lists t
 
 Errors within the throttle window are counted and reported together. Queue and inactivity alerts send one notice when the condition starts, a reminder per throttle window while it lasts, and a "resolved" notice when it clears. E-mail uses `Switchboard:Smtp` (`Host`, `Port`, `Security`, `Username`, `Password`, `From`).
 
+### Protecting patient data
+
+- **Encryption at rest.** Set `Switchboard__Encryption__Key` to 32 random bytes in base64 (`openssl rand -base64 32`) and message content, maps and script logs are stored with AES-256-GCM. Old plain rows stay readable; `dotnet Switchboard.Server.dll reencrypt` encrypts them, and moves rows to a new key after a rotation (`PreviousKeys`). Encrypted content is not full-text indexed: search then finds control ids, message types and metadata.
+- **Masking.** Viewers see patient fields (`PID-5`, `PID-7`, `PID-11`, `NK1-2` and more, plus FHIR names and addresses) as `***` in the message content the API returns, exports included; the test bench is masked too for any role added to the list. Metadata columns marked `"sensitive": true` are hidden as well. Roles, fields, JSON paths and XPaths are configurable under `Switchboard:Masking`.
+- Message content stays out of the server log at the Information level.
+
+Back up the key separately from `messages.db`: without it the encrypted rows cannot be read. Details, the threat model and rotation steps are in [docs/data-protection.md](docs/data-protection.md).
+
 ## If you know Mirth Connect
 
 | Mirth Connect | Switchboard |
@@ -294,7 +302,7 @@ Be clear about the gaps before you plan a migration:
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
 - No importer for Mirth channel XML yet: channels are rewritten by hand (see above).
 - Users and roles come from the configuration file; there is no user management screen or LDAP.
-- No message attachments or per-message encryption at rest. Use disk encryption and metadata-only storage for sensitive feeds.
+- No message attachments. Encryption at rest covers message content, not metadata columns (see [docs/data-protection.md](docs/data-protection.md)).
 
 See [docs/roadmap.md](docs/roadmap.md) for what is planned next.
 

@@ -106,6 +106,8 @@ SQLite, one file: `data/messages.db`.
 | `message_text` | FTS5 index over the raw and transformed content, kept in sync by triggers. Diacritics are folded, so `sahin` finds `Şahin` |
 | `events` | Deployments, starts, stops, configuration errors and operator actions |
 
+With `Switchboard:Encryption:Key` set, the content columns (raw, transformed, response, maps, script log, and the destinations' encoded content, response and queued map) are encrypted with AES-256-GCM inside the store and left out of `message_text`; see [data-protection.md](data-protection.md).
+
 The schema carries a version (`PRAGMA user_version`) and migrates in place at startup; version 2 added the metadata column.
 
 Searches page by message id (`before=`), so a page costs the same at the millionth message as at the first. The pruner deletes messages older than each channel's `retainDays` in batches of 2000, and never deletes a message that still has queued destinations.
@@ -152,4 +154,5 @@ Error messages carry the line number in the user's script, not in the wrapper th
 - API keys are compared in constant time. Each key has a role.
 - Every API route requires authentication unless it opts out. The opt-outs are the console's static files, `/health/*`, `/metrics` and the `/in/*` HTTP sources, which can each require their own key.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`.
+- Message content can be encrypted at rest, and patient fields are masked server-side for chosen roles ([data-protection.md](data-protection.md)).
 - Secrets in channel files are referenced as `${env:NAME}` and resolved at send time, so they never need to be committed.

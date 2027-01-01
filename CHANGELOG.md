@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Encryption at rest of message content with AES-256-GCM (`Switchboard:Encryption:Key`), key rotation with previous keys and a `reencrypt` command; masking of patient fields in API responses for chosen roles (`Switchboard:Masking`), including sensitive metadata columns. See docs/data-protection.md.
+
+### Changed
+
+- Script log lines reach the server log at Debug level only, and request and HTTP client logs are limited to warnings, so message content stays out of Information-level logs.
+
 ## [0.1.0] - 2027-01-01
 
 First public release.
