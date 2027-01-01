@@ -170,7 +170,7 @@ public static class OidcIdentity
                     ctx.Fail("The account has no Switchboard role.");
                     return;
                 }
-                ctx.Principal = Sessions.Create(name, role, Sessions.Oidc);
+                ctx.Principal = Sessions.Create(name, role, Sessions.Oidc, signedIn: (ctx.Options.TimeProvider ?? TimeProvider.System).GetUtcNow());
                 await ctx.HttpContext.AuditAsync(AuditActions.SignIn, detail: oidc.DisplayName, user: name, role: role);
             };
 

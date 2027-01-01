@@ -3,9 +3,13 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
@@ -166,5 +170,39 @@ public sealed class OidcCallbackTests
         Assert.Equal("/#/?signin-error=failed", forged.Headers.Location!.OriginalString);
         Assert.Null(provider.Redeemed);
         Assert.Equal(HttpStatusCode.Unauthorized, (await browser.GetAsync("/api/auth/me")).StatusCode);
+    }
+
+    // ------------------------------------------------------------------ session lifetime
+
+    /// <summary>Runs the cookie check the way the cookie handler does and tells whether the session survived it.</summary>
+    private static async Task<bool> AcceptedAsync(ClaimsPrincipal principal, ManualTime time, bool oidcEnabled = true)
+    {
+        var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(Options.Create(new SwitchboardOptions { Oidc = new OidcOptions { Enabled = oidcEnabled } }));
+        services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie();
+        var http = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+        var options = new CookieAuthenticationOptions { ExpireTimeSpan = TimeSpan.FromHours(8), TimeProvider = time };
+        var scheme = new AuthenticationScheme(CookieAuthenticationDefaults.AuthenticationScheme, null, typeof(CookieAuthenticationHandler));
+        var context = new CookieValidatePrincipalContext(http, scheme, options, new AuthenticationTicket(principal, scheme.Name));
+        await Sessions.ValidateAsync(context);
+        return context.Principal is not null;
+    }
+
+    [Fact]
+    public async Task A_single_sign_on_session_ends_one_cookie_lifetime_after_sign_in_however_busy_it_is()
+    {
+        var time = new ManualTime(new DateTimeOffset(2027, 1, 4, 7, 0, 0, TimeSpan.Zero));
+        var principal = Sessions.Create("ayse.demir", Roles.Operator, Sessions.Oidc, signedIn: time.GetUtcNow());
+
+        Assert.True(await AcceptedAsync(principal, time));
+        time.Advance(TimeSpan.FromHours(7.9));
+        Assert.True(await AcceptedAsync(principal, time));
+        time.Advance(TimeSpan.FromHours(0.2));
+        Assert.False(await AcceptedAsync(principal, time));
+
+        // turning single sign-on off ends its sessions, and a session with no sign-in time is not trusted
+        Assert.False(await AcceptedAsync(Sessions.Create("ayse.demir", Roles.Operator, Sessions.Oidc, signedIn: time.GetUtcNow()), time, oidcEnabled: false));
+        Assert.False(await AcceptedAsync(Sessions.Create("ayse.demir", Roles.Operator, Sessions.Oidc), time));
     }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -15,13 +16,15 @@ public static class Sessions
 {
     public const string SourceClaim = "switchboard:source";
     public const string StampClaim = "switchboard:stamp";
+    public const string SignedInClaim = "switchboard:signed-in";
     public const string Local = "local";
     public const string Oidc = "oidc";
 
-    public static ClaimsPrincipal Create(string username, string role, string source, string? stamp = null)
+    public static ClaimsPrincipal Create(string username, string role, string source, string? stamp = null, DateTimeOffset? signedIn = null)
     {
         var claims = new List<Claim> { new(ClaimTypes.Name, username), new(ClaimTypes.Role, role), new(SourceClaim, source) };
         if (stamp is not null) claims.Add(new Claim(StampClaim, stamp));
+        if (signedIn is { } at) claims.Add(new Claim(SignedInClaim, at.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)));
         return new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
     }
 
@@ -41,11 +44,17 @@ public static class Sessions
             return;
         }
 
-        // single sign-on users are not in the directory; the identity provider decides who they are at sign-in
+        // Single sign-on users are not in the directory: the identity provider decides their role at sign-in. The
+        // cookie's expiry slides while it is used, so without a fixed limit a busy user would keep a role the provider
+        // took away long ago. Their session ends one cookie lifetime after sign-in and the next one asks the provider.
         if (SourceOf(principal) == Oidc)
         {
             var options = context.HttpContext.RequestServices.GetRequiredService<IOptions<SwitchboardOptions>>().Value;
-            if (!options.Oidc.Enabled) await RejectAsync(context);
+            var now = (context.Options.TimeProvider ?? TimeProvider.System).GetUtcNow();
+            var signedIn = long.TryParse(principal.FindFirstValue(SignedInClaim), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+                : (DateTimeOffset?)null;
+            if (!options.Oidc.Enabled || signedIn is null || now - signedIn.Value > context.Options.ExpireTimeSpan) await RejectAsync(context);
             return;
         }
 
