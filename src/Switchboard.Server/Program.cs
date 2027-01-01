@@ -102,6 +102,7 @@ builder.Services.AddRateLimiter(o =>
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1) }));
 });
 builder.Services.AddHealthChecks().AddCheck<EngineHealthCheck>("engine", tags: ["ready"]);
+builder.Services.AddSwitchboardTelemetry(settings.Telemetry);
 
 var app = builder.Build();
 _ = app.Services.GetRequiredService<UserDirectory>(); // create the first admin (and log its password) at startup, not on first login
@@ -130,6 +131,7 @@ app.MapMetrics();
 app.MapAlerts();
 app.MapOperations();
 app.MapImport();
+app.MapTelemetry();
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready") }).AllowAnonymous();
 app.MapFallbackToFile("index.html").AllowAnonymous();

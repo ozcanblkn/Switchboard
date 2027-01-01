@@ -1,9 +1,15 @@
+using System.Diagnostics;
 using Switchboard.Pipeline;
 
 namespace Switchboard.Connectors;
 
 /// <summary>A message as a source connector received it, with what the connector knows about where it came from.</summary>
-public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, object?> SourceMap);
+public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, object?> SourceMap)
+{
+    /// <summary>Trace context the sender passed along (a W3C <c>traceparent</c> header), when no ambient span already
+    /// continues it.</summary>
+    public ActivityContext? Parent { get; init; }
+}
 
 /// <summary>Called by a source for each message; returns the response to hand back to the sender (or null).</summary>
 public delegate Task<string?> MessageHandler(InboundMessage message, CancellationToken ct);

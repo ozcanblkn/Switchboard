@@ -3,6 +3,7 @@ import { h, fill } from './dom.js';
 import { channelForm } from './form.js';
 import { throughputChart, sparkline } from './charts.js';
 import { mirthImportDialog } from './mirth.js';
+import { traceLink } from './trace.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -575,6 +576,8 @@ async function messagesView(main, params) {
 
 async function messageDetail(container, id, params) {
   const m = await api(`/api/messages/${id}`);
+  // fetched once per page load; a failure only means no link
+  const telemetry = m.sourceMap?.traceId ? (state.telemetry ??= await api('/api/telemetry').catch(() => ({}))) : null;
   const s = m.message;
   const tabs = [['raw', 'Received', m.raw], ['transformed', 'Transformed', m.transformed], ['response', 'Response', m.response],
     ...m.destinations.map((d, i) => [`d${i}`, d.name, d])];
@@ -612,6 +615,7 @@ async function messageDetail(container, id, params) {
       h('dt', {}, 'Received'), h('dd', {}, `${time(s.receivedAt)}, processed in ${s.processingMs.toFixed(1)} ms`),
       s.summary ? [h('dt', {}, 'Type'), h('dd', { class: 'mono' }, s.summary)] : null,
       s.correlationId ? [h('dt', {}, 'Control ID'), h('dd', { class: 'mono' }, s.correlationId)] : null,
+      m.sourceMap?.traceId ? [h('dt', {}, 'Trace'), h('dd', { class: 'mono' }, traceLink(m.sourceMap.traceId, telemetry?.traceUrlTemplate))] : null,
       m.filterReason ? [h('dt', {}, 'Filtered'), h('dd', {}, m.filterReason)] : null,
       s.error ? [h('dt', {}, 'Error'), h('dd', { style: 'color:var(--error)' }, s.error)] : null,
       mapView('Metadata', s.metadata), mapView('sourceMap', m.sourceMap), mapView('channelMap', m.channelMap),
