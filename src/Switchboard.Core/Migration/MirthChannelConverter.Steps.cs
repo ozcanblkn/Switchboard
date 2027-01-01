@@ -200,12 +200,14 @@ internal sealed partial class MirthChannelConverter
         return [new ScriptStep { Code = Script(code.ToString(), element) }];
     }
 
+    // the order of Mirth's validate(): an empty value takes the default first, then the replacements run on the result,
+    // so a replacement that empties a value does not bring the default back, and replacements also apply to the default
     private static void AppendValueHandling(StringBuilder code, string defaultValue, IReadOnlyList<(string Pattern, string Replacement)> replacements)
     {
-        foreach (var (pattern, replacement) in replacements)
-            code.Append("value = String(value).replace(new RegExp(").Append(pattern).Append(", 'g'), ").Append(replacement).Append(");\n");
         if (!IsEmptyDefault(defaultValue))
             code.Append("if (value === undefined || value === null || String(value) === '') value = ").Append(defaultValue).Append(";\n");
+        foreach (var (pattern, replacement) in replacements)
+            code.Append("value = String(value).replace(new RegExp(").Append(pattern).Append(", 'g'), ").Append(replacement).Append(");\n");
     }
 
     private static List<(string Pattern, string Replacement)> Replacements(XElement step) =>

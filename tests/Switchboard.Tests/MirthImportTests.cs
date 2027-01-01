@@ -577,6 +577,27 @@ public sealed class MirthImportTests
     }
 
     [Fact]
+    public void Mapper_defaults_apply_before_replacements_as_in_mirth()
+    {
+        const string steps = """
+            <com.mirth.connect.plugins.mapper.MapperStep>
+              <name>Ward</name><sequenceNumber>0</sequenceNumber><enabled>true</enabled>
+              <variable>ward</variable><mapping>msg['PV1']['PV1.3']['PV1.3.1'].toString()</mapping>
+              <defaultValue>'NORTH-UNKNOWN'</defaultValue>
+              <replacements><org.apache.commons.lang3.tuple.ImmutablePair><left>'NORTH-'</left><right>''</right></org.apache.commons.lang3.tuple.ImmutablePair></replacements>
+              <scope>CHANNEL</scope>
+            </com.mirth.connect.plugins.mapper.MapperStep>
+            """;
+        var step = Assert.IsType<ScriptStep>(One(Channel("Wards", "Channel Reader", "", ScriptDestination("Out"), transformer: steps)).Definition!.Transformer.Single());
+
+        Assert.Equal(
+            "var value = msg.get('PV1-3.1');\n" +
+            "if (value === undefined || value === null || String(value) === '') value = 'NORTH-UNKNOWN';\n" +
+            "value = String(value).replace(new RegExp('NORTH-', 'g'), '');\n" +
+            "channelMap.put('ward', value);", step.Code);
+    }
+
+    [Fact]
     public void Credentials_in_http_headers_move_to_environment_variables()
     {
         const string destination = """
