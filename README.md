@@ -284,7 +284,13 @@ Errors within the throttle window are counted and reported together. Queue and i
 | Dashboard, message browser, reprocess | Console: channels with throughput charts, messages with full-text and metadata search, export, single and bulk reprocess |
 | Data pruner | `storage.retainDays` per channel |
 
-Moving a channel over is mostly mechanical: connectors and rules map one to one. The real work is in E4X scripts, which need rewriting to the path API (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`).
+Moving a channel over is mostly mechanical, and the importer does that part. Give it a channel, group or server export:
+
+```bash
+dotnet Switchboard.Server.dll import-mirth north-export.xml --out config/channels --disable
+```
+
+or choose **Import from Mirth** on the Channels page to preview and save channels from the console. It converts connectors, queues, responses, rule builder rules, mapper and message builder steps and channel scripts, rewrites the common E4X patterns (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`), keeps passwords out of the files, and lists everything it could not convert, element by element. The real work left is in E4X-heavy scripts. See [docs/migrating-from-mirth.md](docs/migrating-from-mirth.md).
 
 ## What it does not do (yet)
 
@@ -292,7 +298,7 @@ Be clear about the gaps before you plan a migration:
 
 - No DICOM, X12, web service (SOAP), JMS or FTP (plain, non-SSH) connectors.
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
-- No importer for Mirth channel XML yet: channels are rewritten by hand (see above).
+- The Mirth importer leaves uncommon E4X, code templates, alerts and unsupported connectors to you; it lists each of them.
 - Users and roles come from the configuration file; there is no user management screen or LDAP.
 - No message attachments or per-message encryption at rest. Use disk encryption and metadata-only storage for sensitive feeds.
 
