@@ -218,6 +218,7 @@ internal sealed partial class MirthChannelConverter
         };
         if (destination is null)
         {
+            // the known connectors that can still be left out (raw TCP, FTP, an unsupported database) have said why
             if (transport is not ("TCP Sender" or "File Writer" or "Database Writer" or "Channel Writer"))
                 Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, file, SFTP, database, e-mail, channel and JavaScript.");
             return null;
