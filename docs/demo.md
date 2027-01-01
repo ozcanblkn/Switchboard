@@ -36,13 +36,14 @@ As environment variables: `Switchboard__Demo__Enabled=true`, `Switchboard__Demo_
 
 Every request without a session cookie or API key is signed in as `demo` with the viewer role. The console shows the banner, labels the user as a demo visitor and offers an administrator sign-in link instead of sign out.
 
-Viewers could never change anything, and demo mode relies on that rather than adding a second permission system: every endpoint that writes requires the operator or administrator policy. A test enumerates every route that accepts POST, PUT, DELETE or PATCH from the endpoint data source, checks its authorization metadata and calls it as the visitor, expecting 403. The only write verbs open to viewers change nothing on the server: sign-in, sign-out and channel validation. A new endpoint without a policy fails that test.
+Viewers could never change anything, and demo mode relies on that rather than adding a second permission system: every endpoint that writes requires the operator or administrator policy. A test enumerates every route that accepts POST, PUT, DELETE or PATCH from the endpoint data source, checks its authorization metadata and calls it as the visitor, expecting 403. The only write verbs open to viewers change nothing on the server: sign-in, sign-out and channel validation. Changing your own password is open to every signed-in user and refuses the visitor itself. A new endpoint without a policy fails that test.
 
 In addition, demo mode:
 
 - closes inbound HTTP sources (`/in/...`) with 403. They are anonymous by design and would otherwise let visitors put messages into the store;
 - keeps the configuration export (`/api/config/export`) admin-only, as it always is. It contains every template and lookup table in one file;
-- hides the save and test bench controls from read-only users, along with the other write controls the console already hid by role.
+- hides the save and test bench controls from read-only users, along with the other write controls the console already hid by role;
+- leaves the visitor's reads (message views and downloads) out of the audit trail. Visitors only see masked, synthetic data, and recording every anonymous page view would grow `audit.db` without bound. Administrators' actions on the instance are recorded as usual.
 
 ## Administrators on a demo instance
 

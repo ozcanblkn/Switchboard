@@ -290,6 +290,22 @@ public sealed class DemoModeTests
     }
 
     [Fact]
+    public async Task Visitor_reads_stay_out_of_the_audit_trail_but_administrator_actions_are_recorded()
+    {
+        using var app = new SwitchboardApp(("inbox", Inbox));
+        using var demo = Demo(app);
+        var visitor = demo.CreateClient();
+        var admin = await SignInAsync(demo, "admin", SwitchboardApp.AdminPassword);
+
+        Assert.Equal(HttpStatusCode.OK, (await visitor.GetAsync("/api/messages/export?channel=inbox")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/messages/export?channel=inbox")).StatusCode);
+
+        var page = await admin.GetFromJsonAsync<JsonElement>("/api/audit?action=message.export");
+        var entry = Assert.Single(page.GetProperty("items").EnumerateArray());
+        Assert.Equal("admin", entry.GetProperty("user").GetString());
+    }
+
+    [Fact]
     public async Task Secrets_are_redacted_for_viewers_but_not_for_administrators()
     {
         using var app = new SwitchboardApp(("lab-out", Secrets), ("inbox", Inbox));

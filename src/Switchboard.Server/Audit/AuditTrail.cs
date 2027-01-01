@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Routing.Patterns;
 using Switchboard.Channels;
+using Switchboard.Server.Security;
 
 namespace Switchboard.Server.Audit;
 
@@ -116,6 +117,9 @@ public sealed class AuditMiddleware(RequestDelegate next)
         var inspection = rule.Inspect is null ? default : await rule.Inspect(http);
         await next(http);
         if (http.Response.StatusCode is < 200 or >= 300) return;
+        // The anonymous visitor of a public demo can only read masked, synthetic data. Recording every page view
+        // would grow the trail without bound and bury what administrators did.
+        if (DemoMode.IsVisitor(http.User)) return;
         var target = rule.TargetRoute.Length == 0 ? null : string.Join("/", rule.TargetRoute.Select(k => http.GetRouteValue(k)?.ToString()));
         await http.AuditAsync(inspection.Action ?? rule.Action, target, inspection.Detail);
     }
