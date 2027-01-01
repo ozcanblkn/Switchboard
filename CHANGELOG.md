@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
 ### Added
 
 - Mirth Connect channel importer: the `import-mirth` command, `POST /api/import/mirth` (preview) and `/api/import/mirth/save`, and an Import from Mirth dialog on the dashboard. Converts connectors, queues, responses, rule builder rules, mapper and message builder steps and channel scripts, rewrites common E4X to the path API, and reports what needs manual work. See docs/migrating-from-mirth.md.

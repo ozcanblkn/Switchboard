@@ -39,6 +39,10 @@ Switchboard is not a fork and shares no code with them. It is a clean implementa
 | Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, message browser with an HL7 field inspector, export to HL7 or JSON lines, bulk reprocess, channel clone, import and export of the whole configuration, dark mode |
 | Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
 | Security | Users managed in the console, OpenID Connect single sign-on (Entra ID, Keycloak), PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), an append-only audit trail with CSV export, login rate limiting, strict security headers and CSP |
+| Privacy | AES-256-GCM encryption of stored message content with key rotation; patient fields masked server-side for chosen roles (HL7 fields, JSON paths, XPaths, metadata columns); message content kept out of Information-level logs |
+| Observability | OpenTelemetry traces (one trace per message, across channels and HTTP hops) and metrics over OTLP; ready-made Jaeger, Prometheus and Grafana stack with a dashboard |
+| Migration | Mirth Connect importer for channel, group and server exports: connectors, queues, filters, mapper steps and scripts, with a report of what needs manual work |
+| Public demo | Read-only mode with anonymous visitors, secret redaction, rate limits and short retention, plus a Docker Compose and Caddy kit for HTTPS |
 
 <table>
   <tr>
