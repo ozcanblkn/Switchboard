@@ -1,0 +1,41 @@
+name: Bug report
+description: The engine or console behaves differently from what the docs describe
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never paste real patient data into an issue. Replace names, identifiers and dates in HL7 samples with made-up values first.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations: { required: true }
+  - type: textarea
+    id: channel
+    attributes:
+      label: Channel definition
+      description: The channel JSON, trimmed to what reproduces the problem. Remove secrets and hostnames.
+      render: json
+  - type: textarea
+    id: message
+    attributes:
+      label: Sample message (synthetic)
+      render: text
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options: [MLLP, HTTP, File, Channel routing, Filters and transformers, JavaScript scripting, Queueing and retries, Message store and search, Admin console, Configuration and hot reload, Docker and deployment, Docs]
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v0.1.0 or a commit SHA
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Events page output
+      render: text

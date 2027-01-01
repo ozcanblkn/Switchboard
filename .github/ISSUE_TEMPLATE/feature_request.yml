@@ -1,0 +1,19 @@
+name: Feature request
+description: A connector, transformer step or console feature you would like to see
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The integration problem this solves, and who has it.
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How you imagine it working. Standards references (HL7 v2 chapter, FHIR resource, IHE profile) help a lot.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

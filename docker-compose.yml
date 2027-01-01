@@ -1,0 +1,22 @@
+# Switchboard with the sample channels: a simulated HIS and lab feed, an ADT router, a lab results channel,
+# a FHIR patient index and an EMR stand-in. Console at http://localhost:8080.
+# The first admin password is printed in the log:  docker compose logs switchboard | grep password
+services:
+  switchboard:
+    build: .
+    image: ghcr.io/ozcanblkn/switchboard:latest
+    ports:
+      - "8080:8080"
+      - "6661:6661"   # ADT in (MLLP)
+      - "6662:6662"   # lab results in (MLLP)
+    volumes:
+      - ./samples/config:/config
+      - switchboard-data:/data
+      - switchboard-out:/app/out
+    environment:
+      TZ: Europe/Istanbul
+    restart: unless-stopped
+
+volumes:
+  switchboard-data:
+  switchboard-out:
