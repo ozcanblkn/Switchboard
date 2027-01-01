@@ -71,6 +71,8 @@ public sealed record StorageSettings
 [JsonDerivedType(typeof(FileSource), "file")]
 [JsonDerivedType(typeof(ChannelSource), "channel")]
 [JsonDerivedType(typeof(ScriptSource), "script")]
+[JsonDerivedType(typeof(DatabaseSource), "database")]
+[JsonDerivedType(typeof(SftpSource), "sftp")]
 public abstract record SourceDefinition
 {
     /// <summary>When the sender gets its response (ACK for MLLP, body for HTTP).</summary>
@@ -135,6 +137,52 @@ public sealed record ScriptSource : SourceDefinition
     public int PollSeconds { get; init; } = 10;
 }
 
+public enum DatabaseDriver { SqlServer, Postgres, Sqlite }
+
+/// <summary>Polls a query. Each row becomes a message: the value of <see cref="MessageColumn"/>, or the whole row as a
+/// JSON object. After a row has been accepted, <see cref="AfterRead"/> runs with the row's columns as <c>@name</c>
+/// parameters, typically to mark the row as processed.</summary>
+public sealed record DatabaseSource : SourceDefinition
+{
+    public required DatabaseDriver Driver { get; init; }
+    /// <summary>May reference environment variables as ${env:NAME}, so passwords stay out of the file.</summary>
+    public required string ConnectionString { get; init; }
+    public required string Query { get; init; }
+    public string? MessageColumn { get; init; }
+    public string? AfterRead { get; init; }
+    public int PollSeconds { get; init; } = 10;
+    /// <summary>Rows taken per poll; the rest wait for the next one.</summary>
+    public int MaxRows { get; init; } = 100;
+}
+
+/// <summary>SSH file transfer. The server's key is checked against <see cref="HostKeyFingerprint"/>
+/// (SHA256, as <c>ssh-keygen -l</c> prints it); without one the connection is refused and the error names the key it saw.</summary>
+public sealed record SftpConnection
+{
+    public required string Host { get; init; }
+    public int Port { get; init; } = 22;
+    public required string Username { get; init; }
+    public string? Password { get; init; }
+    public string? PrivateKeyPath { get; init; }
+    public string? PrivateKeyPassphrase { get; init; }
+    public string? HostKeyFingerprint { get; init; }
+    /// <summary>Skip host key checking. Only for test servers.</summary>
+    public bool TrustAnyHostKey { get; init; }
+}
+
+public sealed record SftpSource : SourceDefinition
+{
+    public required SftpConnection Connection { get; init; }
+    public required string Directory { get; init; }
+    public string Pattern { get; init; } = "*.hl7";
+    public int PollSeconds { get; init; } = 10;
+    public int MinAgeSeconds { get; init; } = 2;
+    /// <summary>Remote directory read files are moved to; null deletes them.</summary>
+    public string? MoveTo { get; init; }
+    public bool SplitBatch { get; init; } = true;
+    public string Encoding { get; init; } = "utf-8";
+}
+
 // ---------- destinations
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
@@ -143,6 +191,9 @@ public sealed record ScriptSource : SourceDefinition
 [JsonDerivedType(typeof(FileDestination), "file")]
 [JsonDerivedType(typeof(ChannelDestination), "channel")]
 [JsonDerivedType(typeof(ScriptDestination), "script")]
+[JsonDerivedType(typeof(DatabaseDestination), "database")]
+[JsonDerivedType(typeof(SftpDestination), "sftp")]
+[JsonDerivedType(typeof(SmtpDestination), "smtp")]
 public abstract record DestinationDefinition
 {
     public required string Name { get; init; }
@@ -196,6 +247,47 @@ public sealed record ChannelDestination : DestinationDefinition
 public sealed record ScriptDestination : DestinationDefinition
 {
     public required string Code { get; init; }
+}
+
+public sealed record DatabaseDestination : DestinationDefinition
+{
+    public required DatabaseDriver Driver { get; init; }
+    public required string ConnectionString { get; init; }
+    /// <summary>A parameterised statement, e.g. <c>INSERT INTO results (mrn, code, value) VALUES (@mrn, @code, @value)</c>.</summary>
+    public required string Statement { get; init; }
+    /// <summary>Parameter name (without @) to a template such as <c>${PID-3.1}</c>. Values are always sent as
+    /// parameters, never spliced into the SQL.</summary>
+    public IReadOnlyDictionary<string, string> Parameters { get; init; } = new Dictionary<string, string>();
+}
+
+public sealed record SftpDestination : DestinationDefinition
+{
+    public required SftpConnection Connection { get; init; }
+    public required string Directory { get; init; }
+    public string FileName { get; init; } = "${messageId}.hl7";
+    public string Encoding { get; init; } = "utf-8";
+}
+
+public enum SmtpSecurity { Auto, StartTls, SslOnConnect, None }
+
+/// <summary>Sends the message, or a text built from it, by e-mail.</summary>
+public sealed record SmtpDestination : DestinationDefinition
+{
+    public required string Host { get; init; }
+    public int Port { get; init; } = 587;
+    public SmtpSecurity Security { get; init; } = SmtpSecurity.Auto;
+    public string? Username { get; init; }
+    public string? Password { get; init; }
+    public required string From { get; init; }
+    /// <summary>Comma-separated addresses; templates allowed.</summary>
+    public required string To { get; init; }
+    public string? Cc { get; init; }
+    public string Subject { get; init; } = "Message ${messageId} from ${channelName}";
+    /// <summary>Body template; null sends the message itself.</summary>
+    public string? Body { get; init; }
+    /// <summary>Also attach the message as a file.</summary>
+    public bool AttachMessage { get; init; }
+    public string AttachmentName { get; init; } = "message-${messageId}.txt";
 }
 
 public sealed record QueueSettings

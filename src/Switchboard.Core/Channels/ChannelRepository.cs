@@ -132,6 +132,16 @@ public static partial class ChannelValidator
             case ScriptSource s:
                 CheckScript(s.Code, "source.code", errors);
                 break;
+            case DatabaseSource db:
+                if (string.IsNullOrWhiteSpace(db.ConnectionString)) errors.Add("source.connectionString is required.");
+                if (string.IsNullOrWhiteSpace(db.Query)) errors.Add("source.query is required.");
+                if (db.MaxRows < 1) errors.Add("source.maxRows must be at least 1.");
+                break;
+            case SftpSource sf:
+                CheckSftp(sf.Connection, "source.connection", errors);
+                if (string.IsNullOrWhiteSpace(sf.Directory)) errors.Add("source.directory is required.");
+                CheckEncoding(sf.Encoding, "source.encoding", errors);
+                break;
         }
         if (c.Source.RespondFrom is "postprocessor")
         {
@@ -184,6 +194,23 @@ public static partial class ChannelValidator
                     break;
                 case ScriptDestination s:
                     CheckScript(s.Code, $"{at}.code", errors);
+                    break;
+                case DatabaseDestination db:
+                    if (string.IsNullOrWhiteSpace(db.ConnectionString)) errors.Add($"{at}.connectionString is required.");
+                    if (string.IsNullOrWhiteSpace(db.Statement)) errors.Add($"{at}.statement is required.");
+                    foreach (var name in db.Parameters.Keys.Where(k => !ParameterRegex().IsMatch(k)))
+                        errors.Add($"{at}.parameters: '{name}' is not a valid parameter name (letters, digits, underscores).");
+                    break;
+                case SftpDestination sf:
+                    CheckSftp(sf.Connection, $"{at}.connection", errors);
+                    if (string.IsNullOrWhiteSpace(sf.Directory)) errors.Add($"{at}.directory is required.");
+                    CheckEncoding(sf.Encoding, $"{at}.encoding", errors);
+                    break;
+                case SmtpDestination sm:
+                    if (string.IsNullOrWhiteSpace(sm.Host)) errors.Add($"{at}.host is required.");
+                    if (sm.Port is < 1 or > 65535) errors.Add($"{at}.port must be between 1 and 65535.");
+                    if (string.IsNullOrWhiteSpace(sm.From)) errors.Add($"{at}.from is required.");
+                    if (string.IsNullOrWhiteSpace(sm.To)) errors.Add($"{at}.to is required.");
                     break;
             }
             CheckFilter(d.Filter, $"{at}.filter", c.DataType, errors);
@@ -252,6 +279,16 @@ public static partial class ChannelValidator
         if (!Hl7Path.IsPath(path)) errors.Add($"{at}: '{path}' is not an HL7 path (e.g. PID-5.1, OBX[2]-5).");
     }
 
+    private static void CheckSftp(SftpConnection c, string at, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(c.Host)) errors.Add($"{at}.host is required.");
+        if (c.Port is < 1 or > 65535) errors.Add($"{at}.port must be between 1 and 65535.");
+        if (string.IsNullOrWhiteSpace(c.Username)) errors.Add($"{at}.username is required.");
+        if (string.IsNullOrEmpty(c.Password) && string.IsNullOrEmpty(c.PrivateKeyPath)) errors.Add($"{at}: set a password or a privateKeyPath.");
+        if (c.HostKeyFingerprint is null && !c.TrustAnyHostKey)
+            errors.Add($"{at}.hostKeyFingerprint is required (SHA256:..., as 'ssh-keygen -l' prints it). Set trustAnyHostKey only for test servers.");
+    }
+
     private static void CheckScript(string code, string at, List<string> errors)
     {
         if (ScriptHost.Validate(code) is { } error) errors.Add($"{at}: {error}");
@@ -289,4 +326,7 @@ public static partial class ChannelValidator
 
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9_]{0,31}$")]
     private static partial Regex MetadataNameRegex();
+
+    [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]{0,63}$")]
+    private static partial Regex ParameterRegex();
 }

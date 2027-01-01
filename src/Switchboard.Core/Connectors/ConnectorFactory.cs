@@ -13,6 +13,8 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         HttpSource s => new HttpSourceConnector(channel.Id, s, httpSources),
         FileSource s => new FileSourceConnector(s, loggers.CreateLogger<FileSourceConnector>()),
         ScriptSource s => new ScriptSourceConnector(s, channel, scripts, maps, loggers.CreateLogger<ScriptSourceConnector>()),
+        DatabaseSource s => new DatabaseSourceConnector(s, loggers.CreateLogger<DatabaseSourceConnector>()),
+        SftpSource s => new SftpSourceConnector(s, loggers.CreateLogger<SftpSourceConnector>()),
         ChannelSource => throw new InvalidOperationException("Channel sources are fed by the router and have no connector."),
         _ => throw new NotSupportedException($"Source type {channel.Source.GetType().Name} is not supported."),
     };
@@ -24,6 +26,9 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         FileDestination d => new FileDestinationConnector(d),
         ChannelDestination d => new ChannelDestinationConnector(d, router),
         ScriptDestination d => new ScriptDestinationConnector(d, scripts),
+        DatabaseDestination d => new DatabaseDestinationConnector(d),
+        SftpDestination d => new SftpDestinationConnector(d),
+        SmtpDestination d => new SmtpDestinationConnector(d),
         _ => throw new NotSupportedException($"Destination type {destination.GetType().Name} is not supported."),
     };
 
@@ -34,6 +39,8 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         FileSource s => $"File {s.Directory.TrimEnd('/', '\\')}/{s.Pattern}",
         ScriptSource s => $"JavaScript every {s.PollSeconds} s",
         ChannelSource => "Channel reader",
+        DatabaseSource s => $"Database {Databases.Describe(s.Driver, s.ConnectionString)} every {s.PollSeconds} s",
+        SftpSource s => Sftp.Describe(s.Connection, s.Directory) + "/" + s.Pattern,
         _ => source.GetType().Name,
     };
 
@@ -44,6 +51,9 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         FileDestination d => $"File {d.Directory.TrimEnd('/', '\\')}/{d.FileName}",
         ChannelDestination d => $"Channel {d.ChannelId}",
         ScriptDestination => "JavaScript",
+        DatabaseDestination d => $"Database {Databases.Describe(d.Driver, d.ConnectionString)}",
+        SftpDestination d => Sftp.Describe(d.Connection, d.Directory) + "/" + d.FileName,
+        SmtpDestination d => $"E-mail to {d.To}",
         _ => destination.GetType().Name,
     };
 }
