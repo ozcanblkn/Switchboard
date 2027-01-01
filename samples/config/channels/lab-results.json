@@ -2,10 +2,24 @@
   "id": "lab-results",
   "name": "Lab results",
   "description": "Receives ORU^R01 from the lab system, flags critical values against a LOINC table, publishes results as JSON and raises an alert for criticals.",
-  "tags": ["lab", "production"],
+  "tags": [
+    "lab",
+    "production"
+  ],
   "dataType": "hl7v2",
-  "source": { "type": "mllp", "port": 6662 },
-  "filter": { "rules": [{ "field": "MSH-9", "op": "equals", "value": "ORU^R01" }] },
+  "source": {
+    "type": "mllp",
+    "port": 6662
+  },
+  "filter": {
+    "rules": [
+      {
+        "field": "MSH-9",
+        "op": "equals",
+        "value": "ORU^R01"
+      }
+    ]
+  },
   "transformer": [
     {
       "type": "script",
@@ -30,8 +44,66 @@
     {
       "type": "script",
       "name": "critical-alert",
-      "filter": { "rules": [{ "field": "${critical}", "op": "exists" }] },
+      "filter": {
+        "rules": [
+          {
+            "field": "${critical}",
+            "op": "exists"
+          }
+        ]
+      },
       "code": "logger.warn('CRITICAL for ' + msg.get('PID-3.1') + ': ' + $('critical'));\nglobalMap.put('lastCritical', msg.get('PID-3.1') + ' ' + $('critical'));\nreturn 'paged on-call: ' + $('critical');"
+    },
+    {
+      "type": "database",
+      "name": "results-db",
+      "driver": "sqlite",
+      "connectionString": "Data Source=out/lab-results.db",
+      "statement": "CREATE TABLE IF NOT EXISTS lab_results (control_id TEXT PRIMARY KEY, mrn TEXT NOT NULL, order_no TEXT, critical TEXT, received_at TEXT);\nINSERT OR REPLACE INTO lab_results VALUES (@id, @mrn, @order, @critical, @received);",
+      "parameters": {
+        "id": "${MSH-10}",
+        "mrn": "${PID-3.1}",
+        "order": "${OBR-2}",
+        "critical": "${critical}",
+        "received": "${date:yyyy-MM-dd HH:mm:ss}"
+      }
+    },
+    {
+      "type": "smtp",
+      "name": "critical-email",
+      "enabled": false,
+      "filter": {
+        "rules": [
+          {
+            "field": "${critical}",
+            "op": "exists"
+          }
+        ]
+      },
+      "host": "smtp.example.org",
+      "port": 587,
+      "username": "switchboard",
+      "password": "${env:SMTP_PASSWORD}",
+      "from": "switchboard@example.org",
+      "to": "lab-on-call@example.org",
+      "subject": "Critical result for ${PID-3.1}",
+      "body": "Critical values for patient ${PID-3.1} (order ${OBR-2}): ${critical}\n\nThe full result is attached.",
+      "attachMessage": true,
+      "attachmentName": "${MSH-10}.hl7"
+    }
+  ],
+  "metadata": [
+    {
+      "name": "mrn",
+      "field": "PID-3.1"
+    },
+    {
+      "name": "order",
+      "field": "OBR-2"
+    },
+    {
+      "name": "critical",
+      "field": "${critical}"
     }
   ]
 }

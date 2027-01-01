@@ -2,20 +2,61 @@
   "id": "adt-router",
   "name": "ADT router",
   "description": "Receives admissions, transfers and discharges from the HIS, normalises ward codes and fans them out to the EMR, an audit archive and the FHIR patient index.",
-  "tags": ["adt", "production"],
+  "tags": [
+    "adt",
+    "production"
+  ],
   "dataType": "hl7v2",
-  "source": { "type": "mllp", "port": 6661, "response": "afterProcessing" },
+  "source": {
+    "type": "mllp",
+    "port": 6661,
+    "response": "afterProcessing"
+  },
   "filter": {
     "rules": [
-      { "name": "ADT only", "field": "MSH-9.1", "op": "equals", "value": "ADT" },
-      { "name": "Events the EMR understands", "field": "MSH-9.2", "op": "in", "values": ["A01", "A02", "A03", "A08"] }
+      {
+        "name": "ADT only",
+        "field": "MSH-9.1",
+        "op": "equals",
+        "value": "ADT"
+      },
+      {
+        "name": "Events the EMR understands",
+        "field": "MSH-9.2",
+        "op": "in",
+        "values": [
+          "A01",
+          "A02",
+          "A03",
+          "A08"
+        ]
+      }
     ]
   },
   "transformer": [
-    { "type": "map", "name": "Ward display name", "field": "PV1-3.1", "target": "PV1-3.9", "lookup": "wards" },
-    { "type": "set", "name": "Receiving application", "field": "MSH-5", "value": "EMR" },
-    { "type": "toMap", "key": "mrn", "field": "PID-3.1" },
-    { "type": "toMap", "key": "event", "field": "MSH-9.2" }
+    {
+      "type": "map",
+      "name": "Ward display name",
+      "field": "PV1-3.1",
+      "target": "PV1-3.9",
+      "lookup": "wards"
+    },
+    {
+      "type": "set",
+      "name": "Receiving application",
+      "field": "MSH-5",
+      "value": "EMR"
+    },
+    {
+      "type": "toMap",
+      "key": "mrn",
+      "field": "PID-3.1"
+    },
+    {
+      "type": "toMap",
+      "key": "event",
+      "field": "MSH-9.2"
+    }
   ],
   "destinations": [
     {
@@ -23,7 +64,10 @@
       "name": "emr",
       "host": "127.0.0.1",
       "port": 6670,
-      "queue": { "mode": "onFailure", "retryIntervalSeconds": 5 }
+      "queue": {
+        "mode": "onFailure",
+        "retryIntervalSeconds": 5
+      }
     },
     {
       "type": "file",
@@ -35,8 +79,39 @@
       "type": "channel",
       "name": "patient-index",
       "channelId": "fhir-patients",
-      "filter": { "rules": [{ "field": "MSH-9.2", "op": "in", "values": ["A01", "A08"] }] }
+      "filter": {
+        "rules": [
+          {
+            "field": "MSH-9.2",
+            "op": "in",
+            "values": [
+              "A01",
+              "A08"
+            ]
+          }
+        ]
+      }
     }
   ],
-  "storage": { "retainDays": 30 }
+  "metadata": [
+    {
+      "name": "mrn",
+      "field": "PID-3.1"
+    },
+    {
+      "name": "patient",
+      "field": "${PID-5.1}, ${PID-5.2}"
+    },
+    {
+      "name": "ward",
+      "field": "PV1-3.1"
+    },
+    {
+      "name": "event",
+      "field": "MSH-9.2"
+    }
+  ],
+  "storage": {
+    "retainDays": 30
+  }
 }

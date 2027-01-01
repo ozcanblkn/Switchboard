@@ -1,0 +1,33 @@
+{
+  "id": "alert-log",
+  "name": "Alert log",
+  "description": "Receives notices from the alert rules in alerts.json and files them as JSON. Point another destination here to page someone.",
+  "tags": [
+    "operations"
+  ],
+  "dataType": "json",
+  "source": {
+    "type": "channel"
+  },
+  "destinations": [
+    {
+      "type": "file",
+      "name": "notices",
+      "directory": "out/alerts",
+      "fileName": "${date:yyyy-MM-dd}/${date:HHmmss}-${messageId}.json"
+    }
+  ],
+  "metadata": [
+    {
+      "name": "rule",
+      "field": "ruleId"
+    },
+    {
+      "name": "channel",
+      "field": "channelId"
+    }
+  ],
+  "storage": {
+    "retainDays": 90
+  }
+}

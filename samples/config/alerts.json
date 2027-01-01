@@ -1,0 +1,48 @@
+{
+  "alerts": [
+    {
+      "id": "production-errors",
+      "name": "Errors in production interfaces",
+      "condition": "error",
+      "channels": [
+        "tag:production"
+      ],
+      "throttleMinutes": 10,
+      "actions": [
+        {
+          "type": "channel",
+          "channel": "alert-log"
+        }
+      ]
+    },
+    {
+      "id": "queue-backlog",
+      "name": "Destination queue backing up",
+      "condition": "queueDepth",
+      "threshold": 20,
+      "throttleMinutes": 30,
+      "actions": [
+        {
+          "type": "channel",
+          "channel": "alert-log"
+        }
+      ]
+    },
+    {
+      "id": "adt-quiet",
+      "name": "No ADT during the day",
+      "condition": "inactivity",
+      "channels": [
+        "adt-router"
+      ],
+      "minutes": 10,
+      "activeHours": "07:00-22:00",
+      "actions": [
+        {
+          "type": "channel",
+          "channel": "alert-log"
+        }
+      ]
+    }
+  ]
+}
