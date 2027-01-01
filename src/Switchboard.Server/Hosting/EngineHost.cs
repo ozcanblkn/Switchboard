@@ -29,9 +29,16 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
 {
     private readonly SemaphoreSlim _sync = new(1, 1);
 
+    // The store is created before the server starts listening (hosted services start first), so an early request
+    // to the dashboard or /metrics never meets a database without its tables.
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await engine.Store.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await base.StartAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        await engine.Store.InitializeAsync(ct).ConfigureAwait(false);
         repository.EnsureCreated();
         await SyncAsync(ct).ConfigureAwait(false);
         await engine.Store.AddEventAsync("info", null, $"Engine started with {engine.Channels.Count} channels", ct).ConfigureAwait(false);
