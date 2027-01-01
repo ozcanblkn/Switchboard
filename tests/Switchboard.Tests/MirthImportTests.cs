@@ -577,6 +577,37 @@ public sealed class MirthImportTests
     }
 
     [Fact]
+    public void Credentials_in_http_headers_move_to_environment_variables()
+    {
+        const string destination = """
+            <connector>
+              <metaDataId>1</metaDataId><name>Registry</name>
+              <properties>
+                <destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties>
+                <host>https://registry.north.example/hl7</host><method>post</method>
+                <headers class="linked-hash-map">
+                  <entry><string>Authorization</string><list><string>Basic bm9ydGg6czNjcmV0</string></list></entry>
+                  <entry><string>X-Api-Key</string><string>k-12345</string></entry>
+                  <entry><string>X-Registry-Token</string><list><string>${registryToken}</string></list></entry>
+                  <entry><string>X-Source</string><list><string>north</string></list></entry>
+                </headers>
+              </properties>
+              <transportName>HTTP Sender</transportName>
+            </connector>
+            """;
+        var channel = One(Channel("Registry feed", "Channel Reader", "", destination));
+        var http = Assert.IsType<HttpDestination>(channel.Definition!.Destinations.Single());
+
+        Assert.Equal("${env:REGISTRY_FEED_DEST_REGISTRY_AUTHORIZATION}", http.Headers["Authorization"]);
+        Assert.Equal("${env:REGISTRY_FEED_DEST_REGISTRY_X_API_KEY}", http.Headers["X-Api-Key"]);
+        Assert.Equal("${registryToken}", http.Headers["X-Registry-Token"]);
+        Assert.Equal("north", http.Headers["X-Source"]);
+        Assert.DoesNotContain("bm9ydGg6czNjcmV0", ChannelJson.Serialize(channel.Definition), StringComparison.Ordinal);
+        Assert.DoesNotContain(channel.Findings, f => f.Message.Contains("bm9ydGg6czNjcmV0", StringComparison.Ordinal) || f.Message.Contains("k-12345", StringComparison.Ordinal));
+        Finding(channel, FindingLevel.Warning, "destination 'Registry' (HTTP Sender)", "REGISTRY_FEED_DEST_REGISTRY_AUTHORIZATION");
+    }
+
+    [Fact]
     public void Filters_and_transformers_from_before_mirth_3_5_are_reported()
     {
         var channel = One(Channel("Old", "Channel Reader", "", ScriptDestination("Out"),

@@ -261,6 +261,18 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
         return "${env:" + name + "}";
     }
 
+    /// <summary>A literal credential in an HTTP header (a Basic or Bearer value, an API key) is a password by another
+    /// name: it is moved to an environment variable like one. Values that are already variables are translated.</summary>
+    private string HeaderSecret(string header, string value, string suffix, string element)
+    {
+        if (value.Contains("${", StringComparison.Ordinal)) return Template(value, element);
+        var name = EnvName($"{id}_{suffix}_{header}");
+        Warn(element, $"The {header} header was not copied into the channel file. Set the environment variable {name} on the Switchboard server to its full value.");
+        return "${env:" + name + "}";
+    }
+
+    private static bool IsCredentialHeader(string header) => CredentialHeader().IsMatch(header);
+
     private static string EnvName(string text) => NonEnv().Replace(text.ToUpperInvariant(), "_").Trim('_');
 
     // Java SimpleDateFormat and .NET agree on yyyy, MM, dd, HH, mm and ss; milliseconds and AM/PM differ
@@ -341,4 +353,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
 
     [GeneratedRegex("[^A-Z0-9]+")]
     private static partial Regex NonEnv();
+
+    [GeneratedRegex(@"^(?:proxy-)?authorization$|api-?key|token|secret|password|signature", RegexOptions.IgnoreCase)]
+    private static partial Regex CredentialHeader();
 }

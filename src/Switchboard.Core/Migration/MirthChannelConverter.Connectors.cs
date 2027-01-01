@@ -208,7 +208,7 @@ internal sealed partial class MirthChannelConverter
         DestinationDefinition? destination = transport switch
         {
             "TCP Sender" => TcpSender(props, name, element),
-            "HTTP Sender" => HttpSender(props, name, element),
+            "HTTP Sender" => HttpSender(props, name, element, suffix),
             "File Writer" => FileWriter(props, name, element, suffix),
             "Database Writer" => DatabaseWriter(props, name, element, suffix),
             "Channel Writer" => ChannelWriter(props, name, element),
@@ -264,7 +264,7 @@ internal sealed partial class MirthChannelConverter
         };
     }
 
-    private HttpDestination HttpSender(XElement? props, string name, string element)
+    private HttpDestination HttpSender(XElement? props, string name, string element, string suffix)
     {
         var url = Template(Text(props, "host") ?? "", element);
         MessageTemplate(Text(props, "content"), element);
@@ -279,7 +279,7 @@ internal sealed partial class MirthChannelConverter
             var key = entry.Elements("string").FirstOrDefault()?.Value;
             // 3.x stores one string per header, 4.x a list of values
             var value = entry.Element("list") is { } list ? string.Join(",", list.Elements("string").Select(s => s.Value)) : entry.Elements("string").Skip(1).FirstOrDefault()?.Value;
-            if (key is { Length: > 0 } && value is not null) headers[key] = Template(value, element);
+            if (key is { Length: > 0 } && value is not null) headers[key] = IsCredentialHeader(key) ? HeaderSecret(key, value, suffix, element) : Template(value, element);
         }
         return new HttpDestination
         {

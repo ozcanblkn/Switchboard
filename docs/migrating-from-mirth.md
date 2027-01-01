@@ -171,7 +171,7 @@ The user name is added. Known URL properties (encryption, application name, time
 
 ### Secrets
 
-Passwords for databases, SFTP, key passphrases and SMTP are replaced with `${env:NAME}`, where the name is built from the channel id and the connector, for example `LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD`. A `warning` finding names each variable so you can set it on the server.
+Passwords for databases, SFTP, key passphrases and SMTP, and literal credentials in HTTP sender headers (`Authorization`, API keys, tokens), are replaced with `${env:NAME}`, where the name is built from the channel id and the connector, for example `LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD`. A `warning` finding names each variable so you can set it on the server. Secret JDBC URL properties (`password`, `trustStorePassword` and the like) are dropped, and neither they nor any other secret value appears in the findings.
 
 ## What does not convert
 

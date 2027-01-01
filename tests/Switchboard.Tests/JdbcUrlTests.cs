@@ -53,6 +53,24 @@ public sealed class JdbcUrlTests
         Assert.Contains(r.Notes, n => n.Contains("password", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData("jdbc:postgresql://pg/db?sslpassword=hunter2&sslmode=require")]
+    [InlineData("jdbc:sqlserver://sql01;trustStorePassword=hunter2;databaseName=Lab")]
+    [InlineData("jdbc:sqlserver://sql01;keyStoreSecret=hunter2")]
+    [InlineData("jdbc:jtds:sqlserver://sql01/Lab;PASSWORD=hunter2")]
+    // unreadable URLs are quoted back in the note
+    [InlineData("jdbc:sqlserver://;password=hunter2;databaseName=Lab")]
+    [InlineData("jdbc:postgresql://?password=hunter2")]
+    public void Secret_url_properties_never_reach_the_notes_or_the_connection_string(string url)
+    {
+        var r = JdbcUrl.Convert(null, url, null, null);
+
+        Assert.NotNull(r.Driver);
+        Assert.DoesNotContain("hunter2", r.ConnectionString ?? "", StringComparison.Ordinal);
+        Assert.All(r.Notes, n => Assert.DoesNotContain("hunter2", n, StringComparison.Ordinal));
+        Assert.Contains(r.Notes, n => n.Contains("it was not copied", StringComparison.Ordinal) || n.Contains("=***", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Sqlite_urls_keep_the_path()
     {

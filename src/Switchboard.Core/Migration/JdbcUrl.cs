@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.RegularExpressions;
 using Switchboard.Channels;
 
 namespace Switchboard.Migration;
@@ -14,7 +15,7 @@ public sealed record JdbcConversion(DatabaseDriver? Driver, string? ConnectionSt
 /// to connection strings for the ADO.NET providers Switchboard ships with. Passwords are never copied: the caller
 /// passes a <c>${env:NAME}</c> placeholder, so secrets stay out of channel files.
 /// </summary>
-public static class JdbcUrl
+public static partial class JdbcUrl
 {
     public static JdbcConversion Convert(string? driverClass, string? url, string? username, string? password)
     {
@@ -40,7 +41,7 @@ public static class JdbcUrl
         };
         if (!ok)
         {
-            notes.Insert(0, $"Could not read the JDBC URL '{url}'; write the connection string by hand.");
+            notes.Insert(0, $"Could not read the JDBC URL '{Redact(url)}'; write the connection string by hand.");
             return new JdbcConversion(driver, null, notes);
         }
 
@@ -127,7 +128,7 @@ public static class JdbcUrl
             {
                 case "databasename" or "database": b["Database"] = value; break;
                 case "user": b["User Id"] = value; break;
-                case "password": notes.Add("The URL holds a password; it was not copied. Set it with ${env:NAME}."); break;
+                case var secret when IsSecret(secret): notes.Add(SecretNote(key)); break;
                 case "integratedsecurity" when value.Equals("true", StringComparison.OrdinalIgnoreCase): b["Integrated Security"] = "true"; break;
                 case "encrypt" or "ssl":
                     b["Encrypt"] = value.Equals("false", StringComparison.OrdinalIgnoreCase) || value.Equals("off", StringComparison.OrdinalIgnoreCase) ? "false" : "true";
@@ -172,7 +173,7 @@ public static class JdbcUrl
             switch (key.ToLowerInvariant())
             {
                 case "user": b["Username"] = Uri.UnescapeDataString(value); break;
-                case "password": notes.Add("The URL holds a password; it was not copied. Set it with ${env:NAME}."); break;
+                case var secret when IsSecret(secret): notes.Add(SecretNote(key)); break;
                 case "ssl" when value.Equals("true", StringComparison.OrdinalIgnoreCase): b["SSL Mode"] = "Require"; break;
                 case "sslmode": b["SSL Mode"] = value; break;
                 case "applicationname": b["Application Name"] = Uri.UnescapeDataString(value); break;
@@ -201,4 +202,18 @@ public static class JdbcUrl
         var eq = text.IndexOf('=', StringComparison.Ordinal);
         return eq < 0 ? new(text.Trim(), "") : new(text[..eq].Trim(), text[(eq + 1)..].Trim());
     }
+
+    // notes end up in the console, the API response and the command line output, so no secret value may reach them:
+    // password, sslpassword, keyStoreSecret, trustStorePassword, accessToken and the like
+    private static bool IsSecret(string key) => SecretKey().IsMatch(key);
+
+    private static string SecretNote(string key) => $"The URL holds a secret ('{key}'); it was not copied. Set it with ${{env:NAME}}.";
+
+    private static string Redact(string url) => SecretProperty().Replace(url, m => m.Groups["key"].Value + "=***");
+
+    [GeneratedRegex("password|passwd|pwd|secret|token|passphrase", RegexOptions.IgnoreCase)]
+    private static partial Regex SecretKey();
+
+    [GeneratedRegex(@"(?<key>[\w.-]*(?:password|passwd|pwd|secret|token|passphrase)[\w.-]*)\s*=[^;&]*", RegexOptions.IgnoreCase)]
+    private static partial Regex SecretProperty();
 }
