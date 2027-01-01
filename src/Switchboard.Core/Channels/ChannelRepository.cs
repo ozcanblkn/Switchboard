@@ -1,0 +1,273 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Switchboard.Hl7;
+using Switchboard.Scripting;
+
+namespace Switchboard.Channels;
+
+/// <summary>A channel file that could not be loaded, shown in the UI instead of silently ignored.</summary>
+public sealed record ChannelLoadError(string File, string Error);
+
+/// <summary>
+/// Configuration lives in plain files so it can be reviewed and versioned like code:
+/// <c>channels/*.json</c>, <c>templates/*.js</c> (code templates) and <c>lookups/*.csv</c>.
+/// </summary>
+public sealed class ChannelRepository(string root)
+{
+    public string Root { get; } = Path.GetFullPath(root);
+    public string ChannelsDirectory => Path.Combine(Root, "channels");
+    public string TemplatesDirectory => Path.Combine(Root, "templates");
+    public string LookupsDirectory => Path.Combine(Root, "lookups");
+
+    public void EnsureCreated()
+    {
+        Directory.CreateDirectory(ChannelsDirectory);
+        Directory.CreateDirectory(TemplatesDirectory);
+        Directory.CreateDirectory(LookupsDirectory);
+    }
+
+    public (IReadOnlyList<ChannelDefinition> Channels, IReadOnlyList<ChannelLoadError> Errors) LoadChannels()
+    {
+        var channels = new List<ChannelDefinition>();
+        var errors = new List<ChannelLoadError>();
+        if (!Directory.Exists(ChannelsDirectory)) return (channels, errors);
+        foreach (var file in Directory.EnumerateFiles(ChannelsDirectory, "*.json").Order(StringComparer.Ordinal))
+        {
+            try
+            {
+                var channel = ChannelJson.Deserialize(File.ReadAllText(file));
+                if (!string.Equals(Path.GetFileNameWithoutExtension(file), channel.Id, StringComparison.Ordinal))
+                    errors.Add(new ChannelLoadError(Path.GetFileName(file), $"File name must match the channel id '{channel.Id}'."));
+                else
+                    channels.Add(channel);
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)
+            {
+                errors.Add(new ChannelLoadError(Path.GetFileName(file), ex.Message));
+            }
+        }
+        return (channels, errors);
+    }
+
+    public ChannelDefinition? Load(string id)
+    {
+        var path = PathFor(id);
+        return File.Exists(path) ? ChannelJson.Deserialize(File.ReadAllText(path)) : null;
+    }
+
+    public string? LoadText(string id) => File.Exists(PathFor(id)) ? File.ReadAllText(PathFor(id)) : null;
+
+    public void Save(ChannelDefinition channel)
+    {
+        Directory.CreateDirectory(ChannelsDirectory);
+        var path = PathFor(channel.Id);
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, ChannelJson.Serialize(channel));
+        File.Move(temp, path, overwrite: true);
+    }
+
+    public bool Delete(string id)
+    {
+        var path = PathFor(id);
+        if (!File.Exists(path)) return false;
+        File.Delete(path);
+        return true;
+    }
+
+    public IReadOnlyDictionary<string, string> LoadTemplates() => ReadAll(TemplatesDirectory, "*.js");
+
+    public IReadOnlyDictionary<string, string> LoadLookups() => ReadAll(LookupsDirectory, "*.csv");
+
+    public void SaveTemplate(string name, string code) => WriteNamed(TemplatesDirectory, name, ".js", code);
+
+    public void SaveLookup(string name, string csv) => WriteNamed(LookupsDirectory, name, ".csv", csv);
+
+    private string PathFor(string id) => ChannelValidator.IsValidId(id)
+        ? Path.Combine(ChannelsDirectory, id + ".json")
+        : throw new ArgumentException($"'{id}' is not a valid channel id.", nameof(id));
+
+    private static void WriteNamed(string dir, string name, string extension, string text)
+    {
+        if (!ChannelValidator.IsValidId(name)) throw new ArgumentException($"'{name}' is not a valid name: use lower-case letters, digits and dashes.", nameof(name));
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, name + extension), text);
+    }
+
+    private static Dictionary<string, string> ReadAll(string dir, string pattern) =>
+        Directory.Exists(dir)
+            ? Directory.EnumerateFiles(dir, pattern).ToDictionary(f => Path.GetFileNameWithoutExtension(f), File.ReadAllText, StringComparer.OrdinalIgnoreCase)
+            : [];
+}
+
+/// <summary>Checks a channel before it is saved or deployed, so mistakes surface in the editor and not at 3 a.m.</summary>
+public static partial class ChannelValidator
+{
+    public static bool IsValidId(string id) => IdRegex().IsMatch(id);
+
+    public static IReadOnlyList<string> Validate(ChannelDefinition c, IEnumerable<ChannelDefinition> others)
+    {
+        var errors = new List<string>();
+        var rest = others.Where(o => o.Id != c.Id).ToList();
+
+        if (!IsValidId(c.Id)) errors.Add("id: use 1–64 lower-case letters, digits and dashes, starting with a letter or digit.");
+        if (string.IsNullOrWhiteSpace(c.Name)) errors.Add("name is required.");
+
+        switch (c.Source)
+        {
+            case MllpSource s:
+                if (s.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
+                if (rest.Any(o => o.Enabled && o.Source is MllpSource m && m.Port == s.Port))
+                    errors.Add($"source.port {s.Port} is already used by channel '{rest.First(o => o.Source is MllpSource m && m.Port == s.Port).Id}'.");
+                CheckEncoding(s.Encoding, "source.encoding", errors);
+                break;
+            case HttpSource h:
+                if (string.IsNullOrWhiteSpace(h.Path) || !PathRegex().IsMatch(h.Path.Trim('/'))) errors.Add("source.path: use letters, digits, dashes and slashes.");
+                else if (rest.Any(o => o.Source is HttpSource oh && string.Equals(oh.Path.Trim('/'), h.Path.Trim('/'), StringComparison.OrdinalIgnoreCase)))
+                    errors.Add($"source.path /in/{h.Path.Trim('/')} is already used by another channel.");
+                break;
+            case FileSource f:
+                if (string.IsNullOrWhiteSpace(f.Directory)) errors.Add("source.directory is required.");
+                CheckEncoding(f.Encoding, "source.encoding", errors);
+                break;
+            case ScriptSource s:
+                CheckScript(s.Code, "source.code", errors);
+                break;
+        }
+        if (c.Source.RespondFrom is { } rf && c.Destinations.All(d => d.Name != rf))
+            errors.Add($"source.respondFrom: no destination named '{rf}'.");
+        if (c.DeployScript is { Length: > 0 }) CheckScript(c.DeployScript, "deployScript", errors);
+
+        CheckFilter(c.Filter, "filter", c.DataType, errors);
+        CheckSteps(c.Transformer, "transformer", c.DataType, errors);
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (d, i) in c.Destinations.Select((d, i) => (d, i)))
+        {
+            var at = $"destinations[{i}]";
+            if (string.IsNullOrWhiteSpace(d.Name)) errors.Add($"{at}.name is required.");
+            else if (!names.Add(d.Name)) errors.Add($"{at}.name '{d.Name}' is used twice.");
+            if (d.Queue.RetryIntervalSeconds < 1) errors.Add($"{at}.queue.retryIntervalSeconds must be at least 1.");
+            if (d.TimeoutSeconds < 1) errors.Add($"{at}.timeoutSeconds must be at least 1.");
+            switch (d)
+            {
+                case MllpDestination m:
+                    if (string.IsNullOrWhiteSpace(m.Host)) errors.Add($"{at}.host is required.");
+                    if (m.Port is < 1 or > 65535) errors.Add($"{at}.port must be between 1 and 65535.");
+                    CheckEncoding(m.Encoding, $"{at}.encoding", errors);
+                    break;
+                case HttpDestination h:
+                    if (!Uri.TryCreate(h.Url.Replace("${", "x", StringComparison.Ordinal).Replace("}", "", StringComparison.Ordinal), UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))
+                        errors.Add($"{at}.url must be an absolute http(s) URL.");
+                    break;
+                case FileDestination f:
+                    if (string.IsNullOrWhiteSpace(f.Directory)) errors.Add($"{at}.directory is required.");
+                    break;
+                case ChannelDestination cd:
+                    if (cd.ChannelId == c.Id) errors.Add($"{at}: a channel cannot route to itself.");
+                    else if (rest.FirstOrDefault(o => o.Id == cd.ChannelId) is { } target && target.Source is not ChannelSource)
+                        errors.Add($"{at}: channel '{cd.ChannelId}' must have a channel source to receive routed messages.");
+                    break;
+                case ScriptDestination s:
+                    CheckScript(s.Code, $"{at}.code", errors);
+                    break;
+            }
+            CheckFilter(d.Filter, $"{at}.filter", c.DataType, errors);
+            CheckSteps(d.Transformer, $"{at}.transformer", c.DataType, errors);
+        }
+        return errors;
+    }
+
+    private static void CheckFilter(FilterDefinition? filter, string at, DataType type, List<string> errors)
+    {
+        foreach (var (r, i) in (filter?.Rules ?? []).Select((r, i) => (r, i)))
+        {
+            var p = $"{at}.rules[{i}]";
+            if (r.Op == FilterOperator.Script || r.Script is not null)
+            {
+                if (r.Script is null) errors.Add($"{p}: a script rule needs 'script'.");
+                else CheckScript(r.Script, $"{p}.script", errors);
+                continue;
+            }
+            if (r.Field is null) errors.Add($"{p}.field is required.");
+            else CheckPath(r.Field, $"{p}.field", type, errors);
+            if (r.Op is FilterOperator.In or FilterOperator.NotIn && (r.Values is null || r.Values.Count == 0)) errors.Add($"{p}.values is required for '{r.Op}'.");
+            if (r.Op is FilterOperator.Equals or FilterOperator.NotEquals or FilterOperator.Contains or FilterOperator.StartsWith or FilterOperator.Matches && r.Value is null)
+                errors.Add($"{p}.value is required for '{r.Op}'.");
+            if (r.Op == FilterOperator.Matches && r.Value is not null) CheckRegex(r.Value, $"{p}.value", errors);
+        }
+    }
+
+    private static void CheckSteps(IReadOnlyList<TransformStep> steps, string at, DataType type, List<string> errors)
+    {
+        foreach (var (s, i) in steps.Select((s, i) => (s, i)))
+        {
+            var p = $"{at}[{i}]";
+            switch (s)
+            {
+                case SetStep x: CheckPath(x.Field, $"{p}.field", type, errors); break;
+                case CopyStep x:
+                    CheckPath(x.From, $"{p}.from", type, errors);
+                    CheckPath(x.To, $"{p}.to", type, errors);
+                    break;
+                case MapStep x:
+                    CheckPath(x.Field, $"{p}.field", type, errors);
+                    if (x.Table is null && x.Lookup is null) errors.Add($"{p}: a map step needs 'table' or 'lookup'.");
+                    break;
+                case ReplaceStep x:
+                    CheckPath(x.Field, $"{p}.field", type, errors);
+                    CheckRegex(x.Pattern, $"{p}.pattern", errors);
+                    break;
+                case RemoveSegmentStep x:
+                    if (type != DataType.Hl7v2) errors.Add($"{p}: removeSegment only applies to HL7 v2 channels.");
+                    else if (x.Segment.Length != 3) errors.Add($"{p}.segment must be a three-character segment id.");
+                    break;
+                case ToMapStep x:
+                    CheckPath(x.Field, $"{p}.field", type, errors);
+                    if (x.Map is not ("channel" or "response" or "globalChannel" or "global")) errors.Add($"{p}.map must be channel, response, globalChannel or global.");
+                    break;
+                case ScriptStep x: CheckScript(x.Code, $"{p}.code", errors); break;
+            }
+        }
+    }
+
+    private static void CheckPath(string path, string at, DataType type, List<string> errors)
+    {
+        if (type != DataType.Hl7v2 || path.Contains("${", StringComparison.Ordinal)) return;
+        if (!Hl7Path.IsPath(path)) errors.Add($"{at}: '{path}' is not an HL7 path (e.g. PID-5.1, OBX[2]-5).");
+    }
+
+    private static void CheckScript(string code, string at, List<string> errors)
+    {
+        if (ScriptHost.Validate(code) is { } error) errors.Add($"{at}: {error}");
+    }
+
+    private static void CheckRegex(string pattern, string at, List<string> errors)
+    {
+        try
+        {
+            _ = new Regex(pattern, RegexOptions.None, TimeSpan.FromMilliseconds(250));
+        }
+        catch (ArgumentException ex)
+        {
+            errors.Add($"{at}: invalid regular expression: {ex.Message}");
+        }
+    }
+
+    private static void CheckEncoding(string name, string at, List<string> errors)
+    {
+        try
+        {
+            _ = System.Text.Encoding.GetEncoding(name);
+        }
+        catch (ArgumentException)
+        {
+            errors.Add($"{at}: unknown encoding '{name}'.");
+        }
+    }
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,63}$")]
+    private static partial Regex IdRegex();
+
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9/_-]*$")]
+    private static partial Regex PathRegex();
+}

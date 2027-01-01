@@ -1,0 +1,300 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Switchboard.Channels;
+
+/// <summary>
+/// A channel as stored in <c>channels/&lt;id&gt;.json</c>: one source, an optional filter and transformer, and
+/// one or more destinations, each with its own filter, transformer and queue.
+/// </summary>
+public sealed record ChannelDefinition
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public string? Description { get; init; }
+    public bool Enabled { get; init; } = true;
+    public IReadOnlyList<string> Tags { get; init; } = [];
+
+    /// <summary>How inbound content is parsed: hl7v2, json, xml or raw.</summary>
+    public DataType DataType { get; init; } = DataType.Hl7v2;
+
+    public required SourceDefinition Source { get; init; }
+    public FilterDefinition? Filter { get; init; }
+    public IReadOnlyList<TransformStep> Transformer { get; init; } = [];
+    public IReadOnlyList<DestinationDefinition> Destinations { get; init; } = [];
+
+    /// <summary>JavaScript run once when the channel is deployed (set up globalMap entries, lookup tables).</summary>
+    public string? DeployScript { get; init; }
+
+    public StorageSettings Storage { get; init; } = new();
+}
+
+public enum DataType { Hl7v2, Json, Xml, Raw }
+
+public sealed record StorageSettings
+{
+    /// <summary>Messages older than this are pruned. 0 keeps them forever.</summary>
+    public int RetainDays { get; init; } = 30;
+
+    /// <summary>When false only metadata (status, type, control id, timings) is kept, not the content.
+    /// Useful for high-volume channels carrying data you are not allowed to retain.</summary>
+    public bool StoreContent { get; init; } = true;
+}
+
+// ---------- sources
+
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
+[JsonDerivedType(typeof(MllpSource), "mllp")]
+[JsonDerivedType(typeof(HttpSource), "http")]
+[JsonDerivedType(typeof(FileSource), "file")]
+[JsonDerivedType(typeof(ChannelSource), "channel")]
+[JsonDerivedType(typeof(ScriptSource), "script")]
+public abstract record SourceDefinition
+{
+    /// <summary>When the sender gets its response (ACK for MLLP, body for HTTP).</summary>
+    public ResponseMode Response { get; init; } = ResponseMode.AfterProcessing;
+
+    /// <summary>Destination whose response is returned to the sender instead of a generated ACK.</summary>
+    public string? RespondFrom { get; init; }
+}
+
+public enum ResponseMode
+{
+    /// <summary>Acknowledge as soon as the message is stored, before filters and destinations run.</summary>
+    OnReceive,
+    /// <summary>Acknowledge after every destination has been sent or queued; AE if any destination failed.</summary>
+    AfterProcessing,
+    /// <summary>Send nothing back.</summary>
+    None,
+}
+
+public sealed record MllpSource : SourceDefinition
+{
+    public string Host { get; init; } = "0.0.0.0";
+    public required int Port { get; init; }
+    public string Encoding { get; init; } = "utf-8";
+    public int MaxMessageBytes { get; init; } = 10 * 1024 * 1024;
+    public int MaxConnections { get; init; } = 100;
+    /// <summary>Close a connection that has been idle this long; 0 keeps it open.</summary>
+    public int IdleTimeoutSeconds { get; init; } = 0;
+}
+
+public sealed record HttpSource : SourceDefinition
+{
+    /// <summary>Served under <c>/in/{path}</c> on the server's own port.</summary>
+    public required string Path { get; init; }
+    public string ResponseContentType { get; init; } = "text/plain";
+    /// <summary>When set, callers must send it in the X-Api-Key header. May reference an environment variable as ${env:NAME}.</summary>
+    public string? ApiKey { get; init; }
+}
+
+public sealed record FileSource : SourceDefinition
+{
+    public required string Directory { get; init; }
+    public string Pattern { get; init; } = "*.hl7";
+    public int PollSeconds { get; init; } = 5;
+    /// <summary>Files modified more recently than this are still being written and are skipped.</summary>
+    public int MinAgeSeconds { get; init; } = 2;
+    /// <summary>Where read files go; null deletes them.</summary>
+    public string? MoveTo { get; init; }
+    public string? ErrorDirectory { get; init; }
+    /// <summary>Split a file holding several HL7 messages (batch, FHS/BHS or back-to-back MSH) into one message each.</summary>
+    public bool SplitBatch { get; init; } = true;
+    public string Encoding { get; init; } = "utf-8";
+}
+
+/// <summary>Receives messages routed from other channels (channel destinations or <c>router.routeMessage</c>).</summary>
+public sealed record ChannelSource : SourceDefinition;
+
+/// <summary>Polls a script; each string it returns (or each element of a returned array) becomes a message.</summary>
+public sealed record ScriptSource : SourceDefinition
+{
+    public required string Code { get; init; }
+    public int PollSeconds { get; init; } = 10;
+}
+
+// ---------- destinations
+
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
+[JsonDerivedType(typeof(MllpDestination), "mllp")]
+[JsonDerivedType(typeof(HttpDestination), "http")]
+[JsonDerivedType(typeof(FileDestination), "file")]
+[JsonDerivedType(typeof(ChannelDestination), "channel")]
+[JsonDerivedType(typeof(ScriptDestination), "script")]
+public abstract record DestinationDefinition
+{
+    public required string Name { get; init; }
+    public bool Enabled { get; init; } = true;
+    public FilterDefinition? Filter { get; init; }
+    public IReadOnlyList<TransformStep> Transformer { get; init; } = [];
+    /// <summary>Data type the destination emits; defaults to the channel's.</summary>
+    public DataType? OutboundDataType { get; init; }
+    public QueueSettings Queue { get; init; } = new();
+    public int TimeoutSeconds { get; init; } = 30;
+}
+
+public sealed record MllpDestination : DestinationDefinition
+{
+    public required string Host { get; init; }
+    public required int Port { get; init; }
+    public string Encoding { get; init; } = "utf-8";
+    /// <summary>Wait for an ACK and treat AE/AR as failures.</summary>
+    public bool RequireAck { get; init; } = true;
+    public bool KeepConnectionOpen { get; init; } = true;
+}
+
+public sealed record HttpDestination : DestinationDefinition
+{
+    /// <summary>May contain ${...} placeholders, e.g. <c>https://emr/api/patients/${PID-3.1}</c>.</summary>
+    public required string Url { get; init; }
+    public string Method { get; init; } = "POST";
+    public string ContentType { get; init; } = "application/hl7-v2";
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+}
+
+public sealed record FileDestination : DestinationDefinition
+{
+    public required string Directory { get; init; }
+    /// <summary>File name template, e.g. <c>${MSH-10}.hl7</c> or <c>${date:yyyyMMdd}/${messageId}.json</c>.</summary>
+    public string FileName { get; init; } = "${messageId}.hl7";
+    public bool Append { get; init; }
+    public string Encoding { get; init; } = "utf-8";
+}
+
+public sealed record ChannelDestination : DestinationDefinition
+{
+    public required string ChannelId { get; init; }
+}
+
+/// <summary>Runs JavaScript as the destination. Its return value is stored as the response; throwing fails the send.</summary>
+public sealed record ScriptDestination : DestinationDefinition
+{
+    public required string Code { get; init; }
+}
+
+public sealed record QueueSettings
+{
+    public QueueMode Mode { get; init; } = QueueMode.OnFailure;
+    public int RetryIntervalSeconds { get; init; } = 10;
+    /// <summary>0 retries forever, which is the right default for clinical data: a message is never silently dropped.</summary>
+    public int MaxRetries { get; init; } = 0;
+}
+
+public enum QueueMode
+{
+    /// <summary>Send inline; a failure marks the destination as errored.</summary>
+    Never,
+    /// <summary>Send inline; on a transient failure queue the message and retry in order.</summary>
+    OnFailure,
+    /// <summary>Always queue; a background worker sends. The source is answered without waiting.</summary>
+    Always,
+}
+
+// ---------- filters
+
+public sealed record FilterDefinition
+{
+    public FilterMode Mode { get; init; } = FilterMode.All;
+    public IReadOnlyList<FilterRule> Rules { get; init; } = [];
+}
+
+public enum FilterMode { All, Any }
+
+/// <summary>One condition. <c>field</c> is an HL7 path (or a dotted JSON path, or a ${...} template);
+/// <c>script</c> is JavaScript returning a boolean.</summary>
+public sealed record FilterRule
+{
+    public string? Name { get; init; }
+    public string? Field { get; init; }
+    public FilterOperator Op { get; init; } = FilterOperator.Equals;
+    public string? Value { get; init; }
+    public IReadOnlyList<string>? Values { get; init; }
+    public string? Script { get; init; }
+    public bool Negate { get; init; }
+}
+
+public enum FilterOperator { Equals, NotEquals, In, NotIn, Contains, StartsWith, Matches, Exists, NotExists, Script }
+
+// ---------- transformer steps
+
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
+[JsonDerivedType(typeof(SetStep), "set")]
+[JsonDerivedType(typeof(CopyStep), "copy")]
+[JsonDerivedType(typeof(MapStep), "map")]
+[JsonDerivedType(typeof(ReplaceStep), "replace")]
+[JsonDerivedType(typeof(RemoveSegmentStep), "removeSegment")]
+[JsonDerivedType(typeof(ToMapStep), "toMap")]
+[JsonDerivedType(typeof(ScriptStep), "script")]
+public abstract record TransformStep
+{
+    public string? Name { get; init; }
+    public bool Enabled { get; init; } = true;
+}
+
+/// <summary>Sets a field to a value; the value may contain ${...} placeholders.</summary>
+public sealed record SetStep : TransformStep
+{
+    public required string Field { get; init; }
+    public string Value { get; init; } = "";
+}
+
+public sealed record CopyStep : TransformStep
+{
+    public required string From { get; init; }
+    public required string To { get; init; }
+}
+
+/// <summary>Translates a code through an inline table or a lookup file in <c>lookups/&lt;name&gt;.csv</c>.</summary>
+public sealed record MapStep : TransformStep
+{
+    public required string Field { get; init; }
+    public string? Target { get; init; }
+    public IReadOnlyDictionary<string, string>? Table { get; init; }
+    public string? Lookup { get; init; }
+    /// <summary>Value for codes not in the table; null leaves the field unchanged.</summary>
+    public string? Default { get; init; }
+}
+
+public sealed record ReplaceStep : TransformStep
+{
+    public required string Field { get; init; }
+    public required string Pattern { get; init; }
+    public string Replacement { get; init; } = "";
+}
+
+public sealed record RemoveSegmentStep : TransformStep
+{
+    public required string Segment { get; init; }
+}
+
+/// <summary>Copies a field into channelMap (or responseMap) so later steps, destinations and file names can use it.</summary>
+public sealed record ToMapStep : TransformStep
+{
+    public required string Key { get; init; }
+    public required string Field { get; init; }
+    public string Map { get; init; } = "channel";
+}
+
+public sealed record ScriptStep : TransformStep
+{
+    public required string Code { get; init; }
+}
+
+public static class ChannelJson
+{
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        AllowTrailingCommas = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
+
+    public static ChannelDefinition Deserialize(string json) =>
+        JsonSerializer.Deserialize<ChannelDefinition>(json, Options) ?? throw new JsonException("Channel file is empty.");
+
+    public static string Serialize(ChannelDefinition channel) => JsonSerializer.Serialize(channel, Options);
+}
