@@ -35,6 +35,9 @@ public sealed class SwitchboardOptions
     public Switchboard.Alerts.AlertMailSettings Smtp { get; set; } = new();
 
     public int AlertCheckSeconds { get; set; } = 30;
+
+    /// <summary>Public read-only demo: anonymous visitors, rate limits and short retention. See docs/demo.md.</summary>
+    public DemoOptions Demo { get; set; } = new();
 }
 
 public sealed class UserOptions

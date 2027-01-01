@@ -137,25 +137,46 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
     }
 }
 
-/// <summary>Deletes messages past each channel's retention, in small batches, once per interval.</summary>
+/// <summary>Deletes messages past each channel's retention, in small batches, once per interval. On a public demo
+/// everything older than <see cref="DemoOptions.ResetHours"/> goes, events included, so the store stays small.</summary>
 public sealed class Pruner(ChannelEngine engine, IOptions<SwitchboardOptions> options, ILogger<Pruner> log) : BackgroundService
 {
+    /// <summary>A demo prunes at least this often, so data never outlives ResetHours by much.</summary>
+    public const int DemoIntervalMinutes = 10;
+
+    /// <summary>The moment before which a channel's messages are deleted, or null to keep them.</summary>
+    public static DateTimeOffset? Cutoff(StorageSettings storage, DemoOptions demo, DateTimeOffset now) =>
+        demo.Enabled ? now - ResetAge(demo)
+        : storage.RetainDays > 0 ? now.AddDays(-storage.RetainDays)
+        : null;
+
+    private static TimeSpan ResetAge(DemoOptions demo) => TimeSpan.FromHours(Math.Max(1, demo.ResetHours));
+
+    public static TimeSpan Interval(SwitchboardOptions settings) => TimeSpan.FromMinutes(Math.Max(1,
+        settings.Demo.Enabled ? Math.Min(settings.PruneIntervalMinutes, DemoIntervalMinutes) : settings.PruneIntervalMinutes));
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Max(1, options.Value.PruneIntervalMinutes)));
+        var demo = options.Value.Demo;
+        using var timer = new PeriodicTimer(Interval(options.Value));
         try
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                foreach (var c in engine.Channels.Where(c => c.Definition.Storage.RetainDays > 0))
+                var now = DateTimeOffset.UtcNow;
+                foreach (var c in engine.Channels)
                 {
-                    var removed = await engine.Store.PruneAsync(c.Definition.Id, DateTimeOffset.UtcNow.AddDays(-c.Definition.Storage.RetainDays), ct).ConfigureAwait(false);
+                    if (Cutoff(c.Definition.Storage, demo, now) is not { } cutoff) continue;
+                    var removed = await engine.Store.PruneAsync(c.Definition.Id, cutoff, ct).ConfigureAwait(false);
                     if (removed > 0)
                     {
                         log.LogInformation("Pruned {Count} messages from {Channel}", removed, c.Definition.Id);
-                        await engine.Store.AddEventAsync("info", c.Definition.Id, $"Pruned {removed} messages older than {c.Definition.Storage.RetainDays} days", ct).ConfigureAwait(false);
+                        var age = demo.Enabled ? $"{ResetAge(demo).TotalHours:0} hours" : $"{c.Definition.Storage.RetainDays} days";
+                        await engine.Store.AddEventAsync("info", c.Definition.Id, $"Pruned {removed} messages older than {age}", ct).ConfigureAwait(false);
                     }
                 }
+                if (demo.Enabled)
+                    await engine.Store.PruneEventsAsync(now - ResetAge(demo), ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)

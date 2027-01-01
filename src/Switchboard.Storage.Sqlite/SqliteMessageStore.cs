@@ -495,6 +495,14 @@ public sealed class SqliteMessageStore : IMessageStore, IDisposable
         }
     }
 
+    public Task<int> PruneEventsAsync(DateTimeOffset olderThan, CancellationToken ct) => WriteAsync(async c =>
+    {
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = "DELETE FROM events WHERE at < $t;";
+        cmd.Parameters.AddWithValue("$t", olderThan.ToUnixTimeMilliseconds());
+        return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }, ct);
+
     public Task AddEventAsync(string level, string? channelId, string text, CancellationToken ct) => WriteAsync(async c =>
     {
         await using var cmd = c.CreateCommand();

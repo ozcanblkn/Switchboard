@@ -384,3 +384,7 @@ details.dest[open] > summary { border-bottom: 1px solid var(--line); }
 .chart-range { margin: 0; }
 .chart-range button { padding: 2px 10px; font-size: 12.5px; }
 .chart-range button[aria-pressed="true"] { background: var(--patch-soft); color: var(--patch); }
+
+/* ---------- public demo */
+.demo-banner { margin: -8px 0 18px; padding: 6px 12px; font-size: 13px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--patch); border-radius: var(--radius); }
+.login .back { font-size: 13px; justify-self: center; }

@@ -37,10 +37,11 @@ public static class Endpoints
             await http.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
             return Results.NoContent();
         });
-        auth.MapGet("/me", (ClaimsPrincipal user) => Results.Ok(new
+        auth.MapGet("/me", (ClaimsPrincipal user, DemoMode demo) => Results.Ok(new
         {
             username = user.Identity?.Name,
             role = user.FindFirstValue(ClaimTypes.Role),
+            demo = DemoMode.IsVisitor(user) ? new { banner = demo.Options.Banner } : null,
         }));
     }
 
@@ -70,12 +71,12 @@ public static class Endpoints
             });
         });
 
-        api.MapGet("/channels/{id}", async (string id, ChannelEngine engine, ChannelRepository repo, CancellationToken ct) =>
+        api.MapGet("/channels/{id}", async (string id, ChannelEngine engine, ChannelRepository repo, ClaimsPrincipal user, CancellationToken ct) =>
         {
             var text = repo.LoadText(id);
             if (text is null && engine.Find(id) is null) return Results.NotFound();
             var status = engine.Find(id) is { } runtime ? await engine.StatusAsync(runtime, ct) : null;
-            return Results.Ok(new { definition = text is null ? null : JsonNode.Parse(text), status });
+            return Results.Ok(new { definition = text is null ? null : JsonNode.Parse(text).RedactFor(user), status });
         });
 
         api.MapPut("/channels/{id}", async (string id, HttpRequest request, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
@@ -172,8 +173,8 @@ public static class Endpoints
     {
         var api = app.MapGroup("/api");
 
-        api.MapGet("/messages", async (HttpRequest request, ChannelEngine engine, CancellationToken ct) =>
-            Results.Ok(await engine.Store.SearchAsync(MessageFilter.FromQuery(request.Query), ct)));
+        api.MapGet("/messages", async (HttpRequest request, ChannelEngine engine, DemoMode demo, ClaimsPrincipal user, CancellationToken ct) =>
+            Results.Ok(await engine.Store.SearchAsync(MessageFilter.FromQuery(request.Query, maxLimit: demo.PageSize(user, 500)), ct)));
 
         api.MapGet("/messages/{id:long}", async (long id, ChannelEngine engine, CancellationToken ct) =>
             await engine.Store.GetAsync(id, ct) is { } m ? Results.Ok(m) : Results.NotFound());
