@@ -659,6 +659,16 @@ public sealed class MirthImportTests
     }
 
     [Fact]
+    public void A_channel_listed_twice_with_differently_cased_ids_is_imported_once()
+    {
+        var channel = Channel("ADT Feed", "Channel Reader", "");
+        var id = channel[(channel.IndexOf("<id>", StringComparison.Ordinal) + 4)..channel.IndexOf("</id>", StringComparison.Ordinal)];
+        var xml = "<list>" + channel + channel.Replace(id, id.ToUpperInvariant(), StringComparison.Ordinal) + "</list>";
+
+        Assert.Equal(["adt-feed"], MirthImporter.Import(xml).Channels.Select(c => c.Id));
+    }
+
+    [Fact]
     public void Files_without_channels_or_with_broken_xml_are_rejected()
     {
         Assert.Contains("not valid XML", Assert.Throws<MirthImportException>(() => MirthImporter.Import("<channel>")).Message, StringComparison.Ordinal);

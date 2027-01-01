@@ -35,7 +35,7 @@ public static class MirthImporter
         // a server export lists each channel once under <channels>; group membership is stored as bare id references
         var channels = doc.Descendants("channel")
             .Where(c => c.Element("sourceConnector") is not null)
-            .DistinctBy(c => (string?)c.Element("id") ?? Guid.NewGuid().ToString())
+            .DistinctBy(c => (string?)c.Element("id") ?? Guid.NewGuid().ToString(), StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (channels.Count == 0)
             throw new MirthImportException("The file holds no Mirth channel. Export a channel, a channel group or the server configuration from the Mirth Administrator and try again.");
