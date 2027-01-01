@@ -150,6 +150,8 @@ Error messages carry the line number in the user's script, not in the wrapper th
 
 - Sign-in uses an HTTP-only, SameSite=Strict cookie. Passwords are PBKDF2-SHA256 with 210,000 iterations and a per-user salt. Login is rate limited per client address.
 - API keys are compared in constant time. Each key has a role.
+- Users are stored in `data/users.json` next to read-only users from the configuration; OpenID Connect sign-in maps a provider claim to a role. The cookie carries a security stamp that is checked against the user list on every request, so disabling a user or resetting a password ends their sessions immediately.
+- An append-only audit trail in its own SQLite file (`data/audit.db`) records sign-ins, content views, exports and changes. See [identity.md](identity.md).
 - Every API route requires authentication unless it opts out. The opt-outs are the console's static files, `/health/*`, `/metrics` and the `/in/*` HTTP sources, which can each require their own key.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`.
 - Secrets in channel files are referenced as `${env:NAME}` and resolved at send time, so they never need to be committed.

@@ -38,7 +38,7 @@ Switchboard is not a fork and shares no code with them. It is a clean implementa
 | Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention; metadata-only mode for sensitive feeds |
 | Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, message browser with an HL7 field inspector, export to HL7 or JSON lines, bulk reprocess, channel clone, import and export of the whole configuration, dark mode |
 | Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
-| Security | Cookie sign-in with PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), login rate limiting, strict security headers and CSP |
+| Security | Users managed in the console, OpenID Connect single sign-on (Entra ID, Keycloak), PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), an append-only audit trail with CSV export, login rate limiting, strict security headers and CSP |
 
 <table>
   <tr>
@@ -233,13 +233,21 @@ Configuration lives in `appsettings.json`, environment variables (`Switchboard__
 }
 ```
 
-- `dotnet Switchboard.Server.dll hash-password "secret"` prints a hash for the `Users` list. Without any users, the server creates `admin` with a random password on first start and logs it.
+- `dotnet Switchboard.Server.dll hash-password "secret"` prints a hash for the `Users` list. Without any users, the server creates `admin` with a random password on first start and logs it. More users are created in the console under **Users**.
 - Roles: **viewer** reads everything; **operator** also starts, stops, sends, reprocesses and retries; **admin** also edits channels, templates and lookups and clears queues.
 - API clients send `X-Api-Key`. Every console action has a REST endpoint under `/api`.
 - `/metrics` serves Prometheus counters per channel and status, queue depth per destination, channel up/down and seconds since the last message. It carries no message content.
 - `/health/live` and `/health/ready` are for load balancers and orchestrators.
 - Run it as a Windows service (`sc.exe create Switchboard binPath= "...\Switchboard.Server.exe"`) or a systemd unit; both are supported by the host.
-- Back up `data/messages.db` and your configuration repository. Nothing else holds state. `GET /api/config/export` downloads every channel, template, lookup and alert rule as one file that `POST /api/config/import` reads back.
+- Back up `data/messages.db`, `data/users.json`, `data/audit.db` and your configuration repository. Nothing else holds state. `GET /api/config/export` downloads every channel, template, lookup and alert rule as one file that `POST /api/config/import` reads back.
+
+### Users, single sign-on and audit
+
+Admins manage users on the **Users** page: create, change role, reset the password, disable or delete. Users live in `data/users.json`; those in `Switchboard:Users` stay read-only bootstrap accounts. Disabling a user or resetting their password ends their sessions at once, and there is always at least one enabled admin.
+
+Set `Switchboard:Oidc` to sign in through Entra ID, Keycloak or another OpenID Connect provider, with a claim such as `roles` mapped to viewer, operator or admin. Password sign-in can then be turned off.
+
+Sign-ins, failed sign-ins, opening a message's content, exports, reprocessing and every configuration and user change go to an append-only audit trail in `data/audit.db` (kept 365 days by default). Admins filter and download it as CSV on the **Audit** page. Setup for Entra ID and Keycloak and the list of recorded actions are in [docs/identity.md](docs/identity.md).
 
 ### Alerts
 
@@ -293,7 +301,7 @@ Be clear about the gaps before you plan a migration:
 - No DICOM, X12, web service (SOAP), JMS or FTP (plain, non-SSH) connectors.
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
 - No importer for Mirth channel XML yet: channels are rewritten by hand (see above).
-- Users and roles come from the configuration file; there is no user management screen or LDAP.
+- No LDAP or SAML sign-in; connect a directory through an OpenID Connect provider instead.
 - No message attachments or per-message encryption at rest. Use disk encryption and metadata-only storage for sensitive feeds.
 
 See [docs/roadmap.md](docs/roadmap.md) for what is planned next.

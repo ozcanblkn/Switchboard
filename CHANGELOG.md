@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- User management: users stored in `data/users.json` next to the read-only configuration users, with a console page and `/api/users` to create, change role, reset password, disable and delete; users change their own password under Your account. The last enabled admin cannot be removed, and sessions of disabled or deleted users, or after a password reset, stop working on the next request.
+- OpenID Connect single sign-on (`Switchboard:Oidc`) with claim-to-role mapping, a default role or deny, and an option to turn off password sign-in. Documented for Entra ID and Keycloak.
+- Audit trail in `data/audit.db`: sign-ins and failures, sign-outs, message content views, exports and reprocessing with their filters, channel, template, lookup, alert, configuration and user changes. Append-only, pruned after `Switchboard:AuditRetentionDays` (365 by default), filterable on the Audit page and `/api/audit`, downloadable as CSV.
+
+### Changed
+
+- A fresh install's generated `admin` is now a stored user: its password can be changed in the console, and it can be deleted once another admin exists.
+
 ## [0.1.0] - 2027-01-01
 
 First public release.
