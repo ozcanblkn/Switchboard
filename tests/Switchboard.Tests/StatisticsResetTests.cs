@@ -103,6 +103,23 @@ public sealed class StatisticsResetTests
         Assert.Equal((0, 2), (one.Sent, one.Lifetime.Sent));
     }
 
+    [Fact]
+    public async Task A_channel_reset_before_it_stored_anything_still_reports_when_counting_started()
+    {
+        await using var t = await TestEngine.CreateAsync();
+        await t.DeployAsync(Samples.Channel("quiet", null, Samples.Capture()));
+        Assert.False((await t.Store.StatisticsAsync(Ct)).ContainsKey("quiet"));
+
+        await t.Store.ResetStatisticsAsync("quiet", null, DateTimeOffset.UtcNow, Ct);
+        var quiet = (await t.Store.StatisticsAsync(Ct))["quiet"];
+        Assert.Equal((0, 0L), (quiet.Received, quiet.Lifetime.Received));
+        Assert.NotNull(quiet.ResetAt);
+        Assert.Null(quiet.LastMessageAt);
+
+        await SendAsync(t, "quiet", 1, "Q");
+        Assert.Equal(1, (await t.Store.StatisticsAsync(Ct))["quiet"].Received);
+    }
+
     private const string Orders = """
         {
           "id": "ward-orders",

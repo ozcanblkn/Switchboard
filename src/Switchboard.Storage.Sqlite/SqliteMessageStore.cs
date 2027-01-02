@@ -484,6 +484,14 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         }
         await using (var cmd = c.CreateCommand())
         {
+            // a channel reset before it stored anything still shows when counting started
+            cmd.CommandText = "SELECT channel_id, reset_at FROM statistics_resets WHERE destination = '';";
+            await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+                stats.TryAdd(r.GetString(0), new ChannelStatistics(0, 0, 0, 0, 0, null) { ResetAt = FromMs(r.GetInt64(1)) });
+        }
+        await using (var cmd = c.CreateCommand())
+        {
             cmd.CommandText = "SELECT channel_id, COUNT(*) FROM destinations WHERE status = 'Queued' GROUP BY channel_id;";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false))
