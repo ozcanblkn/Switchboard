@@ -192,7 +192,7 @@ public sealed class MirthImportTests
         Assert.Null(AdtDefinition.Postprocessor);
         Assert.Equal("globalChannelMap.remove('deployedAt');", AdtDefinition.UndeployScript);
         Assert.Contains("DatabaseConnectionFactory.createDatabaseConnection", AdtDefinition.DeployScript, StringComparison.Ordinal);
-        Finding(AdtChannel, FindingLevel.Manual, "deploy script", "Uses DatabaseConnectionFactory, DateUtil");
+        Finding(AdtChannel, FindingLevel.Manual, "deploy script", "Uses DatabaseConnectionFactory, which");
     }
 
     [Fact]

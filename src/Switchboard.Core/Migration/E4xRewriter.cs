@@ -120,8 +120,20 @@ public static partial class E4xRewriter
             .Where(l => !IsComment(l.Text) && E4xRegex().IsMatch(l.Text))];
     }
 
+    /// <summary>Mirth objects the sandbox does not provide, and members of the ones it does (DateUtil, XmlUtil,
+    /// JsonUtil) that it does not implement, such as <c>DateUtil.getDate</c> being fine but <c>XmlUtil.toJson</c> not.</summary>
     public static IReadOnlyList<string> FindMirthApis(string code) =>
-        [.. MirthApiRegex().Matches(code).Select(m => m.Groups["api"].Value.TrimEnd('(', '.', ' ')).Distinct(StringComparer.Ordinal)];
+        [.. MirthApiRegex().Matches(code).Select(m => m.Groups["api"].Value.TrimEnd('(', '.', ' '))
+            .Concat(UtilityMemberRegex().Matches(code).Where(m => !Supported(m.Groups["object"].Value).Contains(m.Groups["member"].Value))
+                .Select(m => $"{m.Groups["object"].Value}.{m.Groups["member"].Value}"))
+            .Distinct(StringComparer.Ordinal)];
+
+    private static IReadOnlySet<string> Supported(string utility) => utility switch
+    {
+        "DateUtil" => Scripting.DateUtilScript.Members,
+        "XmlUtil" => Scripting.XmlUtilScript.Members,
+        _ => Scripting.JsonUtilScript.Members,
+    };
 
     private static string RewriteValues(string line, ref int count)
     {
@@ -240,6 +252,9 @@ public static partial class E4xRewriter
         @"|(?:=|\breturn|\()\s*<[A-Za-z][\w.:-]*[\s>/]")]
     private static partial Regex E4xRegex();
 
-    [GeneratedRegex(@"(?<api>\$(?:co|secrets)\s*\(|\b(?:DatabaseConnectionFactory|FileUtil|SerializerFactory|DateUtil|SMTPConnectionFactory|HTTPUtil|AttachmentUtil|ChannelUtil|ContextFactory|ResponseFactory|VMRouter|XmlUtil|JsonUtil|NCPDPUtil|DICOMUtil|Status|connectorMessage|connectorMap|replacer|alerts|importPackage|importClass|Packages|createSegment|createSegmentAfter|getArrayOrXmlLength)\b(?=\s*[.(])|\b(?:java|javax|org\.apache|com\.mirth)\s*\.)")]
+    [GeneratedRegex(@"(?<api>\$(?:co|secrets)\s*\(|\b(?:DatabaseConnectionFactory|FileUtil|SerializerFactory|SMTPConnectionFactory|HTTPUtil|AttachmentUtil|ChannelUtil|ContextFactory|ResponseFactory|VMRouter|NCPDPUtil|DICOMUtil|Status|connectorMessage|connectorMap|replacer|alerts|importPackage|importClass|Packages|createSegment|createSegmentAfter|getArrayOrXmlLength)\b(?=\s*[.(])|\b(?:java|javax|org\.apache|com\.mirth)\s*\.)")]
     private static partial Regex MirthApiRegex();
+
+    [GeneratedRegex(@"\b(?<object>DateUtil|XmlUtil|JsonUtil)\s*\.\s*(?<member>[A-Za-z_]\w*)")]
+    private static partial Regex UtilityMemberRegex();
 }

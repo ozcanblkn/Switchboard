@@ -52,6 +52,12 @@ public sealed class ScriptException(string message, int? line = null, Exception?
 public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary templates, LookupTables lookups, IChannelRouter router, ILogger logger)
 {
     private static readonly ConcurrentDictionary<string, Prepared<Acornima.Ast.Script>> PreparedCache = new();
+
+    // stateless, so one instance serves every script
+    private static readonly DateUtilScript DateUtil = new();
+    private static readonly XmlUtilScript XmlUtil = new();
+    private static readonly JsonUtilScript JsonUtil = new();
+
     private const string Wrapper = "(function(){\n";
     private const string WrapperEnd = "\n})()";
 
@@ -191,6 +197,9 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
         engine.SetValue("logger", new LoggerScript(logger, log, ctx.Channel.Id));
         engine.SetValue("router", new RouterScript(router, ctx));
         engine.SetValue("hl7", new Hl7Helpers());
+        engine.SetValue("DateUtil", DateUtil);
+        engine.SetValue("XmlUtil", XmlUtil);
+        engine.SetValue("JsonUtil", JsonUtil);
         engine.SetValue("uuid", new Func<string>(() => Guid.NewGuid().ToString()));
         engine.SetValue("formatDate", new Func<string, string>(f => DateTimeOffset.Now.ToString(f, CultureInfo.InvariantCulture)));
         engine.SetValue("lookup", new Func<string, string, string?, string?>((table, key, fallback) => lookups.Find(table, key) ?? fallback));

@@ -169,6 +169,8 @@ Scripts are plain JavaScript. What they can use:
 | `$cfg('key')`, `configurationMap` | Reads the server configuration map (`configuration.json`); `configurationMap` has `get`, `containsKey` and `keys` |
 | `lookup(table, code, fallback)` | Reads a lookup table |
 | `hl7.parse`, `hl7.escape`, `hl7.unescape`, `hl7.timestamp()`, `hl7.toIso(dtm)` | HL7 helpers |
+| `DateUtil.getCurrentDate(pattern)`, `formatDate(pattern, date)`, `getDate(pattern, text)`, `convertDate(in, out, text)` | Dates with Java-style patterns as Mirth scripts write them (`yyyyMMddHHmmss`, `SSS`, `EEE`, `a`, `Z`); other pattern letters are refused |
+| `XmlUtil.prettyPrint`, `encode`, `decode`; `JsonUtil.prettyPrint`, `escape` | Indent XML or JSON, escape text for XML or for a JSON string |
 | `ack(code, text)` | Builds an ACK for the current message, for script destinations that answer the sender |
 | `router.routeMessage(channelId, message)` | Sends a message to another channel and returns its response |
 | `destinationSet` | In the source filter and transformer: `destinationSet.remove('archive')`, `removeAllExcept(['lab', 'emr'])`, `removeAll()`, `contains(name)`; destinations by name or by number from 1 |
