@@ -35,6 +35,9 @@ public sealed record DestinationRecord
     public DateTimeOffset? NextAttemptAt { get; init; }
     public DateTimeOffset? SentAt { get; init; }
     public DateTimeOffset UpdatedAt { get; init; } = DateTimeOffset.UtcNow;
+    /// <summary>Queued behind the destination before it in a chain: <see cref="Encoded"/> holds the channel's transformed
+    /// message, and the destination's filter and transformer run once the earlier destination has been delivered.</summary>
+    public bool WaitingForPrevious { get; init; }
     /// <summary>channelMap at the time the destination was queued, so a retry renders templates the same way.</summary>
     public IReadOnlyDictionary<string, object?>? ChannelMap { get; init; }
 }
@@ -118,6 +121,9 @@ public interface IMessageStore
     Task<IReadOnlyList<ErrorSummary>> ErrorsSinceAsync(DateTimeOffset since, CancellationToken ct);
 
     Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, CancellationToken ct);
+
+    /// <summary>False once a message has been pruned, so files kept beside the store can follow it.</summary>
+    Task<bool> ExistsAsync(long messageId, CancellationToken ct);
 
     /// <summary>Deletes engine events older than a point in time.</summary>
     Task<int> PruneEventsAsync(DateTimeOffset olderThan, CancellationToken ct);

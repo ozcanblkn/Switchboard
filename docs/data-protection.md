@@ -44,7 +44,8 @@ store removes on reading, so it is never taken for ciphertext.
 | Response to the sender | Custom metadata columns: exact-match search (`meta.mrn=...`) |
 | Source map and channel map | Error text and filter reason: the message list, alerts and the dashboard |
 | Script log | Event log: operator actions and engine events, no message content |
-| Per destination: encoded content, response, queued channel map | |
+| Per destination: encoded content, response, queued channel map | Attachment index (`index.json`: ids, media types, sizes) |
+| Attachments (`data/attachments/.../*.dat`) | |
 
 The plain columns can still hold identifiers if a channel puts them there: a metadata column on `PID-5`, or a script
 that throws an error containing a name. Keep identifying data out of metadata when encryption matters (an MRN is usually
@@ -74,7 +75,7 @@ normally. To encrypt the old rows too, run the re-encrypt command against the sa
 dotnet Switchboard.Server.dll reencrypt
 ```
 
-It walks both tables in batches of 500 rows and rewrites every content value that is not in the form the configured
+It walks both tables in batches of 500 rows, then the attachment store, and rewrites every content value and attachment that is not in the form the configured
 keys call for. It is safe to interrupt and run again, and it can run next to the server (it takes the database write
 lock per batch), though a quiet moment is kinder to throughput.
 
@@ -104,6 +105,8 @@ the re-encrypt command.
   service manager's secret store.
 - **Back up the key separately from the database.** A backup of `messages.db` without the key is unreadable, which is
   the point; a lost key makes every encrypted row unreadable for good. There is no recovery.
+- Back up `data/attachments` together with `messages.db`: a message whose attachments are missing cannot be sent again
+  (the destination reports the missing attachment as a permanent failure).
 - Restoring an old backup needs every key that sealed rows in it. Keep retired keys for as long as you keep backups
   that may contain their rows.
 - Do not run `INSERT INTO message_text(message_text) VALUES('rebuild')` on an encrypted database: a rebuild bypasses the
@@ -156,6 +159,11 @@ Invalid fields, paths or XPaths stop the server at startup with a message that n
 
 The console shows a note above the content tabs when it is masked, explains the narrower search on the messages page,
 and hides filters on sensitive columns.
+
+- **Attachments.** Documents moved out of a message by an attachment handler (a PDF, a scanned referral) cannot be
+  masked field by field. Masked roles see that a message has attachments, with their media types and sizes, but
+  downloading one answers 403 and the console shows no link. Downloads by other roles are written to the audit trail
+  (`message.attachment`).
 
 Known limit: errors shown in the message list and the dashboard are not scrubbed.
 

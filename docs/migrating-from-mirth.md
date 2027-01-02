@@ -26,6 +26,8 @@ dotnet Switchboard.Server.dll import-mirth north-export.xml --out config/channel
 | `--disable` | Write every channel with `"enabled": false`. |
 | `--force` | Replace files that already exist in the directory. Without it they are skipped and listed. |
 
+A server export also yields `server/configuration.json` (the configuration map) and `server/global/*.js` (the global scripts that do something) in the output directory, laid out as in the config folder; copy them next to `channels/`.
+
 The command prints the report below and exits with 0 when the export could be read, 1 when it could not, and 2 for wrong arguments. Channels are validated against each other and against the files already in the output directory, so a port clash with an earlier import shows up as an `invalid` line.
 
 ```
@@ -45,6 +47,8 @@ Imaging Gateway  (not converted)
 `POST /api/import/mirth` with the XML as the body returns, for each channel, `id`, `name`, `mirthId`, `definition` (the channel file's JSON, or absent when it could not be converted), `findings`, `errors` (from the validator) and `exists`. Nothing is saved. Add `?disable=true` to validate the channels as a save with `disable` stores them: a disabled listener may share a port with a running channel, so some errors only apply to channels saved enabled. The console does this while its disable option is ticked.
 
 `POST /api/import/mirth/save` with `{ "channels": [definition, ...], "overwrite": false, "disable": true }` saves the definitions. The request is all or nothing: if any channel fails validation the answer is 400 with the errors per channel id, and existing ids give 409 unless `overwrite` is set. Both endpoints need the admin role.
+
+For a server export the preview also returns `configuration` (entries with `key`, `value`, `secret` and `description`) and `globalScripts` (`deploy`, `undeploy`, `preprocessor`, `postprocessor`). Pass them back in the save request to store them; the console offers this as a tick box. Keys already in `configuration.json` and global scripts that already exist are kept unless `overwrite` is set.
 
 ## Reading the findings
 
@@ -71,6 +75,9 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor`; scripts that only hold comments and `return` are dropped |
 | Custom metadata columns | `metadata`, reading the same map variable (`${mrn}`); the default SOURCE and TYPE columns are dropped because every message already carries its source and type |
 | Pruning (metadata days) and storage mode metadata or disabled | `storage.retainDays`, `storage.storeContent: false` |
+| Attachment handler Regex (pattern and media type), Entire Message | `attachments` with `type: regex`; Entire Message becomes a pattern that matches the whole message. Only the first of several patterns is converted, and replacement text is dropped, each with a warning. JavaScript, DICOM and custom handlers are flagged. |
+| Source max processing threads above 1 | `processingThreads` (at most 64) |
+| Destination "reattach attachments" turned off | `reattach: false` on the destination |
 
 ### Sources
 
@@ -105,7 +112,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | SMTP Sender | `smtp`: host, port, TLS or SSL, user, from, to, cc, subject, body |
 | JavaScript Writer | `script` |
 
-Velocity variables in file names, URLs, headers and e-mail fields are translated where there is an equivalent: `${message.messageId}` to `${messageId}`, `${message.channelId}` to `${channelId}`, `${date.get('yyyyMMdd')}` to `${date:yyyyMMdd}`, `${UUID}` to `${uuid}`, and map variables such as `${mrn}` or `${originalFilename}` stay as they are.
+Velocity variables in file names, URLs, headers and e-mail fields are translated where there is an equivalent: `${message.messageId}` to `${messageId}`, `${message.channelId}` to `${channelId}`, `${date.get('yyyyMMdd')}` to `${date:yyyyMMdd}`, `${UUID}` to `${uuid}`, a key of the configuration map in the same server export to `${cfg:key}`, and other map variables such as `${mrn}` or `${originalFilename}` stay as they are.
 
 ### Queues and responses
 
@@ -122,6 +129,7 @@ Velocity variables in file names, URLs, headers and e-mail fields are translated
 | Respond from a destination | `respondFrom` with the destination's name |
 | Respond from the postprocessor | `respondFrom: postprocessor` |
 | Respond from a response map variable | a postprocessor that returns it, when the channel has none |
+| Wait for previous destination | Nothing to convert: Switchboard always runs destinations one after another in list order, with earlier replies in `responseMap`, which is what Mirth's chains do. Switchboard's own `waitForPrevious` goes further (it also waits while the destination before is queued), so the importer leaves it off. Destinations that Mirth ran in a separate, parallel chain run in order too. |
 
 ### Filters
 
@@ -165,7 +173,7 @@ Mirth scripts usually read HL7 through E4X, which Switchboard does not have. The
 | `$c('k')`, `$c('k', v)` and the same for `$gc`, `$g`, `$r`, `$s` | `channelMap.get('k')`, `channelMap.put('k', v)` and so on |
 | `UUIDGenerator.getUUID()` | `uuid()` |
 
-A reference without `.toString()` is an XML list in Mirth, not a string, so it is not rewritten. Every line that still uses E4X (`for each`, `new XML`, `msg..OBX`, `.children()`, `tmp[...]`, XML literals) is listed in a `manual` finding with its line number. Scripts that call Mirth-only objects such as `DatabaseConnectionFactory`, `FileUtil`, `DateUtil`, `$cfg`, `importPackage` or Java classes are flagged the same way: Switchboard's sandbox has no file, network or Java access, so that work moves into a connector, a step or a code template. A script that no longer parses (for example because of `for each`) also fails validation: the console and the API refuse to save it until it is fixed, and the command line writes it but marks it `invalid`.
+A reference without `.toString()` is an XML list in Mirth, not a string, so it is not rewritten. Every line that still uses E4X (`for each`, `new XML`, `msg..OBX`, `.children()`, `tmp[...]`, XML literals) is listed in a `manual` finding with its line number. `$cfg('key')` and `configurationMap.get('key')` work unchanged against Switchboard's configuration map. Scripts that call Mirth-only objects such as `DatabaseConnectionFactory`, `FileUtil`, `DateUtil`, `importPackage` or Java classes are flagged the same way: Switchboard's sandbox has no file, network or Java access, so that work moves into a connector, a step or a code template. A script that no longer parses (for example because of `for each`) also fails validation: the console and the API refuse to save it until it is fixed, and the command line writes it but marks it `invalid`.
 
 ### Databases
 
@@ -179,6 +187,13 @@ JDBC URLs become ADO.NET connection strings for the three drivers Switchboard sh
 | `jdbc:sqlite:/data/north.db` | `Data Source=/data/north.db` |
 
 The user name is added. Known URL properties (encryption, application name, timeouts, schema) are translated and unknown ones are listed. The .NET SQL Server client encrypts by default, so a SQL Server connection without an encryption setting gets a reminder to add `TrustServerCertificate=true` or a trusted certificate. Other databases (Oracle, MySQL and the rest) are reported as unsupported.
+
+### Server settings
+
+A server export carries the configuration map and the global scripts.
+
+- **Configuration map.** Each entry becomes an entry of `configuration.json` with its comment as the description. Values of keys that name a credential (ending in password, secret, token, apiKey and the like) are not copied: they become `${env:MIRTH_CFG_<KEY>}` with the secret flag, and a `warning` finding lists the variables to set. Keys with characters Switchboard does not accept (spaces, for example) are listed in a `manual` finding.
+- **Global scripts.** Deploy, undeploy, preprocessor and postprocessor scripts go to `global/*.js`, with the same E4X rewriting and findings as channel scripts. Mirth's default scripts (comments and a bare `return`) are left out. Mirth runs the global deploy and undeploy scripts once per redeploy of everything; Switchboard runs them each time a channel starts or stops, so make them safe to run more than once.
 
 ### Secrets
 
@@ -198,13 +213,13 @@ Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access k
 | HTTP listener authentication | Flagged; set `apiKey`. |
 | Outbound templates, custom connector templates (anything other than the encoded message) | Flagged; build the content in a script step and assign it to `tmp`. |
 | XSLT, iterator and other step types, filters and transformers from before Mirth 3.5 | Flagged and left out. |
-| Code template libraries, alerts, the configuration map | Reported once for the export. Copy functions into `templates/*.js`, write rules in `alerts.json`, and supply configuration values as environment variables. |
-| Attachments, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |
+| Code template libraries, alerts | Reported once for the export. Copy functions into `templates/*.js` and write rules in `alerts.json`. |
+| JavaScript, DICOM and custom attachment handlers, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |
 
 ## A checklist for each channel
 
 1. Read every `manual` finding and fix it in the channel file or the form editor.
 2. Set the environment variables the `warning` findings name.
-3. Check ports, paths and host names: Mirth often used configuration map variables for them.
+3. Check ports, paths and host names: Mirth often used configuration map variables for them. Settings that take `${cfg:key}` (URLs, file names, templates) keep working; host names and ports of MLLP senders and listeners do not, so write the value in.
 4. Send a few real-looking (synthetic) messages through the test bench and compare the output with Mirth's.
 5. Enable the channel, and keep Mirth's copy stopped so the two do not compete for the same port, directory or table.

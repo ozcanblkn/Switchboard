@@ -31,17 +31,17 @@ Switchboard is built for integration teams that run on .NET and want their inter
 | Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, and `script` steps, run in order |
 | FHIR | HL7 v2 to FHIR R4 templates: Patient, Encounter, Observation and DiagnosticReport resources, and transaction bundles for ADT and ORU messages with conditional updates keyed on the patient identifier ([docs/fhir.md](docs/fhir.md)) |
 | Scripting | Sandboxed modern JavaScript (via [Jint](https://github.com/sebastienros/jint)) with HL7 path access, maps, code templates, lookups, logging, routing to other channels, ACK building |
-| Reliability | Store before acknowledge; per-destination queue modes `never`, `onFailure`, `always`; strict FIFO; retry interval and retry limit; AR/CR treated as permanent, AE/CE and network errors as transient; unprocessed messages recovered on restart |
+| Reliability | Store before acknowledge; per-destination queue modes `never`, `onFailure`, `always`; strict FIFO; retry interval and retry limit; AR/CR treated as permanent, AE/CE and network errors as transient; unprocessed messages recovered on restart; destination chains (`waitForPrevious`) that wait for a queued destination's reply; optional parallel processing per channel (`processingThreads`) with each destination queue still in order |
 | Responses | Auto ACK on receipt or after processing (AA or AE with the reason), reply with a destination's response or the postprocessor's (`respondFrom`); response transformers read replies into maps or fail the delivery |
-| Channel scripts | Deploy and undeploy scripts, a preprocessor on the raw text, a postprocessor after all destinations |
+| Channel scripts | Deploy and undeploy scripts, a preprocessor on the raw text, a postprocessor after all destinations; global deploy, undeploy, preprocessor and postprocessor scripts that run around every channel's; a server-wide configuration map (`configuration.json`) read with `$cfg('key')` in scripts and `${cfg:key}` in templates, edited in the console |
 | Alerts | Rules for errors, queue depth and inactivity (with active hours and days), per channel or tag, throttled; sent by e-mail, webhook or into a channel |
-| Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention; metadata-only mode for sensitive feeds |
+| Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention; metadata-only mode for sensitive feeds; attachment handlers (regular expression, HL7 OBX-5 of type ED, JSON path) that move documents out of the stored message into an attachment store, put them back when sending and offer them as downloads |
 | Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, a map of how all channels connect, message browser with an HL7 field inspector and a field-by-field compare of any two stages (received, transformed, each destination's output), export to HL7 or JSON lines, bulk reprocess, channel clone, import and export of the whole configuration, dark mode |
 | Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
 | Security | Users managed in the console, OpenID Connect single sign-on (Entra ID, Keycloak), PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), an append-only audit trail with CSV export, login rate limiting, strict security headers and CSP |
-| Privacy | AES-256-GCM encryption of stored message content with key rotation; patient fields masked server-side for chosen roles (HL7 fields, JSON paths, XPaths, metadata columns); message content kept out of Information-level logs |
+| Privacy | AES-256-GCM encryption of stored message content and attachments with key rotation; patient fields masked server-side for chosen roles (HL7 fields, JSON paths, XPaths, metadata columns); message content kept out of Information-level logs |
 | Observability | OpenTelemetry traces (one trace per message, across channels and HTTP hops) and metrics over OTLP; ready-made Jaeger, Prometheus and Grafana stack with a dashboard |
-| Migration | Importer for Mirth Connect channel, group and server exports: connectors, queues, filters, mapper steps and scripts, with a report of what needs manual work |
+| Migration | Importer for Mirth Connect channel, group and server exports: connectors, queues, filters, mapper steps and scripts, the configuration map, global scripts, regular expression attachment handlers and processing threads, with a report of what needs manual work |
 | Public demo | Read-only mode with anonymous visitors, secret redaction, rate limits and short retention, plus a Docker Compose and Caddy kit for HTTPS |
 
 <table>
@@ -165,7 +165,8 @@ Scripts are plain JavaScript. What they can use:
 | `msg` | The message. For HL7: `msg.get('PID-5.1')`, `msg.set('PID-8', 'F')`, `msg.exists(path)`, `msg.count('OBX')`, `msg.segments('OBX')`, `msg.addSegment(text, after)`, `msg.removeSegment('NTE')`. For JSON: a plain object. For XML: `get`/`set` by XPath. For delimited text: `msg.get('row[2].name')`, `set`, `count()`, `columns()`, `toJson()`. For X12: `msg.get('NM1[2]-03')`, `set`, `count('CLM')`, `segments('NM1')` |
 | `tmp` | Assign it to send something other than `msg` from a destination transformer (for example a FHIR resource) |
 | `channelMap`, `sourceMap`, `responseMap`, `globalChannelMap`, `globalMap` | `get`, `put`, `containsKey`, `remove`, `keys` |
-| `$('key')` | Looks a key up in the response, channel, source, global channel and global maps, in that order |
+| `$('key')` | Looks a key up in the response, channel, source, global channel and global maps, in that order, then in the configuration map |
+| `$cfg('key')`, `configurationMap` | Reads the server configuration map (`configuration.json`); `configurationMap` has `get`, `containsKey` and `keys` |
 | `lookup(table, code, fallback)` | Reads a lookup table |
 | `hl7.parse`, `hl7.escape`, `hl7.unescape`, `hl7.timestamp()`, `hl7.toIso(dtm)` | HL7 helpers |
 | `ack(code, text)` | Builds an ACK for the current message, for script destinations that answer the sender |
@@ -230,6 +231,17 @@ A failure to connect or log in is retried from the queue; an error in the statem
 
 Metadata columns are stored with each message, shown in the message browser and searchable: `GET /api/messages?channel=adt-router&meta.mrn=MRN100001`. A destination's `responseTransformer` runs steps on the reply, for example to keep the receiving system's id in the response map.
 
+Settings shared by every channel live in `config/configuration.json`, as plain values or with a description and a secret flag, and can be edited under **Templates and lookups**:
+
+```json
+{
+  "labHost": "lis.north.example.org",
+  "lisApiToken": { "value": "${env:LIS_API_TOKEN}", "secret": true, "description": "Token for the LIS API" }
+}
+```
+
+Scripts read them with `$cfg('labHost')`, message templates (HTTP URLs, file names, `set` steps) with `${cfg:labHost}`. Connection settings such as passwords still take `${env:NAME}` only. Secret values, and keys that end in password, secret, token or apiKey, are shown to administrators only. Global scripts in `config/global/` (`deploy.js`, `undeploy.js`, `preprocessor.js`, `postprocessor.js`) run for every channel: the global deploy script and preprocessor before the channel's own, the global undeploy script and postprocessor after it.
+
 ## How delivery works
 
 1. The source receives a message and the engine writes it to the store. Only then is the sender acknowledged (with `response: onReceive`) or processing starts (with `afterProcessing`).
@@ -241,9 +253,22 @@ Metadata columns are stored with each message, shown in the message browser and 
    - `always`: every message goes through the queue, so the source never waits for this destination.
 5. While a queue holds messages, new ones join the end of it. Order is preserved, which is what most receiving systems require for ADT.
 6. An `AR` or `CR` acknowledgement, an HTTP 4xx or an invalid message is a permanent failure: the message is marked as errored and the queue moves on. `AE`, `CE`, timeouts, connection errors, HTTP 408, 429 and 5xx are retried.
-7. With `afterProcessing`, the sender receives `AA`, or `AE` naming the destination that failed. With `respondFrom`, it receives that destination's response.
+7. Destinations run one after another in list order, each with the replies of those before it in `responseMap`. A destination with `waitForPrevious: true` also waits when the one before it is queued: it joins its own queue and runs its filter and transformer once that one has been delivered or has given up, with its reply.
+8. With `afterProcessing`, the sender receives `AA`, or `AE` naming the destination that failed. With `respondFrom`, it receives that destination's response.
 
 Messages that were stored but not processed when the engine stopped are picked up again at the next start.
+
+A channel processes one message at a time by default, so messages leave in the order they arrived. `"processingThreads": 4` lets up to four messages from the source run side by side (scripts, filters, transformers, storage and different destinations); each destination still sends one message at a time and its queue stays in order, but two messages can reach different destinations, or finish, in the opposite order. Keep the default for ADT and anything else where order matters. See [docs/architecture.md](docs/architecture.md#threading).
+
+Attachments keep large documents out of the stored message:
+
+```jsonc
+"attachments": { "type": "hl7" }                                           // OBX-5 data of type ED
+"attachments": { "type": "regex", "pattern": "<Document>(?<data>[^<]+)</Document>", "base64": true, "mimeType": "application/pdf" }
+"attachments": { "type": "json", "path": "$.documents[*].content", "minSize": 1024 }
+```
+
+The content goes to the attachment store (encrypted when data protection is on), the message keeps an `${attachment:id}` token, and destinations put the document back when they send unless they set `"reattach": false`. The message browser lists attachments; roles under masking see the list but cannot download them. Attachments are deleted with their message.
 
 ## Performance
 
@@ -353,6 +378,10 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | Database reader / writer, File reader / writer (local, SMB, SFTP, FTP, S3), SMTP sender | `database` source and destination; `file` (UNC path for SMB), `sftp`, `ftp` and `s3` source and destination; `smtp` destination |
 | HTTP Listener, Web Service Listener / Sender | `http` source; `soap` source and destination |
 | Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor` |
+| Global scripts | `global/deploy.js`, `undeploy.js`, `preprocessor.js`, `postprocessor.js` |
+| Configuration map, `$cfg` | `configuration.json`, `$cfg('key')`, `configurationMap.get('key')`, `${cfg:key}` in templates |
+| Attachment handlers (regular expression, entire message) | `attachments` (`regex`, `hl7`, `json`) |
+| Wait for previous destination, max processing threads | `waitForPrevious`, `processingThreads` |
 | Response transformer | `responseTransformer` per destination |
 | Custom metadata columns | `metadata`, searchable as `meta.name=value` |
 | Alerts (error, with e-mail or channel actions) | `alerts.json`: error, queue depth and inactivity rules; e-mail, webhook or channel actions |
@@ -374,9 +403,9 @@ Be clear about the gaps before you plan a migration:
 
 - No DICOM, JMS or WebDAV connectors. WS-Security in the SOAP destination is a UsernameToken with a text password: no signatures, encryption or MTOM attachments. X12 is read and written as a data type but not validated against implementation guides, and NCPDP and HL7 v3 are not parsed (handle them as raw text).
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
-- The Mirth importer leaves uncommon E4X, code templates, alerts and unsupported connectors to you; it lists each of them.
+- The Mirth importer leaves uncommon E4X, code templates, alerts, JavaScript, DICOM and custom attachment handlers and unsupported connectors to you; it lists each of them.
 - No LDAP or SAML sign-in; connect a directory through an OpenID Connect provider instead.
-- No message attachments. Encryption at rest covers message content, not metadata columns (see [docs/data-protection.md](docs/data-protection.md)).
+- Encryption at rest covers message content and attachments, not metadata columns (see [docs/data-protection.md](docs/data-protection.md)).
 
 See [docs/roadmap.md](docs/roadmap.md) for what is planned next.
 

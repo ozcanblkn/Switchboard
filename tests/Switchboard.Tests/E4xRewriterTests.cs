@@ -120,12 +120,14 @@ public sealed class E4xRewriterTests
             var db = DatabaseConnectionFactory.createDatabaseConnection(d, u, n, p);
             var f = FileUtil.read('/x');
             importPackage(Packages.java.io);
-            var cfg = $cfg('host');
+            var cfg = $cfg('host') + configurationMap.get('port');
+            var secret = $secrets('token');
             var when = new java.util.Date();
             channelMap.put('ok', true);
             """);
 
-        Assert.Equal(["DatabaseConnectionFactory", "FileUtil", "importPackage", "Packages", "java", "$cfg"], result.MirthApis);
+        // $cfg and configurationMap read Switchboard's configuration map, so they are not reported
+        Assert.Equal(["DatabaseConnectionFactory", "FileUtil", "importPackage", "Packages", "java", "$secrets"], result.MirthApis);
     }
 
     [Theory]

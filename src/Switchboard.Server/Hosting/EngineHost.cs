@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using Switchboard.Alerts;
 using Switchboard.Channels;
 using Switchboard.Pipeline;
+using Switchboard.Scripting;
 using Switchboard.Server.Security;
 using Switchboard.Storage;
 
@@ -18,6 +19,9 @@ public sealed class ConfigurationState
     public IReadOnlyDictionary<string, string> TemplateErrors { get => _templateErrors; set => _templateErrors = value; }
     public DateTimeOffset? LoadedAt { get; set; }
     public string? AlertsError { get; set; }
+    public string? ConfigurationError { get; set; }
+    private volatile IReadOnlyDictionary<string, string> _globalScriptErrors = new Dictionary<string, string>();
+    public IReadOnlyDictionary<string, string> GlobalScriptErrors { get => _globalScriptErrors; set => _globalScriptErrors = value; }
 }
 
 /// <summary>
@@ -77,6 +81,7 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
             state.TemplateErrors = engine.Templates.Load(repository.LoadTemplates());
             foreach (var (name, error) in state.TemplateErrors) log.LogError("Code template {Template}: {Error}", name, error);
             engine.Lookups.Load(repository.LoadLookups());
+            await LoadServerConfigurationAsync(ct).ConfigureAwait(false);
 
             var (channels, errors) = repository.LoadChannels();
             var invalid = new List<ChannelLoadError>(errors);
@@ -111,6 +116,40 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
         {
             _sync.Release();
         }
+    }
+
+    /// <summary>The configuration map and the global scripts. They are loaded before the channels, whose deploy scripts
+    /// may read them. A map that does not parse keeps the previous values; a global script that does not compile is
+    /// left out until it is fixed.</summary>
+    private async Task LoadServerConfigurationAsync(CancellationToken ct)
+    {
+        string? error = null;
+        try
+        {
+            var entries = repository.LoadConfiguration();
+            var problems = ConfigurationMap.Validate(entries);
+            if (problems.Count > 0) error = string.Join(" ", problems);
+            else engine.Configuration.Load(entries);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            error = ex.Message;
+        }
+        if (error is not null && error != state.ConfigurationError)
+        {
+            log.LogError("configuration.json: {Error}", error);
+            await engine.Store.AddEventAsync("error", null, $"configuration.json: {error}", ct).ConfigureAwait(false);
+        }
+        state.ConfigurationError = error;
+
+        var (scripts, scriptErrors) = GlobalScriptSet.FromSources(repository.LoadGlobalScripts());
+        engine.GlobalScripts.Current = scripts;
+        foreach (var (name, scriptError) in scriptErrors.Where(e => state.GlobalScriptErrors.GetValueOrDefault(e.Key) != e.Value))
+        {
+            log.LogError("Global script {Name}: {Error}", name, scriptError);
+            await engine.Store.AddEventAsync("error", null, $"global/{name}.js: {scriptError}", ct).ConfigureAwait(false);
+        }
+        state.GlobalScriptErrors = scriptErrors;
     }
 
     /// <summary>Alert rules that do not parse or validate keep the previous rules running, like channels do.</summary>
@@ -180,6 +219,18 @@ public sealed class Pruner(ChannelEngine engine, IOptions<SwitchboardOptions> op
                         log.LogInformation("Pruned {Count} messages from {Channel}", removed, c.Definition.Id);
                         var age = demo.Enabled ? $"{ResetAge(demo).TotalHours:0} hours" : $"{c.Definition.Storage.RetainDays} days";
                         await engine.Store.AddEventAsync("info", c.Definition.Id, $"Pruned {removed} messages older than {age}", ct).ConfigureAwait(false);
+                    }
+                    if (engine.Attachments is { } attachments)
+                    {
+                        try
+                        {
+                            var folders = await attachments.PruneAsync(c.Definition.Id, cutoff, engine.Store.ExistsAsync, ct).ConfigureAwait(false);
+                            if (folders > 0) log.LogInformation("Deleted the attachments of {Count} pruned messages from {Channel}", folders, c.Definition.Id);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            log.LogWarning("Pruning attachments of {Channel}: {Error}", c.Definition.Id, ex.Message); // tried again next time
+                        }
                     }
                 }
                 if (demo.Enabled)

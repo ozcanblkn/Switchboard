@@ -10,7 +10,8 @@ public sealed record ChannelLoadError(string File, string Error);
 
 /// <summary>
 /// Configuration lives in plain files so it can be reviewed and versioned like code:
-/// <c>channels/*.json</c>, <c>templates/*.js</c> (code templates) and <c>lookups/*.csv</c>.
+/// <c>channels/*.json</c>, <c>templates/*.js</c> (code templates), <c>lookups/*.csv</c>, <c>configuration.json</c> (the
+/// configuration map) and <c>global/*.js</c> (global scripts).
 /// </summary>
 public sealed class ChannelRepository(string root)
 {
@@ -19,6 +20,8 @@ public sealed class ChannelRepository(string root)
     public string TemplatesDirectory => Path.Combine(Root, "templates");
     public string LookupsDirectory => Path.Combine(Root, "lookups");
     public string AlertsFile => Path.Combine(Root, "alerts.json");
+    public string ConfigurationFile => Path.Combine(Root, "configuration.json");
+    public string GlobalScriptsDirectory => Path.Combine(Root, "global");
 
     public void EnsureCreated()
     {
@@ -90,6 +93,40 @@ public sealed class ChannelRepository(string root)
         var temp = AlertsFile + ".tmp";
         File.WriteAllText(temp, json);
         File.Move(temp, AlertsFile, overwrite: true);
+    }
+
+    public string? LoadConfigurationText() => File.Exists(ConfigurationFile) ? File.ReadAllText(ConfigurationFile) : null;
+
+    /// <summary>The configuration map; an absent file is an empty map.</summary>
+    /// <exception cref="JsonException">The file is not a JSON object of key/value pairs.</exception>
+    public IReadOnlyList<ConfigurationEntry> LoadConfiguration() =>
+        LoadConfigurationText() is { } text ? ConfigurationMap.Parse(text) : [];
+
+    public void SaveConfiguration(IEnumerable<ConfigurationEntry> entries)
+    {
+        Directory.CreateDirectory(Root);
+        var temp = ConfigurationFile + ".tmp";
+        File.WriteAllText(temp, ConfigurationMap.Serialize(entries));
+        File.Move(temp, ConfigurationFile, overwrite: true);
+    }
+
+    /// <summary>deploy.js, undeploy.js, preprocessor.js and postprocessor.js from the global folder, by name.</summary>
+    public IReadOnlyDictionary<string, string> LoadGlobalScripts() =>
+        ReadAll(GlobalScriptsDirectory, "*.js").Where(kv => GlobalScriptSet.Names.Contains(kv.Key.ToLowerInvariant()))
+            .ToDictionary(kv => kv.Key.ToLowerInvariant(), kv => kv.Value, StringComparer.Ordinal);
+
+    /// <summary>Writes a global script; empty text deletes the file, which turns the script off.</summary>
+    public void SaveGlobalScript(string name, string code)
+    {
+        if (!GlobalScriptSet.Names.Contains(name)) throw new ArgumentException($"'{name}' is not a global script: use {string.Join(", ", GlobalScriptSet.Names)}.", nameof(name));
+        var path = Path.Combine(GlobalScriptsDirectory, name + ".js");
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            if (File.Exists(path)) File.Delete(path);
+            return;
+        }
+        Directory.CreateDirectory(GlobalScriptsDirectory);
+        File.WriteAllText(path, code);
     }
 
     private string PathFor(string id) => ChannelValidator.IsValidId(id)
@@ -209,6 +246,9 @@ public static partial class ChannelValidator
             if (string.IsNullOrWhiteSpace(m.Field)) errors.Add($"metadata[{i}].field is required.");
         }
 
+        if (c.ProcessingThreads is { } threads && threads is < 1 or > 64) errors.Add("processingThreads must be between 1 and 64.");
+        if (c.Attachments is { } attachments) CheckAttachments(attachments, c, errors);
+
         CheckFilter(c.Filter, "filter", c.DataType, errors);
         CheckSteps(c.Transformer, "transformer", c.DataType, errors);
 
@@ -220,6 +260,7 @@ public static partial class ChannelValidator
             else if (!names.Add(d.Name)) errors.Add($"{at}.name '{d.Name}' is used twice.");
             if (d.Queue.RetryIntervalSeconds < 1) errors.Add($"{at}.queue.retryIntervalSeconds must be at least 1.");
             if (d.TimeoutSeconds < 1) errors.Add($"{at}.timeoutSeconds must be at least 1.");
+            if (d.WaitForPrevious && i == 0) errors.Add($"{at}.waitForPrevious: the first destination has no destination before it to wait for.");
             switch (d)
             {
                 case MllpDestination m:
@@ -350,6 +391,39 @@ public static partial class ChannelValidator
                 errors.Add($"{at}: '{path}' is not a delimited path (e.g. row[2].name, row[1].3, name).");
                 break;
         }
+    }
+
+    private static void CheckAttachments(AttachmentSettings a, ChannelDefinition c, List<string> errors)
+    {
+        switch (a.Type)
+        {
+            case AttachmentHandler.Regex:
+                if (string.IsNullOrEmpty(a.Pattern)) errors.Add("attachments.pattern is required for the regex handler.");
+                else CheckRegex(a.Pattern, "attachments.pattern", errors);
+                break;
+            case AttachmentHandler.Hl7:
+                if (c.DataType != DataType.Hl7v2) errors.Add("attachments: the hl7 handler only applies to HL7 v2 channels.");
+                break;
+            case AttachmentHandler.Json:
+                if (c.DataType is not (DataType.Json or DataType.Raw)) errors.Add("attachments: the json handler applies to JSON (or raw text) channels.");
+                if (string.IsNullOrWhiteSpace(a.Path)) errors.Add("attachments.path is required for the json handler.");
+                else
+                {
+                    try
+                    {
+                        Privacy.JsonPath.Parse(a.Path);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        errors.Add($"attachments.path: {ex.Message}");
+                    }
+                }
+                break;
+        }
+        if (a.MimeType is { Length: > 0 } mime && !System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(mime, out _))
+            errors.Add($"attachments.mimeType '{mime}' is not a media type (e.g. application/pdf).");
+        if (a.MinSize < 0) errors.Add("attachments.minSize cannot be negative.");
+        if (!c.Storage.StoreContent) errors.Add("attachments: the channel does not store content (storage.storeContent is false), so there is nothing to extract.");
     }
 
     private static void CheckBatch(BatchSettings batch, List<string> errors)

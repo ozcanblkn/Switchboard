@@ -2,6 +2,7 @@
 import { h, fill } from './dom.js';
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const entries = (n) => `${n} configuration map entr${n === 1 ? 'y' : 'ies'}`;
 const order = { manual: 0, warning: 1, info: 2 };
 
 // most urgent first; the sort is stable, so findings of one level keep the channel's order
@@ -32,16 +33,29 @@ export function mirthImportDialog({ api, toast, onSaved }) {
   const overwrite = h('input', { type: 'checkbox' });
   const overwriteLabel = h('label', { class: 'check hidden' }, overwrite, 'Replace channels that already exist');
   const save = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Save selected channels');
+  // the configuration map and global scripts of a server export, saved with the channels unless unticked
+  const serverBox = h('input', { type: 'checkbox', checked: true, onchange: () => update() });
+  const serverLabel = h('label', { class: 'check hidden' }, serverBox, h('span'));
+  let server = null;
   let rows = [];
 
   const update = () => {
     const chosen = rows.filter((r) => r.box.checked);
-    save.disabled = chosen.length === 0;
-    save.textContent = chosen.length ? `Save ${plural(chosen.length, 'channel')}` : 'Save selected channels';
+    const withServer = server && serverBox.checked;
+    save.disabled = chosen.length === 0 && !withServer;
+    save.textContent = chosen.length ? `Save ${plural(chosen.length, 'channel')}${withServer ? ' and server settings' : ''}` : withServer ? 'Save server settings' : 'Save selected channels';
     overwriteLabel.classList.toggle('hidden', !chosen.some((r) => r.channel.exists));
   };
 
   const show = (result) => {
+    const scripts = Object.entries(result.globalScripts ?? {}).filter(([, code]) => code).map(([name]) => name);
+    server = result.configuration?.length || scripts.length ? { configuration: result.configuration ?? [], globalScripts: result.globalScripts ?? null } : null;
+    serverLabel.classList.toggle('hidden', !server);
+    if (server) {
+      const parts = [result.configuration.length ? entries(result.configuration.length) : null,
+        scripts.length ? `the global ${scripts.join(', ')} script${scripts.length === 1 ? '' : 's'}` : null].filter(Boolean);
+      serverLabel.lastChild.textContent = `Also save ${parts.join(' and ')} (existing entries and scripts are kept unless replaced)`;
+    }
     rows = result.channels.map((channel) => {
       const saveable = channel.definition && channel.errors.length === 0;
       return {
@@ -77,6 +91,8 @@ export function mirthImportDialog({ api, toast, onSaved }) {
 
   const runPreview = async () => {
     const run = ++latest;
+    server = null;
+    serverLabel.classList.add('hidden');
     rows = [];
     update();
     fill(preview);
@@ -113,8 +129,9 @@ export function mirthImportDialog({ api, toast, onSaved }) {
     const channels = rows.filter((r) => r.box.checked).map((r) => r.channel.definition);
     save.disabled = true;
     try {
-      const r = await api('/api/import/mirth/save', { method: 'POST', body: JSON.stringify({ channels, overwrite: overwrite.checked, disable: disable.checked }) });
-      toast(`Saved ${plural(r.saved.length, 'channel')}${disable.checked ? ', disabled' : ''}`);
+      const extra = server && serverBox.checked ? server : {};
+      const r = await api('/api/import/mirth/save', { method: 'POST', body: JSON.stringify({ channels, overwrite: overwrite.checked, disable: disable.checked, ...extra }) });
+      toast(`Saved ${plural(r.saved.length, 'channel')}${disable.checked ? ', disabled' : ''}${r.configuration ? `, ${entries(r.configuration)}` : ''}${r.globalScripts?.length ? `, global ${r.globalScripts.join(', ')}` : ''}`);
       dlg.close();
       onSaved();
     } catch (e) {
@@ -133,7 +150,7 @@ export function mirthImportDialog({ api, toast, onSaved }) {
       status, preview,
       h('div', { class: 'mirth-options' },
         h('label', { class: 'check' }, disable, 'Save them disabled, so nothing starts before you have reviewed it'),
-        overwriteLabel),
+        overwriteLabel, serverLabel),
       h('div', { class: 'buttons' }, h('button', { class: 'btn', value: 'close' }, 'Close'), save)));
   document.body.append(dlg);
   dlg.addEventListener('close', () => dlg.remove());

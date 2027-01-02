@@ -24,7 +24,8 @@ public sealed class TestEngine : IAsyncDisposable
         _http = http ?? new HttpClient();
         System.IO.Directory.CreateDirectory(_dir);
         _store = new SqliteMessageStore(Path.Combine(_dir, "messages.db"));
-        Engine = new ChannelEngine(_store, new HttpSourceRegistry(), _http, limits ?? new ScriptLimits(), NullLoggerFactory.Instance, time);
+        Engine = new ChannelEngine(_store, new HttpSourceRegistry(), _http, limits ?? new ScriptLimits(), NullLoggerFactory.Instance, time,
+            new AttachmentStore(Path.Combine(_dir, "attachments")));
     }
 
     public ChannelEngine Engine { get; }
@@ -124,6 +125,9 @@ public sealed class FakeReceiver : IAsyncDisposable
     /// <summary>ACK code to answer with; a function lets a test change its mind per message.</summary>
     public Func<Hl7Message, string> Code { get; set; } = _ => AckCode.Accept;
 
+    /// <summary>Awaited before each ACK is written, so a test can hold a sender mid-send.</summary>
+    public Func<Hl7Message, Task> Gate { get; set; } = _ => Task.CompletedTask;
+
     private async Task AcceptAsync()
     {
         try
@@ -150,6 +154,7 @@ public sealed class FakeReceiver : IAsyncDisposable
                 {
                     var m = Hl7Message.Parse(text);
                     lock (Received) Received.Add(text);
+                    await Gate(m);
                     var ack = Acknowledgement.Create(m, Code(m), Code(m) == AckCode.Accept ? null : "rejected by test");
                     await stream.WriteAsync(Mllp.Frame(ack.ToString(), Encoding.UTF8), _cts.Token);
                 }

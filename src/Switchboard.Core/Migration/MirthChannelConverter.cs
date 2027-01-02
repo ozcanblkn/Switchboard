@@ -7,7 +7,8 @@ using Switchboard.Channels;
 namespace Switchboard.Migration;
 
 /// <summary>Converts one Mirth <c>&lt;channel&gt;</c> element. One instance per channel; it collects the findings as it goes.</summary>
-internal sealed partial class MirthChannelConverter(XElement channel, string id, IReadOnlyDictionary<string, string> idsByMirthId)
+/// <param name="configKeys">Keys of the configuration map in the same export: ${key} in a connector setting becomes ${cfg:key}.</param>
+internal sealed partial class MirthChannelConverter(XElement channel, string id, IReadOnlyDictionary<string, string> idsByMirthId, IReadOnlySet<string>? configKeys = null)
 {
     private readonly List<ImportFinding> _findings = [];
     private DataType _dataType = DataType.Hl7v2;
@@ -50,6 +51,8 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
         var metadata = Metadata();
         var storage = Storage();
         ChannelProperties();
+        var attachments = AttachmentsOf(storage.StoreContent);
+        var threads = ProcessingThreads(sourceConnector);
 
         var definition = source is null ? null : new ChannelDefinition
         {
@@ -69,6 +72,8 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             Postprocessor = postprocessor,
             Metadata = metadata,
             Storage = storage,
+            Attachments = attachments,
+            ProcessingThreads = threads,
         };
 
         return new ImportedChannel { MirthId = mirthId, Name = name, Id = id, Definition = definition, Findings = _findings };
@@ -91,10 +96,62 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             Warn("channel", $"The channel's initial state in Mirth is {initial.ToLowerInvariant()}. Switchboard starts every enabled channel when it is deployed; set enabled to false if it should stay off.");
         if (Bool(props, "encryptData"))
             Warn("channel", "Mirth encrypted this channel's stored messages. Switchboard does not encrypt the message store; use disk encryption, or set storage.storeContent to false.");
-        if (Text(props?.Element("attachmentProperties"), "type") is { } attachments && attachments != "None")
-            Warn("channel", $"The channel extracts attachments ({attachments}). Switchboard keeps attachments inside the message.");
     }
 
+    /// <summary>
+    /// Mirth's attachment handler. A regular expression (Mirth keeps one or more under regex.pattern or regex.exp keys,
+    /// with a media type under regex.mimetype) becomes the regex handler; "Entire Message" becomes a pattern that takes
+    /// the whole message. JavaScript, DICOM and custom handlers have no equivalent.
+    /// </summary>
+    private AttachmentSettings? AttachmentsOf(bool storeContent)
+    {
+        var props = channel.Element("properties")?.Element("attachmentProperties");
+        var type = Text(props, "type");
+        if (type is null or "None") return null;
+        const string element = "attachments";
+        if (!storeContent)
+        {
+            Info(element, $"Mirth extracted attachments ({type}), but the channel stores no content, so Switchboard has nothing to extract.");
+            return null;
+        }
+        var entries = props?.Element("properties")?.Elements("entry")
+            .Select(e => e.Elements().ToList()).Where(p => p.Count >= 2)
+            .Select(p => (Key: p[0].Value, Value: p[1].Value)).ToList() ?? [];
+        var mime = entries.FirstOrDefault(e => e.Key.StartsWith("regex.mimetype", StringComparison.OrdinalIgnoreCase)).Value;
+        var mimeType = string.IsNullOrWhiteSpace(mime) ? null : mime.Trim();
+        switch (type)
+        {
+            case "Regex":
+                var patterns = entries.Where(e => (e.Key.StartsWith("regex.pattern", StringComparison.OrdinalIgnoreCase) || e.Key.StartsWith("regex.exp", StringComparison.OrdinalIgnoreCase))
+                    && e.Value.Length > 0).Select(e => e.Value).ToList();
+                if (patterns.Count == 0)
+                {
+                    Manual(element, "Mirth extracted attachments with a regular expression the export does not hold. Set attachments.pattern by hand.");
+                    return null;
+                }
+                if (patterns.Count > 1)
+                    Warn(element, $"Mirth used {patterns.Count} regular expressions; only the first was converted. Combine them into one pattern with |.");
+                if (entries.Any(e => e.Key.StartsWith("regex.replace", StringComparison.OrdinalIgnoreCase) && e.Value.Length > 0))
+                    Warn(element, "Mirth replaced text in the extracted content; Switchboard stores and puts it back unchanged.");
+                Info(element, "The attachment handler was converted. Mirth's pattern is a Java regular expression; check it still matches.");
+                return new AttachmentSettings { Type = AttachmentHandler.Regex, Pattern = patterns[0], MimeType = mimeType };
+            case "Entire Message":
+                Info(element, "Mirth stored the entire message as an attachment. The regex handler does the same with a pattern that matches the whole message.");
+                return new AttachmentSettings { Type = AttachmentHandler.Regex, Pattern = @"^[\s\S]+$", MimeType = mimeType };
+            default:
+                Manual(element, $"Mirth extracted attachments with a {type} handler, which Switchboard does not have. Use the regex, hl7 (OBX-5 of type ED) or json handler.");
+                return null;
+        }
+    }
+
+    /// <summary>Mirth's maximum processing threads for the source.</summary>
+    private int? ProcessingThreads(XElement sourceConnector)
+    {
+        var threads = Int(sourceConnector.Element("properties")?.Element("sourceConnectorProperties"), "processingThreads");
+        if (threads is not > 1) return null;
+        Info("source", $"Mirth processed up to {threads} messages at once; so does Switchboard (processingThreads). Messages can then finish out of order.");
+        return Math.Min(threads.Value, 64);
+    }
     private string? ChannelScript(string element, string label)
     {
         var code = Text(channel, element);
@@ -226,7 +283,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
     }
 
     // a script that is only comments and "return" does nothing, whatever Mirth filled it with
-    private static bool IsNoOp(string code)
+    internal static bool IsNoOp(string code)
     {
         var stripped = Comments().Replace(code, "");
         stripped = Whitespace().Replace(stripped, "");
@@ -246,6 +303,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             if (key == "message.channelId") return "${channelId}";
             if (key is "channelName" or "originalFilename") return m.Value;
             if (key == "UUID") return "${uuid}";
+            if (configKeys?.Contains(key) == true) return "${cfg:" + key + "}";
             if (DateFormat().Match(key) is { Success: true } date) return "${date:" + JavaDateFormat(date.Groups[2].Value) + "}";
             if (MapsGet().Match(key) is { Success: true } map) return "${" + map.Groups[2].Value + "}";
             if (SimpleName().IsMatch(key)) return m.Value;

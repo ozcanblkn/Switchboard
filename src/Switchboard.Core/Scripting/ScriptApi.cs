@@ -238,3 +238,13 @@ public sealed class X12Script(X12Content content)
 
     public override string ToString() => Content.Serialize();
 }
+
+/// <summary><c>configurationMap</c>: the server's configuration map, read-only. <c>${env:NAME}</c> values come back resolved.</summary>
+public sealed class ConfigurationMapScript(ConfigurationMap? map)
+{
+    public string? Get(string key) => map?.Get(key);
+
+    public bool ContainsKey(string key) => map?.Contains(key) == true;
+
+    public string[] Keys() => map is null ? [] : [.. map.Entries.Select(e => e.Key)];
+}

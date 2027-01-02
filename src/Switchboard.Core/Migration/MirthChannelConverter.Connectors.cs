@@ -360,6 +360,7 @@ internal sealed partial class MirthChannelConverter
             Transformer = ConvertSteps(transformer, $"{scope} transformer"),
             ResponseTransformer = ConvertSteps(connector.Element("responseTransformer"), $"{scope} response transformer"),
             OutboundDataType = outboundType,
+            Reattach = string.Equals(Text(props?.Element("destinationConnectorProperties"), "reattachAttachments"), "false", StringComparison.OrdinalIgnoreCase) ? false : null,
         };
     }
 

@@ -45,6 +45,51 @@ public sealed record ChannelDefinition
     public IReadOnlyList<MetadataColumn> Metadata { get; init; } = [];
 
     public StorageSettings Storage { get; init; } = new();
+
+    /// <summary>Moves large embedded content (a PDF in OBX-5, a base64 image in a JSON document) out of the stored
+    /// message into the attachment store, leaving a token that destinations replace with the content when they send.</summary>
+    public AttachmentSettings? Attachments { get; init; }
+
+    /// <summary>How many messages the channel processes at once; null or 1 processes them one at a time, in the order
+    /// they arrive. More threads raise throughput, but messages can finish out of order: each destination still
+    /// delivers in the order messages reached it, which is no longer the order they were received.</summary>
+    public int? ProcessingThreads { get; init; }
+}
+
+public enum AttachmentHandler
+{
+    /// <summary>Every match of <see cref="AttachmentSettings.Pattern"/>; a group named <c>data</c>, or else group 1,
+    /// narrows what is taken out.</summary>
+    Regex,
+    /// <summary>The data component (OBX-5.5) of every OBX whose value type (OBX-2) is ED.</summary>
+    Hl7,
+    /// <summary>Every string the JSON path <see cref="AttachmentSettings.Path"/> selects.</summary>
+    Json,
+}
+
+/// <summary>An attachment handler. Extracted content is stored next to the message store, encrypted when message
+/// encryption is on, and deleted with its message.</summary>
+public sealed record AttachmentSettings
+{
+    public required AttachmentHandler Type { get; init; }
+
+    /// <summary>For <c>regex</c>.</summary>
+    public string? Pattern { get; init; }
+
+    /// <summary>For <c>json</c>: a JSON path such as <c>$.document.data</c> or <c>$..content</c>.</summary>
+    public string? Path { get; init; }
+
+    /// <summary>Media type of what is extracted. The HL7 handler reads it from OBX-5.2 and OBX-5.3 and uses this only
+    /// when they are empty.</summary>
+    public string? MimeType { get; init; }
+
+    /// <summary>The extracted text is base64, so a download decodes it. The HL7 handler reads this from OBX-5.4.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Base64 { get; init; }
+
+    /// <summary>Content shorter than this many characters stays in the message.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int MinSize { get; init; }
 }
 
 public enum DataType { Hl7v2, Json, Xml, Raw, Delimited, X12 }
@@ -388,6 +433,16 @@ public abstract record DestinationDefinition
     /// <summary>Steps run on the receiver's response after a successful send. The response is the message
     /// (<c>msg</c>); steps can copy values into maps, rewrite it, or throw to mark the send as failed.</summary>
     public IReadOnlyList<TransformStep> ResponseTransformer { get; init; } = [];
+
+    /// <summary>Waits while the destination before it is queued: this one then goes into its own queue and runs once
+    /// that one has been delivered or has given up, so its filter and transformer can read the earlier response from
+    /// <c>responseMap</c>. When the earlier destination is sent or fails at once, this one runs straight after it.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WaitForPrevious { get; init; }
+
+    /// <summary>Put extracted attachments back into the message before sending it; null means true. False sends the
+    /// message without them (the tokens are removed).</summary>
+    public bool? Reattach { get; init; }
 }
 
 public sealed record MllpDestination : DestinationDefinition

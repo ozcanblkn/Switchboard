@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using Switchboard.Channels;
 using Switchboard.Connectors;
 using Switchboard.Pipeline;
+using Switchboard.Scripting;
 using Switchboard.Server.Audit;
 using Switchboard.Server.Hosting;
 using Switchboard.Server.Security;
@@ -20,6 +21,7 @@ public sealed record LoginRequest(string Username, string Password);
 public sealed record SendRequest(string Message);
 public sealed record TestRequest(JsonElement Channel, string Message);
 public sealed record TextBody(string Text);
+public sealed record ConfigurationBody(IReadOnlyList<ConfigurationEntry>? Entries);
 
 public static class Endpoints
 {
@@ -75,7 +77,9 @@ public static class Endpoints
                 },
                 problems = config.ChannelErrors.Select(e => new { e.File, e.Error })
                     .Concat(config.TemplateErrors.Select(e => new { File = $"templates/{e.Key}.js", Error = e.Value }))
-                    .Concat(config.AlertsError is { } alertsError ? [new { File = "alerts.json", Error = alertsError }] : []),
+                    .Concat(config.AlertsError is { } alertsError ? [new { File = "alerts.json", Error = alertsError }] : [])
+                    .Concat(config.ConfigurationError is { } configurationError ? [new { File = "configuration.json", Error = configurationError }] : [])
+                    .Concat(config.GlobalScriptErrors.Select(e => new { File = $"global/{e.Key}.js", Error = e.Value })),
                 version = typeof(Endpoints).Assembly.GetName().Version?.ToString(3),
             });
         });
@@ -220,6 +224,32 @@ public static class Endpoints
             }
         }).RequireAuthorization(Roles.CanOperate);
 
+        api.MapGet("/messages/{id:long}/attachments", async (long id, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            if (await engine.Store.SearchAsync(new MessageQuery { Before = id + 1, Limit = 1 }, ct) is not { Items: [var m] } || m.Id != id) return Results.NotFound();
+            var list = engine.Attachments is { } store ? await store.ListAsync(m.ChannelId, id, ct) : [];
+            return Results.Ok(new { attachments = list, downloadable = !masking.AppliesTo(user) });
+        });
+
+        // attachments are patient documents that cannot be masked field by field, so a masked role gets none of them
+        api.MapGet("/messages/{id:long}/attachments/{attachmentId}", async (long id, string attachmentId, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            if (masking.AppliesTo(user)) return Results.Problem("Attachments hold patient data, which your role cannot download.", statusCode: 403);
+            if (engine.Attachments is not { } store) return Results.NotFound();
+            if (await engine.Store.SearchAsync(new MessageQuery { Before = id + 1, Limit = 1 }, ct) is not { Items: [var m] } || m.Id != id) return Results.NotFound();
+            try
+            {
+                var list = await store.ListAsync(m.ChannelId, id, ct);
+                if (await store.ReadAsync(m.ChannelId, id, attachmentId, ct) is not { } attachment) return Results.NotFound();
+                var position = list.Select((a, i) => (a, i)).FirstOrDefault(x => x.a.Id == attachmentId).i + 1;
+                return Results.File(Pipeline.Attachments.Decode(attachment), attachment.MimeType, Pipeline.Attachments.FileName(id, position, attachment.MimeType));
+            }
+            catch (ContentDecryptionException ex)
+            {
+                return Results.Problem(ex.Message, statusCode: 500);
+            }
+        });
+
         api.MapGet("/events", async (ChannelEngine engine, string? channel, int? limit, CancellationToken ct) =>
             Results.Ok(await engine.Store.EventsAsync(string.IsNullOrEmpty(channel) ? null : channel, limit ?? 200, ct)));
     }
@@ -252,6 +282,56 @@ public static class Endpoints
 
         api.MapGet("/global-map", (ChannelEngine engine) =>
             Results.Ok(engine.GlobalMap.OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => Convert.ToString(kv.Value, CultureInfo.InvariantCulture))));
+
+        // what the file holds, not what the engine runs: an entry saved with a mistake is shown so it can be fixed
+        api.MapGet("/configuration", (ChannelRepository repo, ConfigurationState state, ClaimsPrincipal user) =>
+        {
+            IReadOnlyList<ConfigurationEntry> entries;
+            try
+            {
+                entries = repo.LoadConfiguration();
+            }
+            catch (JsonException ex)
+            {
+                return Results.Ok(new { entries = Array.Empty<ConfigurationEntry>(), error = ex.Message });
+            }
+            return Results.Ok(new { entries = user.MaySeeSecrets() ? entries : ConfigurationMap.Redact(entries), error = state.ConfigurationError });
+        });
+
+        api.MapPut("/configuration", async (ConfigurationBody body, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
+        {
+            var incoming = (body.Entries ?? []).Select(e => e with { Key = e.Key.Trim(), Description = string.IsNullOrWhiteSpace(e.Description) ? null : e.Description }).ToList();
+            if (ConfigurationMap.Validate(incoming) is { Count: > 0 } problems)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["entries"] = [.. problems] });
+            IReadOnlyList<ConfigurationEntry> current;
+            try
+            {
+                current = repo.LoadConfiguration();
+            }
+            catch (JsonException)
+            {
+                current = []; // the file is being replaced; nothing in it can be kept
+            }
+            repo.SaveConfiguration(ConfigurationMap.Merge(incoming, current));
+            await host.SyncAsync(ct);
+            return Results.Ok();
+        }).RequireAuthorization(Roles.CanAdminister);
+
+        api.MapGet("/global-scripts", (ChannelRepository repo, ConfigurationState state) =>
+        {
+            var sources = repo.LoadGlobalScripts();
+            return Results.Ok(GlobalScriptSet.Names.Select(n => new { name = n, code = sources.GetValueOrDefault(n) ?? "", error = state.GlobalScriptErrors.GetValueOrDefault(n) }));
+        });
+
+        api.MapPut("/global-scripts/{name}", async (string name, TextBody body, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
+        {
+            if (!GlobalScriptSet.Names.Contains(name)) return Results.NotFound();
+            if (!string.IsNullOrWhiteSpace(body.Text) && Scripting.ScriptHost.Validate(body.Text) is { } error)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["code"] = [error] });
+            repo.SaveGlobalScript(name, body.Text);
+            await host.SyncAsync(ct);
+            return Results.Ok();
+        }).RequireAuthorization(Roles.CanAdminister);
     }
 
     private static async Task<(ChannelDefinition? Channel, string? Error)> ReadChannelAsync(HttpRequest request, CancellationToken ct)

@@ -61,7 +61,8 @@ builder.Services.AddSingleton(sp => new ChannelEngine(
     sp.GetRequiredService<HttpSourceRegistry>(),
     sp.GetRequiredService<IHttpClientFactory>().CreateClient("destinations"),
     new ScriptLimits { Timeout = TimeSpan.FromSeconds(settings.ScriptTimeoutSeconds), MemoryBytes = settings.ScriptMemoryMegabytes * 1024L * 1024L },
-    sp.GetRequiredService<ILoggerFactory>()));
+    sp.GetRequiredService<ILoggerFactory>(),
+    attachments: new AttachmentStore(Path.Combine(settings.DataDirectory, "attachments"), cipher)));
 builder.Services.AddSingleton(_ => new ChannelRepository(settings.ConfigDirectory));
 builder.Services.AddSingleton<ConfigurationState>();
 builder.Services.AddHttpClient("alerts");

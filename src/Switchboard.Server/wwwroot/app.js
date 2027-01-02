@@ -689,7 +689,7 @@ async function messagesView(main, params) {
 }
 
 async function messageDetail(container, id, params, masked = false) {
-  const m = await api(`/api/messages/${id}`);
+  const [m, files] = await Promise.all([api(`/api/messages/${id}`), api(`/api/messages/${id}/attachments`).catch(() => null)]);
   // fetched once per page load; a failure only means no link
   const telemetry = m.sourceMap?.traceId ? (state.telemetry ??= await api('/api/telemetry').catch(() => ({}))) : null;
   const s = m.message;
@@ -715,6 +715,7 @@ async function messageDetail(container, id, params, masked = false) {
     fill(pane,
       h('dl', { class: 'kv' }, h('dt', {}, 'Status'), h('dd', {}, statusChip(d.status)), h('dt', {}, 'Attempts'), h('dd', {}, d.attempts),
         d.sentAt ? [h('dt', {}, 'Sent'), h('dd', {}, time(d.sentAt))] : null,
+        d.waitingForPrevious ? [h('dt', {}, 'Waiting'), h('dd', {}, 'For the destination before it to be delivered or give up')] : null,
         d.nextAttemptAt ? [h('dt', {}, 'Next attempt'), h('dd', {}, time(d.nextAttemptAt))] : null,
         d.filterReason ? [h('dt', {}, 'Filtered'), h('dd', {}, d.filterReason)] : null,
         d.error ? [h('dt', {}, 'Error'), h('dd', { style: 'color:var(--error)' }, d.error)] : null),
@@ -738,6 +739,9 @@ async function messageDetail(container, id, params, masked = false) {
       m.sourceMap?.traceId ? [h('dt', {}, 'Trace'), h('dd', { class: 'mono' }, traceLink(m.sourceMap.traceId, telemetry?.traceUrlTemplate))] : null,
       m.filterReason ? [h('dt', {}, 'Filtered'), h('dd', {}, m.filterReason)] : null,
       s.error ? [h('dt', {}, 'Error'), h('dd', { style: 'color:var(--error)' }, s.error)] : null,
+      files?.attachments?.length ? [h('dt', {}, 'Attachments'), h('dd', {}, files.attachments.map((a, i) => h('div', {},
+        files.downloadable ? h('a', { href: `/api/messages/${s.id}/attachments/${a.id}`, download: '' }, `Attachment ${i + 1}`) : h('span', { title: 'Your role cannot download patient documents' }, `Attachment ${i + 1}`),
+        h('span', { class: 'muted' }, ` ${a.mimeType}, ${nf.format(a.size)} bytes${a.base64 ? ' (base64)' : ''}`))))] : null,
       mapView('Metadata', s.metadata), mapView('sourceMap', m.sourceMap), mapView('channelMap', m.channelMap),
       m.log?.length ? [h('dt', {}, 'Script log'), h('dd', { class: 'mono' }, m.log.map((l) => h('div', {}, `${l.level} ${l.text}`)))] : null),
     ...(masked ? [h('p', { class: 'note masked-note' }, 'Patient fields are masked for your role and shown as ***.')] : []),
@@ -839,7 +843,7 @@ async function eventsList(container, channel) {
 async function libraryView(main) {
   const [templates, lookups] = await Promise.all([api('/api/templates'), api('/api/lookups')]);
   main.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Templates and lookups'),
-    h('p', {}, 'Code templates are JavaScript functions every script can call. Lookup tables translate codes in map steps and in scripts with lookup(table, code, fallback).'))));
+    h('p', {}, 'Code templates are JavaScript functions every script can call. Lookup tables translate codes in map steps and in scripts with lookup(table, code, fallback). The configuration map and global scripts apply to every channel.'))));
 
   const editable = can('admin');
   const saveText = (url, area) => async () => {
@@ -864,6 +868,9 @@ async function libraryView(main) {
         h('tbody', {}, Object.entries(globals).map(([k, v]) => h('tr', {}, h('td', { class: 'mono' }, k), h('td', { class: 'mono' }, v ?? ''))))))
       : h('p', { class: 'muted' }, 'Empty.'));
 
+
+  await configurationEditor(main, editable);
+  await globalScriptsEditor(main, editable);
   main.append(h('h2', { style: 'font-size:16px;margin-top:28px' }, 'Lookup tables'));
   for (const l of lookups) {
     const csv = Object.entries(l.rows).map(([k, v]) => `${k},${v}`).join('\n');
@@ -873,4 +880,57 @@ async function libraryView(main) {
   }
 }
 
+
+/** Server-wide key/value settings in config/configuration.json, read with $cfg(key) and ${cfg:key}. */
+async function configurationEditor(main, editable) {
+  const { entries, error } = await api('/api/configuration');
+  const rows = entries.map((e) => ({ ...e }));
+  const body = h('tbody');
+  const draw = () => fill(body, rows.length ? rows.map((e, i) => h('tr', {},
+    h('td', {}, h('input', { type: 'text', value: e.key, readonly: !editable || null, spellcheck: 'false', 'aria-label': 'Key', oninput: (ev) => { e.key = ev.target.value; } })),
+    h('td', {}, h('input', { type: e.isSecret || e.secret ? 'password' : 'text', value: e.value ?? '', readonly: !editable || null, spellcheck: 'false', autocomplete: 'new-password', 'aria-label': `Value of ${e.key}`,
+      oninput: (ev) => { e.value = ev.target.value; } })),
+    h('td', {}, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: e.secret || null, disabled: !editable || null, onchange: (ev) => { e.secret = ev.target.checked; draw(); } }), 'secret')),
+    h('td', {}, h('input', { type: 'text', value: e.description ?? '', readonly: !editable || null, 'aria-label': `Description of ${e.key}`, oninput: (ev) => { e.description = ev.target.value; } })),
+    editable ? h('td', {}, h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': `Remove ${e.key}`, onclick: () => { rows.splice(i, 1); draw(); } }, '✕')) : null))
+    : h('tr', {}, h('td', { colspan: 5, class: 'muted' }, 'No entries.')));
+  draw();
+  const save = async () => {
+    try {
+      await api('/api/configuration', { method: 'PUT', body: JSON.stringify({ entries: rows.map(({ key, value, secret, description }) => ({ key, value: value ?? '', secret: !!secret, description })) }) });
+      toast('Saved. Scripts and templates read the new values from the next message.');
+    } catch (e) { toast(e.message, true); }
+  };
+  main.append(h('h2', { style: 'font-size:16px;margin-top:28px' }, 'Configuration map'),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Server-wide settings in configuration.json. Scripts read them with $cfg(\'key\') or configurationMap.get(\'key\'), message templates with ${cfg:key}. A value can itself be ${env:NAME}. Secret values, and keys that end in password, secret, token or apiKey, are hidden from everyone but administrators.'),
+    error ? h('div', { class: 'problems' }, h('ul', {}, h('li', {}, `configuration.json: ${error}`))) : null,
+    h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Key'), h('th', {}, 'Value'), h('th', {}, ''), h('th', {}, 'Description'), editable ? h('th', {}, '') : null)), body)),
+    editable ? h('div', { style: 'margin-top:8px;display:flex;gap:8px' },
+      h('button', { type: 'button', class: 'btn small', onclick: () => { rows.push({ key: '', value: '' }); draw(); } }, 'Add entry'),
+      h('button', { type: 'button', class: 'btn small primary', onclick: save }, 'Save')) : null);
+}
+
+const GLOBAL_SCRIPT_NOTES = {
+  deploy: 'Runs when any channel starts, before its deploy script.',
+  undeploy: 'Runs when any channel stops, after its undeploy script.',
+  preprocessor: 'Runs on every message\'s raw text before the channel\'s preprocessor. Return the text to use.',
+  postprocessor: 'Runs after every channel\'s postprocessor. A value it returns is the reply only when the channel\'s postprocessor returned none.',
+};
+
+async function globalScriptsEditor(main, editable) {
+  const scripts = await api('/api/global-scripts');
+  main.append(h('h2', { style: 'font-size:16px;margin-top:28px' }, 'Global scripts'),
+    h('p', { class: 'muted', style: 'margin-top:0' }, 'Scripts that run for every channel, kept in the global folder. Leave one empty to remove it.'));
+  for (const s of scripts) {
+    const area = h('textarea', { rows: Math.max(4, Math.min(18, s.code.split('\n').length + 1)), spellcheck: 'false', readonly: !editable || null, 'aria-label': `Global ${s.name} script` }, s.code);
+    const save = async () => {
+      try { await api(`/api/global-scripts/${s.name}`, { method: 'PUT', body: JSON.stringify({ text: area.value }) }); toast('Saved. Channels use it from the next message or start.'); }
+      catch (e) { toast(e.message, true); }
+    };
+    main.append(h('div', { class: 'panel', style: 'margin-bottom:12px' }, h('h3', { class: 'mono' }, `global/${s.name}.js`),
+      h('p', { class: 'muted', style: 'margin-top:0' }, GLOBAL_SCRIPT_NOTES[s.name] ?? ''),
+      s.error ? h('div', { class: 'problems' }, h('ul', {}, h('li', {}, s.error))) : null, area,
+      editable ? h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn small', type: 'button', onclick: save }, 'Save')) : null));
+  }
+}
 render();

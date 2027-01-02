@@ -14,7 +14,10 @@ public static class MirthImportCommand
 
           --out <directory>  where the channel files are written (default: mirth-import)
           --disable          write every channel with enabled: false, so nothing starts before it is reviewed
-          --force            replace channel files that already exist in the directory
+          --force            replace files that already exist in the directory
+
+        A server export also yields server/configuration.json (the configuration map) and server/global/*.js
+        (global scripts), laid out as in the config folder.
         """;
 
     /// <returns>0 on success, 1 when the export cannot be read, 2 for wrong arguments.</returns>
@@ -76,8 +79,30 @@ public static class MirthImportCommand
             written++;
         }
 
+        // server settings go in a folder of their own, laid out as in the config folder, so a *.json glob over the
+        // output still finds only channels
+        var settings = new List<(string File, string Text)>();
+        if (result.Configuration.Count > 0) settings.Add(("configuration.json", Scripting.ConfigurationMap.Serialize(result.Configuration)));
+        foreach (var name in Scripting.GlobalScriptSet.Names)
+            if (result.GlobalScripts?.Get(name) is { } code) settings.Add((Path.Combine("global", name + ".js"), code));
+        var writtenSettings = new List<string>();
+        foreach (var (name, text) in settings)
+        {
+            var path = Path.Combine(directory, "server", name);
+            if (File.Exists(path) && !force)
+            {
+                skipped.Add("server/" + name.Replace(Path.DirectorySeparatorChar, '/'));
+                continue;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+            writtenSettings.Add("server/" + name.Replace(Path.DirectorySeparatorChar, '/'));
+        }
+
         output.Write(MirthImportReport.Format(result, validation));
         output.WriteLine($"Wrote {written} channel file{(written == 1 ? "" : "s")} to {Path.GetFullPath(directory)}.");
+        if (writtenSettings.Count > 0)
+            output.WriteLine($"Wrote {string.Join(", ", writtenSettings)}; copy {(writtenSettings.Count == 1 ? "it" : "them")} into the config folder next to channels/.");
         if (skipped.Count > 0)
             output.WriteLine($"Skipped {string.Join(", ", skipped)}: the file already exists. Run again with --force to replace it.");
         return 0;

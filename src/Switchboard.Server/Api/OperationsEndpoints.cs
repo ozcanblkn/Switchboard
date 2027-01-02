@@ -25,6 +25,9 @@ public sealed record ConfigBundle
     public IReadOnlyDictionary<string, string> Templates { get; init; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> Lookups { get; init; } = new Dictionary<string, string>();
     public JsonNode? Alerts { get; init; }
+    /// <summary>configuration.json as it is stored.</summary>
+    public JsonNode? Configuration { get; init; }
+    public IReadOnlyDictionary<string, string> GlobalScripts { get; init; } = new Dictionary<string, string>();
 }
 
 /// <summary>The message browser's filters, shared by search, export and bulk reprocess so all three act on the same
@@ -190,6 +193,8 @@ public static class OperationsEndpoints
                 Templates = repo.LoadTemplates(),
                 Lookups = repo.LoadLookups(),
                 Alerts = repo.LoadAlertsText() is { } a ? JsonNode.Parse(a) : null,
+                Configuration = repo.LoadConfigurationText() is { } cfg ? JsonNode.Parse(cfg) : null,
+                GlobalScripts = repo.LoadGlobalScripts(),
             };
             return Results.File(JsonSerializer.SerializeToUtf8Bytes(bundle, new JsonSerializerOptions(ChannelJson.Options) { WriteIndented = true }),
                 "application/json", $"switchboard-config-{DateTime.UtcNow:yyyyMMdd}.json");
@@ -235,12 +240,32 @@ public static class OperationsEndpoints
                     problems.Add("alerts: " + ex.Message);
                 }
             }
+            IReadOnlyList<Scripting.ConfigurationEntry>? configuration = null;
+            if (bundle.Configuration is { } cfgNode)
+            {
+                try
+                {
+                    configuration = Scripting.ConfigurationMap.Parse(cfgNode.ToJsonString());
+                    problems.AddRange(Scripting.ConfigurationMap.Validate(configuration).Select(p => "configuration: " + p));
+                }
+                catch (JsonException ex)
+                {
+                    problems.Add("configuration: " + ex.Message);
+                }
+            }
+            foreach (var (name, code) in bundle.GlobalScripts)
+            {
+                if (!Scripting.GlobalScriptSet.Names.Contains(name)) problems.Add($"'{name}' is not a global script name.");
+                else if (Scripting.ScriptHost.Validate(code) is { } scriptError) problems.Add($"global/{name}.js: {scriptError}");
+            }
             if (problems.Count > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["file"] = [.. problems] });
 
             foreach (var (name, code) in bundle.Templates) repo.SaveTemplate(name, code);
             foreach (var (name, csv) in bundle.Lookups) repo.SaveLookup(name, csv);
             foreach (var c in incoming) repo.Save(c);
             if (bundle.Alerts is { } a) repo.SaveAlerts(a.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            if (configuration is not null) repo.SaveConfiguration(configuration);
+            foreach (var (name, code) in bundle.GlobalScripts) repo.SaveGlobalScript(name, code);
             await host.SyncAsync(ct);
             return Results.Ok(new { channels = incoming.Select(c => c.Id), templates = bundle.Templates.Count, lookups = bundle.Lookups.Count, alerts = bundle.Alerts is not null });
         }).RequireAuthorization(Roles.CanAdminister);

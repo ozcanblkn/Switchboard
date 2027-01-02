@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -11,7 +12,7 @@ namespace Switchboard.Migration;
 /// connector is converted. Each result carries findings that say what could not be converted and what the operator
 /// has to do about it. Nothing is saved: callers decide what to keep.
 /// </summary>
-public static class MirthImporter
+public static partial class MirthImporter
 {
     public static MirthImportResult Import(string xml)
     {
@@ -46,8 +47,12 @@ public static class MirthImporter
             .Where(p => p.Item1 is not null)
             .ToDictionary(p => p.Item1!, p => p.Item2, StringComparer.OrdinalIgnoreCase);
 
-        var converted = channels.Select((c, i) => new MirthChannelConverter(c, ids[i], idsByMirthId).Convert()).ToList();
-        return new MirthImportResult { Channels = converted, Findings = ExportFindings(doc) };
+        var findings = ExportFindings(doc);
+        var configuration = ConfigurationOf(doc, findings);
+        var globalScripts = GlobalScriptsOf(doc, findings);
+        var configKeys = configuration.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+        var converted = channels.Select((c, i) => new MirthChannelConverter(c, ids[i], idsByMirthId, configKeys).Convert()).ToList();
+        return new MirthImportResult { Channels = converted, Findings = findings, Configuration = configuration, GlobalScripts = globalScripts };
     }
 
     /// <summary>A channel id from a Mirth channel name: lower-case letters, digits and dashes, at most 64 characters.</summary>
@@ -74,6 +79,86 @@ public static class MirthImporter
         return id;
     }
 
+    /// <summary>Mirth keeps the configuration map in a server export as entries of a key and a property with a value and
+    /// a comment. Values of keys that name a credential are not copied: they become environment variable references.</summary>
+    private static List<Scripting.ConfigurationEntry> ConfigurationOf(XDocument doc, List<ImportFinding> findings)
+    {
+        var entries = new List<Scripting.ConfigurationEntry>();
+        var map = doc.Root?.Name.LocalName == "serverConfiguration" ? doc.Root.Element("configurationMap") : null;
+        if (map is null) return entries;
+        var skipped = new List<string>();
+        var secrets = new List<string>();
+        foreach (var entry in map.Elements("entry"))
+        {
+            var key = (string?)entry.Elements().FirstOrDefault()?.Value.Trim() ?? "";
+            var property = entry.Elements().Skip(1).FirstOrDefault();
+            var value = property is null ? "" : property.HasElements ? (string?)property.Element("value") ?? "" : property.Value;
+            var comment = (string?)property?.Element("comment");
+            if (Scripting.ConfigurationMap.Validate([new Scripting.ConfigurationEntry { Key = key }]).Count > 0)
+            {
+                skipped.Add(key);
+                continue;
+            }
+            var converted = new Scripting.ConfigurationEntry { Key = key, Value = value, Description = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim() };
+            if (converted.IsSecret && value.Length > 0 && !value.StartsWith("${env:", StringComparison.Ordinal))
+            {
+                var name = "MIRTH_CFG_" + NonEnv().Replace(key.ToUpperInvariant(), "_").Trim('_');
+                secrets.Add(name);
+                converted = converted with { Value = "${env:" + name + "}", Secret = true };
+            }
+            entries.Add(converted);
+        }
+        if (entries.Count > 0)
+            findings.Add(new(FindingLevel.Info, "configuration map",
+                $"{entries.Count} configuration map entr{(entries.Count == 1 ? "y was" : "ies were")} converted for configuration.json. Scripts read them with $cfg(key) or configurationMap.get(key) as before; connector settings that used ${{key}} now say ${{cfg:key}}."));
+        if (secrets.Count > 0)
+            findings.Add(new(FindingLevel.Warning, "configuration map",
+                $"Values that look like credentials were not copied. Set these environment variables on the Switchboard server: {string.Join(", ", secrets)}."));
+        if (skipped.Count > 0)
+            findings.Add(new(FindingLevel.Manual, "configuration map",
+                $"These keys cannot be used as they are (letters, digits, dots, dashes, underscores and colons only): {string.Join(", ", skipped.Select(k => $"'{k}'"))}. Add them to configuration.json under a new name."));
+        return entries;
+    }
+
+    /// <summary>Mirth's global scripts, keyed Deploy, Undeploy, Preprocessor and Postprocessor. The ones Mirth fills with
+    /// comments and a bare return are left out.</summary>
+    private static Scripting.GlobalScriptSet? GlobalScriptsOf(XDocument doc, List<ImportFinding> findings)
+    {
+        var scripts = doc.Root?.Name.LocalName == "serverConfiguration" ? doc.Root.Element("globalScripts") : null;
+        if (scripts is null) return null;
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in scripts.Elements("entry"))
+        {
+            var parts = entry.Elements().ToList();
+            if (parts.Count < 2) continue;
+            var name = parts[0].Value.Trim().ToLowerInvariant();
+            var code = parts[1].Value;
+            if (!Scripting.GlobalScriptSet.Names.Contains(name) || MirthChannelConverter.IsNoOp(code)) continue;
+            var result = E4xRewriter.Rewrite(code);
+            var element = $"global {name} script";
+            if (result.Rewrites > 0)
+                findings.Add(new(FindingLevel.Info, element, $"{result.Rewrites} E4X expression{(result.Rewrites == 1 ? " was" : "s were")} rewritten to Switchboard's API. Review the script."));
+            if (result.E4xLines.Count > 0)
+                findings.Add(new(FindingLevel.Manual, element, $"Uses E4X, which Switchboard does not support: {string.Join("; ", result.E4xLines.Take(5).Select(l => $"line {l.Line}: {l.Text}"))}."));
+            if (result.MirthApis.Count > 0)
+                findings.Add(new(FindingLevel.Manual, element, $"Uses {string.Join(", ", result.MirthApis)}, which Switchboard's sandbox does not provide."));
+            found[name] = result.Code;
+        }
+        if (found.Count == 0) return null;
+        if (found.ContainsKey("deploy") || found.ContainsKey("undeploy"))
+            findings.Add(new(FindingLevel.Info, "global scripts",
+                "Mirth ran the global deploy and undeploy scripts once for a whole redeploy. Switchboard runs them each time a channel starts or stops, before its deploy script and after its undeploy script."));
+        return new Scripting.GlobalScriptSet
+        {
+            Deploy = found.GetValueOrDefault("deploy"),
+            Undeploy = found.GetValueOrDefault("undeploy"),
+            Preprocessor = found.GetValueOrDefault("preprocessor"),
+            Postprocessor = found.GetValueOrDefault("postprocessor"),
+        };
+    }
+
+    [GeneratedRegex("[^A-Z0-9]+")]
+    private static partial Regex NonEnv();
     private static List<ImportFinding> ExportFindings(XDocument doc)
     {
         var findings = new List<ImportFinding>();
@@ -85,9 +170,6 @@ public static class MirthImporter
         if (alerts > 0)
             findings.Add(new(FindingLevel.Manual, "alerts",
                 $"{alerts} alert{(alerts == 1 ? " was" : "s were")} not converted. Write the rules you still need in alerts.json."));
-        if (doc.Root?.Name.LocalName == "serverConfiguration" && doc.Root.Element("configurationMap")?.HasElements == true)
-            findings.Add(new(FindingLevel.Warning, "configuration map",
-                "The configuration map was not converted. Values channels read with $cfg() or ${...} have to be supplied as environment variables (${env:NAME})."));
         return findings;
     }
 }

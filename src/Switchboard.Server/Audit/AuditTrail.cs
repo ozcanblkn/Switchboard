@@ -27,6 +27,7 @@ public static class AuditActions
     public const string MessageReprocess = "message.reprocess";
     public const string MessageBulkReprocess = "message.bulk-reprocess";
     public const string MessageExport = "message.export";
+    public const string MessageAttachment = "message.attachment";
 
     public const string ChannelCreate = "channel.create";
     public const string ChannelUpdate = "channel.update";
@@ -44,6 +45,8 @@ public static class AuditActions
 
     public const string ConfigExport = "config.export";
     public const string ConfigImport = "config.import";
+    public const string ConfigurationMapUpdate = "config.configuration-map";
+    public const string GlobalScriptUpdate = "config.global-script";
 
     public const string AuditExport = "audit.export";
     public const string AuditPrune = "audit.prune";
@@ -87,6 +90,7 @@ public sealed class AuditMiddleware(RequestDelegate next)
     private static readonly Dictionary<(string Method, string Pattern), Rule> Rules = new()
     {
         [("GET", "/api/messages/{id:long}")] = new(AuditActions.MessageView, ["id"]),
+        [("GET", "/api/messages/{id:long}/attachments/{attachmentId}")] = new(AuditActions.MessageAttachment, ["id", "attachmentId"]),
         [("POST", "/api/messages/{id:long}/reprocess")] = new(AuditActions.MessageReprocess, ["id"]),
         [("POST", "/api/messages/reprocess")] = new(AuditActions.MessageBulkReprocess, [], QueryDetail),
         [("GET", "/api/messages/export")] = new(AuditActions.MessageExport, [], QueryDetail),
@@ -102,6 +106,8 @@ public sealed class AuditMiddleware(RequestDelegate next)
         [("PUT", "/api/templates/{name}")] = new(AuditActions.TemplateUpdate, ["name"]),
         [("PUT", "/api/lookups/{name}")] = new(AuditActions.LookupUpdate, ["name"]),
         [("PUT", "/api/alerts")] = new(AuditActions.AlertsUpdate, []),
+        [("PUT", "/api/configuration")] = new(AuditActions.ConfigurationMapUpdate, []),
+        [("PUT", "/api/global-scripts/{name}")] = new(AuditActions.GlobalScriptUpdate, ["name"]),
         [("GET", "/api/config/export")] = new(AuditActions.ConfigExport, []),
         [("POST", "/api/config/import")] = new(AuditActions.ConfigImport, [], ImportDetail),
     };

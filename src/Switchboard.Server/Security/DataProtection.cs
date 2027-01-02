@@ -101,8 +101,18 @@ public static class DataProtectionSetup
             Console.Error.WriteLine(ex.Message);
             return 1;
         }
+        int attachments;
+        try
+        {
+            attachments = await new AttachmentStore(Path.Combine(settings.DataDirectory, "attachments"), cipher).ReencryptAsync(CancellationToken.None);
+        }
+        catch (ContentDecryptionException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
         var target = cipher.Encrypts ? $"encrypted with key {cipher.CurrentKeyId}" : "decrypted";
-        Console.WriteLine($"Rewrote {result.Messages} messages and {result.Destinations} destination records; all stored content is now {target}.");
+        Console.WriteLine($"Rewrote {result.Messages} messages, {result.Destinations} destination records and {attachments} attachments; all stored content is now {target}.");
         return 0;
     }
 }

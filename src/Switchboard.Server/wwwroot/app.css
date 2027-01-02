@@ -520,6 +520,7 @@ dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .form-body h4:first-child { margin-top: 0; }
 .form-note { margin: 0 0 10px; color: var(--muted); font-size: 13px; max-width: 72ch; }
 .form-note select { min-height: 26px; padding: 1px 6px; margin: 0 2px; }
+.form-note.warn { color: var(--queued); }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px 16px; margin-bottom: 8px; }
 .field { display: grid; gap: 5px; align-content: start; min-width: 0; }
 .field.wide, .check.wide { grid-column: 1 / -1; }

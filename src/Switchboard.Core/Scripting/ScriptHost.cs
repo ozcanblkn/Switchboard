@@ -185,7 +185,9 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
         engine.SetValue("sourceMap", new MapScript(maps.SourceMap));
         engine.SetValue("globalChannelMap", new MapScript(maps.GlobalChannelMap));
         engine.SetValue("globalMap", new MapScript(maps.GlobalMap));
-        engine.SetValue("$", new Func<string, object?>(maps.Find));
+        engine.SetValue("$", new Func<string, object?>(key => maps.Find(key) ?? maps.Configuration?.Get(key)));
+        engine.SetValue("$cfg", new Func<string, string?>(key => maps.Configuration?.Get(key)));
+        engine.SetValue("configurationMap", new ConfigurationMapScript(maps.Configuration));
         engine.SetValue("logger", new LoggerScript(logger, log, ctx.Channel.Id));
         engine.SetValue("router", new RouterScript(router, ctx));
         engine.SetValue("hl7", new Hl7Helpers());

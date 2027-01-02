@@ -12,7 +12,11 @@ namespace Switchboard.Server.Api;
 /// <param name="Channels">Channel definitions as the preview returned them, possibly edited.</param>
 /// <param name="Overwrite">Replace channels that already exist with the same id.</param>
 /// <param name="Disable">Save every channel with enabled: false, so nothing starts listening or polling before it is reviewed.</param>
-public sealed record MirthSaveRequest(IReadOnlyList<JsonElement> Channels, bool Overwrite = false, bool Disable = false);
+/// <param name="Configuration">Configuration map entries from a server export to add to configuration.json. Keys that exist
+/// already keep their value unless <paramref name="Overwrite"/> is set.</param>
+/// <param name="GlobalScripts">Global scripts from a server export. An existing script is replaced only with <paramref name="Overwrite"/>.</param>
+public sealed record MirthSaveRequest(IReadOnlyList<JsonElement> Channels, bool Overwrite = false, bool Disable = false,
+    IReadOnlyList<Scripting.ConfigurationEntry>? Configuration = null, Scripting.GlobalScriptSet? GlobalScripts = null);
 
 /// <summary>Importing Mirth Connect exports: a preview that converts without saving, and a save of the channels the
 /// operator picked. Both are admin only, like every other change to the configuration.</summary>
@@ -63,15 +67,18 @@ public static class ImportEndpoints
                     exists = existing.Any(e => e.Id == c.Id),
                 }),
                 findings = result.Findings,
+                configuration = result.Configuration,
+                globalScripts = result.GlobalScripts,
             });
         });
 
         api.MapPost("/mirth/save", async (MirthSaveRequest req, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
         {
-            if (req.Channels is not { Count: > 0 })
+            var hasServerSettings = req.Configuration is { Count: > 0 } || req.GlobalScripts is not null;
+            if (req.Channels is not { Count: > 0 } && !hasServerSettings)
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["channels"] = ["Select at least one channel to save."] });
             var incoming = new List<ChannelDefinition>();
-            foreach (var element in req.Channels)
+            foreach (var element in req.Channels ?? [])
             {
                 try
                 {
@@ -95,9 +102,31 @@ public static class ImportEndpoints
             var invalid = MirthImportReport.Validate(incoming, existing).Where(v => v.Value.Count > 0).ToDictionary(v => v.Key, v => v.Value.ToArray());
             if (invalid.Count > 0) return Results.ValidationProblem(invalid);
 
+            var configuration = req.Configuration ?? [];
+            if (Scripting.ConfigurationMap.Validate(configuration) is { Count: > 0 } configProblems)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["configuration"] = [.. configProblems] });
+            var scripts = Scripting.GlobalScriptSet.Names.Select(n => (Name: n, Code: req.GlobalScripts?.Get(n))).Where(s => !string.IsNullOrWhiteSpace(s.Code)).ToList();
+            if (scripts.Select(s => Scripting.ScriptHost.Validate(s.Code!) is { } e ? $"global/{s.Name}.js: {e}" : null).OfType<string>().ToList() is { Count: > 0 } scriptProblems)
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["globalScripts"] = [.. scriptProblems] });
+            IReadOnlyList<Scripting.ConfigurationEntry> currentConfiguration;
+            try
+            {
+                currentConfiguration = repo.LoadConfiguration();
+            }
+            catch (JsonException ex)
+            {
+                return Results.Problem($"configuration.json cannot be read; nothing was saved. Fix the file and save again: {ex.Message}", statusCode: 409);
+            }
+
             foreach (var channel in incoming) repo.Save(channel);
+            var addedKeys = configuration.Where(e => req.Overwrite || currentConfiguration.All(c => c.Key != e.Key)).ToList();
+            if (addedKeys.Count > 0)
+                repo.SaveConfiguration(currentConfiguration.Where(c => addedKeys.All(a => a.Key != c.Key)).Concat(addedKeys));
+            var existingScripts = repo.LoadGlobalScripts();
+            var writtenScripts = scripts.Where(s => req.Overwrite || !existingScripts.ContainsKey(s.Name)).ToList();
+            foreach (var (name, code) in writtenScripts) repo.SaveGlobalScript(name, code!);
             await host.SyncAsync(ct);
-            return Results.Ok(new { saved = incoming.Select(c => c.Id) });
+            return Results.Ok(new { saved = incoming.Select(c => c.Id), configuration = addedKeys.Count, globalScripts = writtenScripts.Select(s => s.Name) });
         });
     }
 }

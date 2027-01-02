@@ -29,7 +29,9 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
     private readonly RuntimeServices _svc;
     private readonly ILogger _log;
 
-    public ChannelEngine(IMessageStore store, HttpSourceRegistry httpSources, HttpClient http, ScriptLimits limits, ILoggerFactory loggers, TimeProvider? time = null)
+    /// <param name="attachments">Where attachment handlers put what they extract; channels with a handler cannot start without one.</param>
+    public ChannelEngine(IMessageStore store, HttpSourceRegistry httpSources, HttpClient http, ScriptLimits limits, ILoggerFactory loggers, TimeProvider? time = null,
+        AttachmentStore? attachments = null)
     {
         Store = store;
         Templates = new CodeTemplateLibrary();
@@ -38,7 +40,8 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
         Scripts = new ScriptHost(limits, Templates, Lookups, this, loggers.CreateLogger("Switchboard.Script"));
         var steps = new StepRunner(Scripts, Lookups);
         var connectors = new ConnectorFactory(httpSources, http, this, Scripts, loggers);
-        _svc = new RuntimeServices(store, steps, Scripts, connectors, GlobalMap, loggers, time ?? TimeProvider.System);
+        Attachments = attachments;
+        _svc = new RuntimeServices(store, steps, Scripts, connectors, GlobalMap, loggers, time ?? TimeProvider.System, attachments, Configuration, GlobalScripts);
         SwitchboardTelemetry.Track(this);
     }
 
@@ -51,6 +54,14 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
     public LookupTables Lookups { get; }
 
     public ConcurrentDictionary<string, object?> GlobalMap { get; } = new();
+
+    /// <summary>config/configuration.json, read by scripts and ${cfg:key} templates.</summary>
+    public ConfigurationMap Configuration { get; } = new();
+
+    /// <summary>The scripts in config/global/, run for every channel.</summary>
+    public GlobalScripts GlobalScripts { get; } = new();
+
+    public AttachmentStore? Attachments { get; }
 
     public IReadOnlyCollection<ChannelRuntime> Channels => [.. _channels.Values];
 
@@ -132,7 +143,7 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
     {
         if (Find(channelId) is not { } target) throw new ChannelUnavailableException($"Channel '{channelId}' is not deployed.");
         if (target.Definition.Source is not ChannelSource) throw new ChannelUnavailableException($"Channel '{channelId}' does not have a channel source.");
-        return await target.HandleInboundAsync(new InboundMessage(content, sourceMap), ct).ConfigureAwait(false);
+        return await target.HandleInboundAsync(new InboundMessage(content, sourceMap) { Routed = true }, ct).ConfigureAwait(false);
     }
 
     /// <summary>Injects a message as if the channel's source had received it (operator "send message").</summary>
@@ -155,7 +166,7 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
     public TestResult Test(ChannelDefinition channel, string message)
     {
         var log = new ScriptLog();
-        var maps = new MessageMaps(GlobalMap, new ConcurrentDictionary<string, object?>(), new Dictionary<string, object?> { ["connector"] = "test" });
+        var maps = new MessageMaps(GlobalMap, new ConcurrentDictionary<string, object?>(), new Dictionary<string, object?> { ["connector"] = "test" }) { Configuration = Configuration };
         MessageContent content;
         try
         {

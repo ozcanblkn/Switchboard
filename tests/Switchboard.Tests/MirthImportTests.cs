@@ -220,7 +220,8 @@ public sealed class MirthImportTests
         Assert.Equal(["lab-results-router", "lab-archive", "outbox-poller", "inbound-files", "sftp-pickup", "census-poller", "imaging-gateway"],
             Server.Value.Channels.Select(c => c.Id));
         Assert.Equal(["code templates", "alerts", "configuration map"], Server.Value.Findings.Select(f => f.Element));
-        Assert.Equal([FindingLevel.Manual, FindingLevel.Manual, FindingLevel.Warning], Server.Value.Findings.Select(f => f.Level));
+        Assert.Equal("lis.north.example", Assert.Single(Server.Value.Configuration, e => e.Key == "labHost").Value);
+        Assert.Equal([FindingLevel.Manual, FindingLevel.Manual, FindingLevel.Info], Server.Value.Findings.Select(f => f.Level));
     }
 
     [Fact]
@@ -940,5 +941,111 @@ public sealed class MirthImportTests
 
         Assert.Null(channel.Definition);
         Finding(channel, FindingLevel.Manual, "source (File Reader)", "SFTP, FTP and S3, not WEBDAV");
+    }
+
+    // ---------------------------------------------------------------- server settings and pipeline options
+
+    private static string ServerExport(string channels) => $"""
+        <serverConfiguration version="4.4.0">
+          <channels>{channels}</channels>
+          <globalScripts>
+            <entry><string>Deploy</string><string>// This script executes once when all channels start up from a redeploy
+        // You only have access to the globalMap here to persist data
+        return;</string></entry>
+            <entry><string>Preprocessor</string><string>return message.replace('WARD-A', 'WARD-B');</string></entry>
+            <entry><string>Postprocessor</string><string>globalMap.put('lastHost', $cfg('labHost'));
+        return;</string></entry>
+          </globalScripts>
+          <configurationMap>
+            <entry><string>labHost</string><com.mirth.connect.util.ConfigurationProperty><value>lis.north.example.org</value><comment>LIS for NORTH</comment></com.mirth.connect.util.ConfigurationProperty></entry>
+            <entry><string>lisPassword</string><com.mirth.connect.util.ConfigurationProperty><value>not-a-real-password</value><comment></comment></com.mirth.connect.util.ConfigurationProperty></entry>
+            <entry><string>bad key</string><com.mirth.connect.util.ConfigurationProperty><value>x</value><comment></comment></com.mirth.connect.util.ConfigurationProperty></entry>
+          </configurationMap>
+        </serverConfiguration>
+        """;
+
+    private const string LabSender = """
+        <connector>
+          <metaDataId>1</metaDataId>
+          <name>Lab</name>
+          <properties><destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties><host>http://${labHost}/results</host><method>post</method><content>${message.encodedData}</content></properties>
+          <transportName>HTTP Sender</transportName>
+          <enabled>true</enabled>
+        </connector>
+        """;
+
+    [Fact]
+    public void The_configuration_map_and_global_scripts_of_a_server_export_are_converted()
+    {
+        var result = MirthImporter.Import(ServerExport(Channel("Lab out", "TCP Listener", Listener(), LabSender)));
+
+        var entries = result.Configuration.ToDictionary(e => e.Key);
+        Assert.Equal(["labHost", "lisPassword"], entries.Keys);
+        Assert.Equal("lis.north.example.org", entries["labHost"].Value);
+        Assert.Equal("LIS for NORTH", entries["labHost"].Description);
+        Assert.Equal("${env:MIRTH_CFG_LISPASSWORD}", entries["lisPassword"].Value);
+        Assert.True(entries["lisPassword"].Secret);
+        Assert.Contains(result.Findings, f => f.Level == FindingLevel.Warning && f.Message.Contains("MIRTH_CFG_LISPASSWORD", StringComparison.Ordinal));
+        Assert.Contains(result.Findings, f => f.Level == FindingLevel.Manual && f.Message.Contains("'bad key'", StringComparison.Ordinal));
+
+        // the deploy script is Mirth's boilerplate and is left out; $cfg works as it is
+        Assert.Null(result.GlobalScripts!.Deploy);
+        Assert.Equal("return message.replace('WARD-A', 'WARD-B');", result.GlobalScripts.Preprocessor);
+        Assert.Contains("$cfg('labHost')", result.GlobalScripts.Postprocessor);
+        Assert.DoesNotContain(result.Findings, f => f.Element == "global postprocessor script" && f.Level == FindingLevel.Manual);
+
+        var http = Assert.IsType<HttpDestination>(result.Channels.Single().Definition!.Destinations.Single());
+        Assert.Equal("http://${cfg:labHost}/results", http.Url);
+    }
+
+    [Fact]
+    public void A_channel_export_keeps_unknown_variables_as_they_are()
+    {
+        var http = Assert.IsType<HttpDestination>(One(Channel("Lab out", "TCP Listener", Listener(), LabSender)).Definition!.Destinations.Single());
+
+        Assert.Equal("http://${labHost}/results", http.Url);
+    }
+
+    [Fact]
+    public void A_regex_attachment_handler_and_processing_threads_are_converted()
+    {
+        var properties = Listener().Replace("<sourceConnectorProperties>", "<sourceConnectorProperties><processingThreads>4</processingThreads>", StringComparison.Ordinal);
+        var channel = One(Channel("Documents", "TCP Listener", properties, ScriptDestination("Archive"), extra: """
+            <properties>
+              <attachmentProperties version="4.4.0">
+                <type>Regex</type>
+                <properties>
+                  <entry><string>regex.pattern0</string><string>(?&lt;=\^Base64\^)[A-Za-z0-9+/=]+</string></entry>
+                  <entry><string>regex.mimetype0</string><string>application/pdf</string></entry>
+                </properties>
+              </attachmentProperties>
+            </properties>
+            """));
+
+        var attachments = channel.Definition!.Attachments!;
+        Assert.Equal(AttachmentHandler.Regex, attachments.Type);
+        Assert.Equal("(?<=\\^Base64\\^)[A-Za-z0-9+/=]+", attachments.Pattern);
+        Assert.Equal("application/pdf", attachments.MimeType);
+        Assert.Equal(4, channel.Definition.ProcessingThreads);
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Fact]
+    public void Attachment_handlers_without_an_equivalent_are_reported()
+    {
+        var channel = One(Channel("Dicom", "TCP Listener", Listener(), ScriptDestination("Archive"),
+            extra: "<properties><attachmentProperties><type>DICOM</type><properties/></attachmentProperties></properties>"));
+
+        Assert.Null(channel.Definition!.Attachments);
+        Finding(channel, FindingLevel.Manual, "attachments", "DICOM handler");
+    }
+
+    [Fact]
+    public void A_destination_that_does_not_reattach_attachments_keeps_that_setting()
+    {
+        var channel = One(Channel("No reattach", "TCP Listener", Listener(),
+            ScriptDestination("Archive", queue: "<queueEnabled>false</queueEnabled><reattachAttachments>false</reattachAttachments>")));
+
+        Assert.False(channel.Definition!.Destinations.Single().Reattach);
     }
 }

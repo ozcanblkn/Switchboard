@@ -33,6 +33,12 @@ public sealed record MirthImportResult
     public IReadOnlyList<ImportedChannel> Channels { get; init; } = [];
     /// <summary>Findings about the export as a whole, such as code template libraries that were not converted.</summary>
     public IReadOnlyList<ImportFinding> Findings { get; init; } = [];
+
+    /// <summary>The server configuration map of a server export, for <c>configuration.json</c>; empty otherwise.</summary>
+    public IReadOnlyList<Scripting.ConfigurationEntry> Configuration { get; init; } = [];
+
+    /// <summary>The global scripts of a server export that do something, for <c>global/*.js</c>; null otherwise.</summary>
+    public Scripting.GlobalScriptSet? GlobalScripts { get; init; }
 }
 
 /// <summary>The file is not XML, or holds no channel.</summary>

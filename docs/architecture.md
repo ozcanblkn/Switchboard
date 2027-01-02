@@ -92,10 +92,21 @@ The queue worker retries the head of the queue at `retryIntervalSeconds`. A perm
 
 `always` puts every message through the queue, so a slow receiver never slows the source. `never` makes one attempt and records the outcome.
 
+### Destination chains
+
+Destinations always run in list order, and each one's filter and transformer see the replies of the destinations before it in `responseMap`. What `waitForPrevious: true` adds is what happens when the destination before it is queued (queue mode `always`, or a failed first attempt under `onFailure`):
+
+- Without it, the destination goes ahead at once. Its filter and transformer run without the earlier reply.
+- With it, the destination's record is stored as queued and marked as waiting, holding the channel's transformed message and its channel map. The destination's queue worker leaves the head alone while the destination before it (the nearest one that is not disabled) is still queued. Once that one is sent, filtered or errored, the worker runs the filter and transformer with the replies of every earlier destination that was sent, then delivers as usual. A destination in queue mode `never` still gets one attempt.
+- When the destination before it is sent or fails at once, the waiting destination runs straight after it, as without the option.
+
+A waiting head is the head of that destination's FIFO queue, so later messages for the destination queue behind it and order is kept. A chain can be longer than two: each link waits for the one before it. The first destination cannot wait.
+
 ## Threading
 
 - Each MLLP connection has its own task. Messages on one connection are processed one at a time, in order, because the sender waits for each ACK.
-- With `onReceive`, the source hands messages to an in-memory channel, and one processing loop per channel keeps them in order.
+- With `onReceive`, the source hands messages to an in-memory channel, and one processing loop per channel keeps them in order (`processingThreads` loops when it is set).
+- `processingThreads` (1 to 64, default 1) is a per-channel semaphore around processing. With more than one slot, messages from the source (from several connections, or queued with `onReceive`) are parsed, filtered, transformed and stored side by side, and can be at different destinations at the same time. What stays ordered: each destination sends one message at a time, and its queue is FIFO in the order messages reached the destination. What no longer holds: two messages can reach a destination in the opposite order to their arrival, and responses can finish out of order. A batch takes one slot for all its parts, so parts stay in order. Messages routed from another channel (`router.routeMessage`, channel destinations) do not take a slot, so two channels routing to each other cannot deadlock.
 - Each destination serialises its own sends. An MLLP destination keeps one connection open and reuses it.
 - Writes to SQLite go through one semaphore. Reads use separate connections and run concurrently, which WAL mode allows.
 
@@ -106,13 +117,15 @@ SQLite, one file: `data/messages.db`.
 | Table | Holds |
 |---|---|
 | `messages` | One row per received message: channel, times, status, type summary, control id, raw and transformed content, response, maps, script log, filter reason, error, custom metadata (JSON, queried with `json_extract`) |
-| `destinations` | One row per message and destination: status, encoded content, response, attempts, next attempt time, error |
+| `destinations` | One row per message and destination: status, encoded content, response, attempts, next attempt time, error, and whether a queued record waits for the destination before it |
 | `message_text` | FTS5 index over the raw and transformed content, kept in sync by triggers. Diacritics are folded, so `sahin` finds `Şahin` |
 | `events` | Deployments, starts, stops, configuration errors and operator actions |
 
 With `Switchboard:Encryption:Key` set, the content columns (raw, transformed, response, maps, script log, and the destinations' encoded content, response and queued map) are encrypted with AES-256-GCM inside the store and left out of `message_text`; see [data-protection.md](data-protection.md).
 
-The schema carries a version (`PRAGMA user_version`) and migrates in place at startup; version 2 added the metadata column.
+The schema carries a version (`PRAGMA user_version`) and migrates in place at startup; version 2 added the metadata column, version 3 the `waiting` column of `destinations`.
+
+Attachments are files next to the store: `data/attachments/<channel>/<message id>/`, with one `.dat` file per attachment and an `index.json` listing their ids, media types and sizes (written last, so a half-written folder has no index). Attachment content is sealed like message content: encrypted when a key is set. The pruner deletes a message's attachment folder once the message itself is gone; reprocessing copies the attachments to the new message.
 
 Searches page by message id (`before=`), so a page costs the same at the millionth message as at the first. The pruner deletes messages older than each channel's `retainDays` in batches of 2000, and never deletes a message that still has queued destinations.
 
@@ -151,6 +164,8 @@ Pollers (file, SFTP, FTP, S3, database) only complete a unit of work (move or de
 ## Scripting
 
 Each script runs in a fresh [Jint](https://github.com/sebastienros/jint) engine with a time limit, a memory limit and a recursion limit. Parsed scripts are cached by source text. The engine exposes only the objects listed in the README; there is no CLR interop, file, network or timer access. Code templates are prepended as prepared scripts.
+
+`config/configuration.json` (the configuration map) and `config/global/*.js` (global scripts) are loaded with the rest of the folder. An invalid configuration map keeps the previous values and is reported on the dashboard; a global script that does not parse is left out and reported. Global scripts run around the channel's: deploy and preprocessor first, undeploy and postprocessor last. For a channel that replies from its postprocessor, the global postprocessor's return value is used only when the channel's returned nothing.
 
 Error messages carry the line number in the user's script, not in the wrapper the engine adds.
 

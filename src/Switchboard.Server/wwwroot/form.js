@@ -466,7 +466,7 @@ function stepsEditor(owner, key, ctx, changed, emptyText) {
 
 // ---------------------------------------------------------------- sections
 
-const SECTIONS = [['general', 'General'], ['source', 'Source'], ['filter', 'Filter and transformer'], ['destinations', 'Destinations'], ['scripts', 'Scripts'], ['storage', 'Metadata and storage']];
+const SECTIONS = [['general', 'General'], ['source', 'Source'], ['filter', 'Filter and transformer'], ['destinations', 'Destinations'], ['scripts', 'Scripts'], ['storage', 'Storage and attachments']];
 
 /** A comma-separated text input for a list of strings; an empty list removes the key. */
 function listField(obj, key, label, placeholder, hint, changed) {
@@ -505,6 +505,10 @@ function general(model, ctx, changed, redraw) {
       { key: 'enabled', label: 'Start when deployed', kind: 'bool', default: true },
     ], ctx, () => { changed(); if ((model.dataType ?? 'hl7v2') !== type) redraw(); }),
     h('div', { class: 'form-grid' }, listField(model, 'tags', 'Tags', 'adt, lab', 'Alert rules can target tags.', changed)),
+    fields(model, [
+      { key: 'processingThreads', label: 'Messages processed at once', kind: 'number', placeholder: '1',
+        hint: 'Above 1, messages from the source run side by side and can finish out of order; each destination queue still sends in the order messages reached it. Keep 1 where order matters, as for ADT.' },
+    ], ctx, changed),
     type === 'delimited' ? delimitedSettings(model, ctx, changed) : null,
   ];
 }
@@ -568,22 +572,29 @@ function filterSection(model, ctx, changed) {
 
 function destinations(model, ctx, changed, redraw, open) {
   const list = model.destinations ?? (model.destinations = []);
-  const common = ['name', 'enabled', 'filter', 'transformer', 'queue', 'timeoutSeconds', 'outboundDataType', 'responseTransformer'];
+  const common = ['name', 'enabled', 'filter', 'transformer', 'queue', 'timeoutSeconds', 'outboundDataType', 'responseTransformer', 'waitForPrevious', 'reattach'];
   const items = list.map((d, i) => {
     const spec = DESTINATIONS[d.type] ?? { fields: [] };
     const type = h('select', { 'aria-label': 'Destination type', onchange: () => { list[i] = retype(d, DESTINATIONS[type.value].template, common); changed(); redraw(); } },
       Object.entries(DESTINATIONS).map(([t, s]) => h('option', { value: t, selected: d.type === t || null }, s.label)));
-    const move = (delta) => { [list[i], list[i + delta]] = [list[i + delta], list[i]]; open.dest = i + delta; changed(); redraw(); };
+    const move = (delta) => { [list[i], list[i + delta]] = [list[i + delta], list[i]]; delete list[0].waitForPrevious; open.dest = i + delta; changed(); redraw(); };
     const details = h('details', { class: 'dest', open: open.dest === i || null, ontoggle: (e) => { if (e.target.open) open.dest = i; } },
       h('summary', {}, h('span', { class: 'dest-n' }, i + 1), h('strong', {}, d.name || '(no name)'), h('span', { class: 'muted' }, spec.label ?? d.type), d.enabled === false ? h('span', { class: 'tag' }, 'disabled') : null,
-        d.queue?.mode === 'never' ? null : h('span', { class: 'tag' }, d.queue?.mode === 'always' ? 'queued' : 'queue on failure')),
+        d.queue?.mode === 'never' ? null : h('span', { class: 'tag' }, d.queue?.mode === 'always' ? 'queued' : 'queue on failure'),
+        d.waitForPrevious && i > 0 ? h('span', { class: 'tag', title: 'Waits while the destination before it is queued' }, 'waits for previous') : null),
       h('div', { class: 'dest-body' },
         h('div', { class: 'dest-tools' }, type,
           h('button', { type: 'button', class: 'btn small', disabled: i === 0 || null, onclick: () => move(-1) }, 'Move up'),
           h('button', { type: 'button', class: 'btn small', disabled: i === list.length - 1 || null, onclick: () => move(1) }, 'Move down'),
-          h('button', { type: 'button', class: 'btn small danger', onclick: () => { if (confirm(`Remove destination ${d.name}?`)) { list.splice(i, 1); open.dest = -1; changed(); redraw(); } } }, 'Remove')),
+          h('button', { type: 'button', class: 'btn small danger', onclick: () => { if (confirm(`Remove destination ${d.name}?`)) { list.splice(i, 1); if (list[0]) delete list[0].waitForPrevious; open.dest = -1; changed(); redraw(); } } }, 'Remove')),
         fields(d, [{ key: 'name', label: 'Name', required: true }, { key: 'enabled', label: 'Enabled', kind: 'bool', default: true }], ctx, () => { changed(); }),
         fields(d, spec.fields, ctx, changed),
+        i > 0 || model.attachments ? h('h4', {}, 'Order and attachments') : null,
+        i === 0 ? null : h('p', { class: 'form-note' }, 'Destinations run in list order and each sees the replies of those before it in responseMap. When the one before is queued, a destination normally goes ahead without its reply; with the option below it waits in its own queue until that one has been delivered or has given up, then runs its filter and transformer with the reply.'),
+        fields(d, [
+          ...(i > 0 ? [{ key: 'waitForPrevious', label: 'Wait for the destination before it', kind: 'bool' }] : []),
+          ...(model.attachments ? [{ key: 'reattach', label: 'Put attachments back into the message when sending', kind: 'bool', default: true, hint: 'Off leaves the content out (the placeholder is removed), e.g. for a system that must not receive the documents.' }] : []),
+        ], ctx, changed),
         h('h4', {}, 'Queue'),
         fields(d, [
           { key: 'queue.mode', label: 'Queue', kind: 'select', options: [['onFailure', 'When sending fails'], ['always', 'Always (answer first, send after)'], ['never', 'Never (fail the message)']], placeholder: 'when sending fails' },
@@ -612,6 +623,7 @@ function scripts(model, ctx, changed) {
   const block = (key, title, text) => h('div', { class: 'script-block' }, h('h4', {}, title), h('p', { class: 'form-note' }, text),
     codeArea(model[key], (v) => { set(model, key, v || undefined); changed(); }, 6, title));
   return [
+    h('p', { class: 'form-note' }, 'Global scripts (Templates and lookups page) run around these: the global deploy and preprocessor before the channel\'s, the global undeploy and postprocessor after it. Scripts read the configuration map with $cfg(\'key\').'),
     block('preprocessor', 'Preprocessor', 'Runs on the raw text before it is parsed. Return the text to use, e.g. to strip a vendor prefix.'),
     block('postprocessor', 'Postprocessor', 'Runs after every destination. responseMap holds their replies; return a string to reply with it (Reply with: Postprocessor).'),
     block('deployScript', 'Deploy', 'Runs once when the channel starts, e.g. to fill globalChannelMap.'),
@@ -619,7 +631,35 @@ function scripts(model, ctx, changed) {
   ];
 }
 
-function storage(model, ctx, changed) {
+
+const ATTACHMENT_HANDLERS = [['regex', 'Regular expression'], ['hl7', 'HL7: OBX-5 of type ED'], ['json', 'JSON path']];
+
+function attachmentSettings(model, ctx, changed, redraw) {
+  const type = model.dataType ?? 'hl7v2';
+  const settings = model.attachments;
+  const select = h('select', { id: 'f-attachments', onchange: () => {
+    if (!select.value) delete model.attachments;
+    else model.attachments = { ...(settings ?? {}), type: select.value };
+    changed(); redraw();
+  } }, h('option', { value: '' }, 'None: keep everything in the message'),
+  ATTACHMENT_HANDLERS.map(([v, l]) => h('option', { value: v, selected: settings?.type === v || null }, l)));
+  const extra = !settings ? [] : [
+    ...(settings.type === 'regex' ? [{ key: 'pattern', label: 'Pattern', required: true, wide: true, placeholder: '<Document>(?<data>[^<]+)</Document>',
+      hint: 'A named group data (or the first group) is taken; without groups, the whole match.' }] : []),
+    ...(settings.type === 'json' ? [{ key: 'path', label: 'Path', required: true, placeholder: 'document.content', hint: 'String values only; [*] selects every element of an array.' }] : []),
+    { key: 'mimeType', label: 'Media type', placeholder: settings.type === 'hl7' ? 'from OBX-5.2 and 5.3' : 'application/octet-stream' },
+    ...(settings.type === 'hl7' ? [] : [{ key: 'base64', label: 'The content is base64', kind: 'bool', hint: 'Downloads are decoded; sending puts the text back unchanged either way.' }]),
+    { key: 'minSize', label: 'Smallest size to extract (characters)', kind: 'number', placeholder: '0' },
+  ];
+  return [
+    h('h4', {}, 'Attachments'),
+    h('p', { class: 'form-note' }, 'Moves large content, such as a base64 PDF, out of the stored message into the attachment store (encrypted when data protection is on). The message keeps a ${attachment:id} token and destinations put the content back when they send. Attachments are deleted with their message.'),
+    type === 'hl7v2' || !settings || settings.type !== 'hl7' ? null : h('p', { class: 'form-note warn' }, 'The HL7 handler needs the HL7 v2 message format.'),
+    h('div', { class: 'form-grid' }, h('div', { class: 'field' }, h('label', { for: 'f-attachments', class: 'label' }, 'Extract'), select)),
+    extra.length ? fields(settings, extra, ctx, changed) : null,
+  ];
+}
+function storage(model, ctx, changed, redraw) {
   const box = h('div', { class: 'rules' });
   const draw = () => {
     const cols = model.metadata ?? [];
@@ -642,6 +682,7 @@ function storage(model, ctx, changed) {
       { key: 'storage.retainDays', label: 'Keep messages for (days)', kind: 'number', placeholder: '30', hint: '0 keeps them forever.' },
       { key: 'storage.storeContent', label: 'Store message content', kind: 'bool', default: true, hint: 'Off keeps only status and metadata, for channels carrying data you may not retain.' },
     ], ctx, changed),
+    attachmentSettings(model, ctx, changed, redraw),
   ];
 }
 
@@ -664,7 +705,7 @@ export function channelForm(container, model, ctx, onChange, initial = 'general'
       filter: () => filterSection(model, ctx, changed),
       destinations: () => destinations(model, ctx, changed, redraw, open),
       scripts: () => scripts(model, ctx, changed),
-      storage: () => storage(model, ctx, changed),
+      storage: () => storage(model, ctx, changed, redraw),
     }[section]();
     fill(body, content);
   };

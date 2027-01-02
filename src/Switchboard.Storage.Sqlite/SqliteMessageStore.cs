@@ -14,7 +14,7 @@ namespace Switchboard.Storage.Sqlite;
 /// </summary>
 public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
 {
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string _connectionString;
     private readonly SemaphoreSlim _write = new(1, 1);
@@ -46,10 +46,13 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         await ExecAsync(c, "PRAGMA journal_mode = WAL;", ct).ConfigureAwait(false);
         var version = Convert.ToInt32(await ScalarAsync(c, "PRAGMA user_version;", ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
         if (version >= SchemaVersion) return;
-        if (version == 1)
+        if (version is 1 or 2)
         {
             // 1 -> 2: custom metadata columns
-            await ExecAsync(c, "ALTER TABLE messages ADD COLUMN metadata TEXT;", ct).ConfigureAwait(false);
+            if (version == 1) await ExecAsync(c, "ALTER TABLE messages ADD COLUMN metadata TEXT;", ct).ConfigureAwait(false);
+            // 2 -> 3: destinations waiting for the one before them in a chain
+            var hasWaiting = Convert.ToInt64(await ScalarAsync(c, "SELECT COUNT(*) FROM pragma_table_info('destinations') WHERE name = 'waiting';", ct).ConfigureAwait(false), CultureInfo.InvariantCulture) > 0;
+            if (!hasWaiting) await ExecAsync(c, "ALTER TABLE destinations ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0;", ct).ConfigureAwait(false);
             await ExecAsync(c, $"PRAGMA user_version = {SchemaVersion};", ct).ConfigureAwait(false);
             return;
         }
@@ -93,6 +96,7 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
                 sent_at         INTEGER,
                 updated_at      INTEGER NOT NULL,
                 channel_map     TEXT,
+                waiting         INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (message_id, idx)
             );
             CREATE INDEX IF NOT EXISTS ix_destinations_queue ON destinations (channel_id, name, message_id) WHERE status = 'Queued';
@@ -192,12 +196,12 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Transaction = tx;
             cmd.CommandText = """
                 INSERT INTO destinations (message_id, idx, channel_id, name, status, encoded, response, error, filter_reason, attempts,
-                                          next_attempt_at, sent_at, updated_at, channel_map)
-                VALUES ($m, $i, $c, $n, $s, $enc, $resp, $err, $filter, $att, $next, $sent, $upd, $cmap)
+                                          next_attempt_at, sent_at, updated_at, channel_map, waiting)
+                VALUES ($m, $i, $c, $n, $s, $enc, $resp, $err, $filter, $att, $next, $sent, $upd, $cmap, $wait)
                 ON CONFLICT (message_id, idx) DO UPDATE SET
                     status = excluded.status, encoded = excluded.encoded, response = excluded.response, error = excluded.error,
                     filter_reason = excluded.filter_reason, attempts = excluded.attempts, next_attempt_at = excluded.next_attempt_at,
-                    sent_at = excluded.sent_at, updated_at = excluded.updated_at, channel_map = excluded.channel_map;
+                    sent_at = excluded.sent_at, updated_at = excluded.updated_at, channel_map = excluded.channel_map, waiting = excluded.waiting;
                 """;
             cmd.Parameters.AddWithValue("$m", d.MessageId);
             cmd.Parameters.AddWithValue("$i", d.Index);
@@ -213,6 +217,7 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Parameters.AddWithValue("$sent", d.SentAt is { } s ? s.ToUnixTimeMilliseconds() : DBNull.Value);
             cmd.Parameters.AddWithValue("$upd", d.UpdatedAt.ToUnixTimeMilliseconds());
             cmd.Parameters.AddWithValue("$cmap", d.Status == MessageStatus.Queued && d.ChannelMap is not null ? Seal(ToJson(d.ChannelMap)) : DBNull.Value);
+            cmd.Parameters.AddWithValue("$wait", d.Status == MessageStatus.Queued && d.WaitingForPrevious ? 1 : 0);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
         await RecomputeStatusAsync(c, tx, d.MessageId, ct).ConfigureAwait(false);
@@ -489,6 +494,15 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         }
     }
 
+    public async Task<bool> ExistsAsync(long messageId, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM messages WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", messageId);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
+    }
+
     public Task<int> PruneEventsAsync(DateTimeOffset olderThan, CancellationToken ct) => WriteAsync(async c =>
     {
         await using var cmd = c.CreateCommand();
@@ -522,7 +536,7 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
     }
 
     private const string DestinationColumns =
-        "message_id, idx, channel_id, name, status, encoded, response, error, filter_reason, attempts, next_attempt_at, sent_at, updated_at, channel_map";
+        "message_id, idx, channel_id, name, status, encoded, response, error, filter_reason, attempts, next_attempt_at, sent_at, updated_at, channel_map, waiting";
 
     private DestinationRecord ReadDestination(SqliteDataReader r) => new()
     {
@@ -540,6 +554,7 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         SentAt = r.IsDBNull(11) ? null : FromMs(r.GetInt64(11)),
         UpdatedAt = FromMs(r.GetInt64(12)),
         ChannelMap = r.IsDBNull(13) ? null : FromJson(Open(r.GetString(13))),
+        WaitingForPrevious = r.GetInt64(14) != 0,
     };
 
     /// <summary>Turns free text into a safe FTS5 query: every word must match, as a prefix. Quotes stop users from

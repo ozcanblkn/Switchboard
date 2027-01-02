@@ -68,6 +68,28 @@ public sealed class MirthImportServerTests
     }
 
     [Fact]
+    public async Task The_configuration_map_of_a_server_export_is_saved_without_replacing_existing_keys()
+    {
+        using var app = new SwitchboardApp();
+        var client = await app.LoginAsync();
+        await client.PutAsJsonAsync("/api/configuration", new { entries = new[] { new { key = "labHost", value = "kept.example.org" }, new { key = "other", value = "x" } } });
+        var preview = await PreviewAsync(client, "mirth-server-export.xml");
+        var configuration = preview.GetProperty("configuration");
+        Assert.Equal("labHost", configuration[0].GetProperty("key").GetString());
+
+        var res = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels = Array.Empty<object>(), configuration });
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(0, (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("configuration").GetInt32());
+
+        var replaced = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels = Array.Empty<object>(), configuration, overwrite = true });
+        Assert.Equal(HttpStatusCode.OK, replaced.StatusCode);
+        var entries = (await client.GetFromJsonAsync<JsonElement>("/api/configuration")).GetProperty("entries").EnumerateArray()
+            .ToDictionary(e => e.GetProperty("key").GetString()!, e => e.GetProperty("value").GetString());
+        Assert.Equal("lis.north.example", entries["labHost"]);
+        Assert.Equal("x", entries["other"]);
+    }
+
+    [Fact]
     public async Task Preview_with_disable_validates_the_channels_as_the_save_will_store_them()
     {
         using var app = new SwitchboardApp();
@@ -175,6 +197,8 @@ public sealed class MirthImportServerTests
             Assert.All(Directory.GetFiles(output, "*.json"), f => Assert.False(Switchboard.Channels.ChannelJson.Deserialize(File.ReadAllText(f)).Enabled));
             Assert.Contains("6 of 7 channels converted", stdout.ToString(), StringComparison.Ordinal);
             Assert.Contains($"Wrote 6 channel files to {Path.GetFullPath(output)}.", stdout.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Wrote server/configuration.json;", stdout.ToString(), StringComparison.Ordinal);
+            Assert.Contains("\"labHost\": \"lis.north.example\"", File.ReadAllText(Path.Combine(output, "server", "configuration.json")));
 
             // existing files are kept unless --force
             var second = new StringWriter();

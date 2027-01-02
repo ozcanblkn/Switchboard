@@ -27,6 +27,9 @@ public sealed class MessageMaps
     public ConcurrentDictionary<string, object?> GlobalChannelMap { get; }
     public ConcurrentDictionary<string, object?> GlobalMap { get; }
 
+    /// <summary>The server's configuration map (<c>config/configuration.json</c>); read-only for scripts.</summary>
+    public Scripting.ConfigurationMap? Configuration { get; init; }
+
     /// <summary>Looks a key up the way <c>$('key')</c> does: response, channel, source, global channel, then global.</summary>
     public object? Find(string key) =>
         ResponseMap.TryGetValue(key, out var v) ? v
@@ -70,7 +73,8 @@ public sealed class MessageContext(ChannelDefinition channel, long messageId, Me
 /// <summary>
 /// Expands <c>${...}</c> placeholders: <c>${PID-3.1}</c> (a path in the current message), <c>${channelMap.mrn}</c>
 /// or just <c>${mrn}</c> (map lookup), <c>${messageId}</c>, <c>${channelId}</c>, <c>${uuid}</c>,
-/// <c>${date:yyyyMMddHHmmss}</c>, <c>${receivedAt:o}</c> and <c>${env:NAME}</c> (secrets such as API tokens stay out of channel files).
+/// <c>${date:yyyyMMddHHmmss}</c>, <c>${receivedAt:o}</c>, <c>${env:NAME}</c> (secrets such as API tokens stay out of channel files)
+/// and <c>${cfg:key}</c> (a value from the configuration map).
 /// </summary>
 public static partial class Template
 {
@@ -94,6 +98,8 @@ public static partial class Template
             case "destination": return ctx.DestinationName ?? "";
             case "uuid": return Guid.NewGuid().ToString();
         }
+        if (key.StartsWith("cfg:", StringComparison.Ordinal))
+            return ctx.Maps.Configuration?.Get(key[4..]) ?? "";
         if (key.StartsWith("env:", StringComparison.Ordinal))
             return Environment.GetEnvironmentVariable(key[4..]) ?? "";
         if (key.StartsWith("date:", StringComparison.Ordinal))

@@ -14,6 +14,11 @@ public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, 
     /// <summary>Set by sources that shape their reply from how processing went (HTTP status and headers, SOAP faults);
     /// the channel fills it in before the handler returns.</summary>
     public InboundOutcome? Outcome { get; init; }
+
+    /// <summary>Delivered by another channel (a channel destination or router.routeMessage) inside that channel's own
+    /// processing. Such messages do not wait for a processing slot: the sending channel already holds one, and two
+    /// channels routing to each other would otherwise wait on each other forever.</summary>
+    public bool Routed { get; init; }
 }
 
 /// <summary>How a received message fared. For a split batch it describes the first failed part, or else the last one.</summary>
