@@ -6,10 +6,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- HL7 v2 to FHIR R4 code templates in `samples/config/templates/fhir.js`: Patient (every identifier, name, gender, birth date, address, telecom, deceased), Encounter (status from the trigger event, class, location, period), Observation (numeric values with UCUM units, coded values, reference ranges, interpretation, LOINC codes), DiagnosticReport, and transaction bundles for ADT and ORU messages that update by identifier instead of creating duplicates. The sample FHIR patient index and lab results channels write these bundles. See docs/fhir.md.
+- A Compare tab in the message detail: pick any two stages (received, transformed, or what a destination sent) and see the HL7 fields that changed, were added or were removed, with field names; other formats are compared line by line.
+- A channel map page that draws every channel and the routes between them, from channel destinations and from MLLP or HTTP destinations aimed at another channel's listener on the same engine, coloured by each route's delivery health.
+- `Switchboard:InitialAdminPassword` (`SWITCHBOARD_ADMIN_PASSWORD` in the Compose file) sets the first admin's password on a fresh install instead of generating one.
+- The sign-in page tells a first-time user where the generated admin password is, while it is still unchanged. The password file is deleted when that admin changes the password or is removed.
 - A light, dark and system theme switch at the bottom of the navigation rail and on the sign-in page. The choice is kept in the browser and applied before the first paint.
 
 ### Changed
 
+- The README leads with what Switchboard is; the Mirth Connect licence background and the concept mapping moved to a Coming from Mirth Connect section. A short recorded tour replaces the single screenshot at the top.
 - Redesigned console. A navigation rail with icons, and a channel list where each row shows the channel's state, source, received, sent and error counts, the last 24 hours and quick actions. Export, import and the Mirth importer sit in one menu. The chart opens on the last hour when the engine has less than two hours of history. Instrument Sans and JetBrains Mono ship with the server under the SIL Open Font License, so the console still works with no internet access.
 - Microsoft.Extensions.Hosting.Systemd, Microsoft.Extensions.Hosting.WindowsServices and Microsoft.AspNetCore.Mvc.Testing 10.0.16, Microsoft.NET.Test.Sdk 17.14.2.
 - Dependabot opens one grouped pull request per ecosystem, leaves major versions to manual upgrades, and no longer proposes OpenTelemetry 1.21+ or Microsoft.Bcl 11.x, which need the .NET 11 runtime libraries.

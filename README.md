@@ -4,17 +4,15 @@ An open-source HL7 v2 integration engine for .NET. It receives messages over MLL
 
 Channels are plain JSON files. You review them in pull requests, diff them, deploy them by copying a folder, and the engine hot-reloads them. The web console edits the same files through forms, shows what is flowing, what is queued and why something failed, and alerts people when an interface breaks or goes quiet.
 
-![Channel overview: one source, three destinations, each cable coloured by delivery health](docs/screenshots/patch-bay.png)
+![A 30-second tour: dashboard, a channel and its destinations, the channel map, a message compared stage by stage, dark theme](docs/screenshots/demo.gif)
 
 [![CI](https://github.com/ozcanblkn/Switchboard/actions/workflows/ci.yml/badge.svg)](https://github.com/ozcanblkn/Switchboard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)
 
-## Why another engine
+## Design principles
 
-Hospital integration teams have relied on Mirth Connect for years. In March 2025 its owner announced that from version 4.6 it is sold under a commercial licence; [4.5.2 is the last open-source release](https://www.nextgen.com/products-and-services/mirth-connect-downloads). Community forks exist and are worth a look, such as [Open Integration Engine](https://github.com/OpenIntegrationEngine/engine) and [BridgeLink](https://www.healthcareittoday.com/2025/08/14/a-look-at-bridgelinks-fork-of-the-open-source-mirth-connect/).
-
-Switchboard is not a fork and shares no code with them. It is a clean implementation of the same proven ideas for teams that live in .NET, with a few opinions of its own:
+Switchboard is built for integration teams that run on .NET and want their interfaces to be as reviewable as the rest of their code:
 
 - **Configuration is code.** Channels, code templates and lookup tables are text files in a folder you keep in git. There is no binary export, and no database you have to back up just to keep your interfaces.
 - **One process, one file to back up.** The message store is SQLite in WAL mode with full-text search. No external database, broker or JVM.
@@ -30,31 +28,36 @@ Switchboard is not a fork and shares no code with them. It is a clean implementa
 | Data types | HL7 v2, JSON, XML and raw text, per channel and per destination output |
 | Filters | Declarative rules (`equals`, `in`, `contains`, `matches`, `exists` and more, with `all`/`any`) or a script; every rejection carries a human-readable reason |
 | Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, and `script` steps, run in order |
+| FHIR | HL7 v2 to FHIR R4 templates: Patient, Encounter, Observation and DiagnosticReport resources, and transaction bundles for ADT and ORU messages with conditional updates keyed on the patient identifier ([docs/fhir.md](docs/fhir.md)) |
 | Scripting | Sandboxed modern JavaScript (via [Jint](https://github.com/sebastienros/jint)) with HL7 path access, maps, code templates, lookups, logging, routing to other channels, ACK building |
 | Reliability | Store before acknowledge; per-destination queue modes `never`, `onFailure`, `always`; strict FIFO; retry interval and retry limit; AR/CR treated as permanent, AE/CE and network errors as transient; unprocessed messages recovered on restart |
 | Responses | Auto ACK on receipt or after processing (AA or AE with the reason), reply with a destination's response or the postprocessor's (`respondFrom`); response transformers read replies into maps or fail the delivery |
 | Channel scripts | Deploy and undeploy scripts, a preprocessor on the raw text, a postprocessor after all destinations |
 | Alerts | Rules for errors, queue depth and inactivity (with active hours and days), per channel or tag, throttled; sent by e-mail, webhook or into a channel |
 | Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention; metadata-only mode for sensitive feeds |
-| Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, message browser with an HL7 field inspector, export to HL7 or JSON lines, bulk reprocess, channel clone, import and export of the whole configuration, dark mode |
+| Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, a map of how all channels connect, message browser with an HL7 field inspector and a field-by-field compare of any two stages (received, transformed, each destination's output), export to HL7 or JSON lines, bulk reprocess, channel clone, import and export of the whole configuration, dark mode |
 | Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
 | Security | Users managed in the console, OpenID Connect single sign-on (Entra ID, Keycloak), PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), an append-only audit trail with CSV export, login rate limiting, strict security headers and CSP |
 | Privacy | AES-256-GCM encryption of stored message content with key rotation; patient fields masked server-side for chosen roles (HL7 fields, JSON paths, XPaths, metadata columns); message content kept out of Information-level logs |
 | Observability | OpenTelemetry traces (one trace per message, across channels and HTTP hops) and metrics over OTLP; ready-made Jaeger, Prometheus and Grafana stack with a dashboard |
-| Migration | Mirth Connect importer for channel, group and server exports: connectors, queues, filters, mapper steps and scripts, with a report of what needs manual work |
+| Migration | Importer for Mirth Connect channel, group and server exports: connectors, queues, filters, mapper steps and scripts, with a report of what needs manual work |
 | Public demo | Read-only mode with anonymous visitors, secret redaction, rate limits and short retention, plus a Docker Compose and Caddy kit for HTTPS |
 
 <table>
+  <tr>
+    <td><img src="docs/screenshots/patch-bay.png" alt="Channel overview: one source, three destinations, each cable coloured by delivery health"></td>
+    <td><img src="docs/screenshots/channel-map.png" alt="Channel map: every channel and the routes between them"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/compare.png" alt="A message compared field by field between the received and transformed stages"></td>
+    <td><img src="docs/screenshots/channels.png" alt="Dashboard with throughput chart and the channel list"></td>
+  </tr>
   <tr>
     <td><img src="docs/screenshots/channel-form.png" alt="Channel form editor: filter rules and transformer steps"></td>
     <td><img src="docs/screenshots/messages.png" alt="Message browser with custom metadata columns"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/channels.png" alt="Dashboard with throughput chart and per-channel sparklines"></td>
     <td><img src="docs/screenshots/alerts.png" alt="Alert rules and recent notices"></td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/mirth-import.png" alt="Import from Mirth: preview of converted channels with findings"></td>
     <td><img src="docs/screenshots/audit.png" alt="Audit trail of sign-ins, message views and changes"></td>
   </tr>
 </table>
@@ -67,10 +70,16 @@ With Docker:
 git clone https://github.com/ozcanblkn/Switchboard.git
 cd Switchboard
 docker compose up --build
-docker compose logs switchboard | grep password   # first admin password
 ```
 
-Open http://localhost:8080 and sign in as `admin`. The sample configuration starts a simulated hospital information system that sends admissions and lab results every few seconds, so there is traffic to look at straight away.
+Open http://localhost:8080 and sign in as `admin`. On a fresh install the server generates the password, and the sign-in page says where it is:
+
+```bash
+docker compose logs switchboard | grep password                 # Linux, macOS, Git Bash
+docker compose logs switchboard | Select-String password        # PowerShell
+```
+
+To choose it yourself, start with `SWITCHBOARD_ADMIN_PASSWORD` set (12 characters or more), for example `SWITCHBOARD_ADMIN_PASSWORD='a long passphrase' docker compose up --build`; outside Docker the setting is `Switchboard:InitialAdminPassword`. It only applies while no user exists. Change the password under Your account after the first sign-in; a generated password file is deleted when you do. The sample configuration starts a simulated hospital information system that sends admissions and lab results every few seconds, so there is traffic to look at straight away.
 
 With the .NET 10 SDK:
 
@@ -310,7 +319,9 @@ Back up the key separately from `messages.db`: without it the encrypted rows can
 
 `Switchboard:Demo:Enabled` turns an instance into a read-only showcase: visitors are signed in as a `demo` viewer without a form, write endpoints stay closed, visitor traffic is rate limited and stored data is deleted after `ResetHours`. Administrators sign in at `/#/login`. Whatever the mode, only administrators see credentials in channel definitions and alert rules; everyone else gets them redacted. [`deploy/demo`](deploy/demo) runs it behind Caddy with automatic HTTPS; details are in [docs/demo.md](docs/demo.md).
 
-## If you know Mirth Connect
+## Coming from Mirth Connect
+
+Many hospital integration teams run Mirth Connect. In March 2025 its owner announced that from version 4.6 it is sold under a commercial licence; [4.5.2 is the last open-source release](https://www.nextgen.com/products-and-services/mirth-connect-downloads). Community forks exist and are worth a look, such as [Open Integration Engine](https://github.com/OpenIntegrationEngine/engine) and [BridgeLink](https://www.healthcareittoday.com/2025/08/14/a-look-at-bridgelinks-fork-of-the-open-source-mirth-connect/). Switchboard is not a fork and shares no code with Mirth Connect or the forks; it is a separate engine, and this section maps the concepts for teams that know Mirth.
 
 | Mirth Connect | Switchboard |
 |---|---|
