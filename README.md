@@ -1,6 +1,6 @@
 # Switchboard
 
-An open-source HL7 v2 integration engine for .NET. It receives messages over MLLP, HTTP, files, SFTP or database queries, filters and transforms them with declarative steps or sandboxed JavaScript, and delivers them to any number of destinations (MLLP, HTTP, files, SFTP, databases, e-mail), each with its own queue. It stores every message and delivery attempt so you can search, inspect and reprocess them later.
+An open-source HL7 v2 integration engine for .NET. It receives messages over MLLP, HTTP, files and shared folders, SFTP, FTP(S), Amazon S3 or database queries, filters and transforms them with declarative steps or sandboxed JavaScript, and delivers them to any number of destinations (MLLP, HTTP, files, SFTP, FTP(S), S3, databases, e-mail), each with its own queue. It stores every message and delivery attempt so you can search, inspect and reprocess them later.
 
 Channels are plain JSON files. You review them in pull requests, diff them, deploy them by copying a folder, and the engine hot-reloads them. The web console edits the same files through forms, shows what is flowing, what is queued and why something failed, and alerts people when an interface breaks or goes quiet.
 
@@ -23,9 +23,9 @@ Switchboard is built for integration teams that run on .NET and want their inter
 
 | Area | What you get |
 |---|---|
-| Sources | MLLP listener (with idle timeout, connection limit, frame size limit), HTTP endpoint with optional API key, file reader (polling, minimum file age, move or delete, HL7 batch splitting), SFTP reader (host key pinning, password or key), database reader (SQL Server, PostgreSQL, SQLite: polling query, row as message or JSON, mark-as-read statement), channel reader, JavaScript poller |
+| Sources | MLLP listener (with idle timeout, connection limit, frame size limit), HTTP endpoint with optional API key, file reader (polling, minimum file age, move or delete, HL7 batch splitting; UNC paths and mounted shares), SFTP reader (host key pinning, password or key), FTP and FTPS reader (explicit or implicit TLS, certificate pinning, passive mode), S3 and MinIO reader (prefix as a folder, move by copy then delete) ([docs/connectors.md](docs/connectors.md)), database reader (SQL Server, PostgreSQL, SQLite: polling query, row as message or JSON, mark-as-read statement), channel reader, JavaScript poller |
 | Batch processing | Any source can split one payload into several messages: HL7 batches, JSON arrays (optionally at a path), delimited records with the header repeated, X12 transaction sets in their envelope, or a JavaScript splitter; parts are stored and processed in order and share a searchable `batchId` ([docs/data-types.md](docs/data-types.md)) |
-| Destinations | MLLP sender (persistent connection, ACK checking), HTTP (any method, headers, templated URL), file writer (templated names, atomic writes, path traversal guard), SFTP upload (atomic rename), database writer (parameterised statements), e-mail (templated subject and body, message attachment), channel writer, JavaScript |
+| Destinations | MLLP sender (persistent connection, ACK checking), HTTP (any method, headers, templated URL), file writer (templated names, atomic writes, path traversal guard), SFTP and FTP(S) upload (atomic rename), S3 and MinIO upload (Signature V4, path-style or virtual-host addressing), database writer (parameterised statements), e-mail (templated subject and body, message attachment), channel writer, JavaScript |
 | Data types | HL7 v2, JSON, XML, raw text, delimited text (CSV, tab or pipe separated, quoting, header row, conversion to JSON) and X12 (delimiters from ISA, segment and element paths such as `NM1[2]-03`), per channel and per destination output |
 | Filters | Declarative rules (`equals`, `in`, `contains`, `matches`, `exists` and more, with `all`/`any`) or a script; every rejection carries a human-readable reason |
 | Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, and `script` steps, run in order |
@@ -199,11 +199,17 @@ Limits, all configurable: 5 seconds and 64 MB per script run, 256 levels of recu
   "connection": { "host": "sftp.partner.example", "username": "hospital", "password": "${env:SFTP_PASSWORD}",
                   "hostKeyFingerprint": "SHA256:mJb0x2..." } }
 
+// FTPS with AUTH TLS; S3 or MinIO with keys from the environment
+{ "type": "ftp", "name": "lab-drop", "directory": "/inbound",
+  "connection": { "host": "ftp.partner.example", "username": "north", "password": "${env:FTP_PASSWORD}", "security": "explicit" } }
+{ "type": "s3", "name": "archive", "prefix": "hl7/", "fileName": "${date:yyyy-MM-dd}/${MSH-10}.hl7",
+  "connection": { "bucket": "north-archive", "region": "eu-west-2" } }
+
 { "type": "smtp", "name": "critical-email", "host": "smtp.example.org", "from": "switchboard@example.org",
   "to": "lab-on-call@example.org", "subject": "Critical result for ${PID-3.1}", "attachMessage": true }
 ```
 
-A failure to connect or log in is retried from the queue; an error in the statement, a rejected recipient or a key mismatch is reported on the message. Secrets can come from the environment with `${env:NAME}`.
+A failure to connect or log in is retried from the queue; an error in the statement, a rejected recipient or a key mismatch is reported on the message. Secrets can come from the environment with `${env:NAME}`. [docs/connectors.md](docs/connectors.md) covers the file, SFTP, FTP and S3 connectors, and Windows shares.
 
 ## Channel scripts and metadata
 
@@ -339,7 +345,7 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | Queue on failure / always, retry count and interval | `queue.mode`, `maxRetries`, `retryIntervalSeconds` |
 | Respond from | `respondFrom` |
 | Data types HL7 v2, JSON, XML, raw, delimited, EDI/X12; process batch | `dataType` (with `delimited` settings), `source.batch` |
-| Database reader / writer, File (SFTP), SMTP sender | `database` source and destination, `sftp` source and destination, `smtp` destination |
+| Database reader / writer, File reader / writer (local, SMB, SFTP, FTP, S3), SMTP sender | `database` source and destination; `file` (UNC path for SMB), `sftp`, `ftp` and `s3` source and destination; `smtp` destination |
 | Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor` |
 | Response transformer | `responseTransformer` per destination |
 | Custom metadata columns | `metadata`, searchable as `meta.name=value` |
@@ -360,7 +366,7 @@ or choose **Import from Mirth** on the Channels page to preview and save channel
 
 Be clear about the gaps before you plan a migration:
 
-- No DICOM, web service (SOAP), JMS or FTP (plain, non-SSH) connectors. X12 is read and written as a data type but not validated against implementation guides, and NCPDP and HL7 v3 are not parsed (handle them as raw text).
+- No DICOM, web service (SOAP), JMS or WebDAV connectors. X12 is read and written as a data type but not validated against implementation guides, and NCPDP and HL7 v3 are not parsed (handle them as raw text).
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
 - The Mirth importer leaves uncommon E4X, code templates, alerts and unsupported connectors to you; it lists each of them.
 - No LDAP or SAML sign-in; connect a directory through an OpenID Connect provider instead.

@@ -69,7 +69,7 @@ To find the message's span, the worker reads the message's source map from the s
 
 - **HTTP sources** continue the caller's `traceparent`. With telemetry on, the ASP.NET Core span does this and the message span becomes its child. Without a request span, the endpoint reads the header itself.
 - **HTTP destinations** send `traceparent` for the current send span (or for the HttpClient span under it, when HttpClient instrumentation is on). This comes from .NET's built-in propagation in `HttpClient`, and a test covers it.
-- MLLP has no header for trace context, so MLLP messages start a new trace. So do messages from file, SFTP, database and polling script sources, even when the channel was deployed from an API request.
+- MLLP has no header for trace context, so MLLP messages start a new trace. So do messages from file, SFTP, FTP, S3, database and polling script sources, even when the channel was deployed from an API request.
 
 ### Trace id in the source map
 

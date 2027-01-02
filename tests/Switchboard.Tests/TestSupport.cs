@@ -17,10 +17,11 @@ public sealed class TestEngine : IAsyncDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "switchboard-tests", Guid.NewGuid().ToString("N"));
     private readonly SqliteMessageStore _store;
-    private readonly HttpClient _http = new();
+    private readonly HttpClient _http;
 
-    private TestEngine(ScriptLimits? limits, TimeProvider? time)
+    private TestEngine(ScriptLimits? limits, TimeProvider? time, HttpClient? http)
     {
+        _http = http ?? new HttpClient();
         System.IO.Directory.CreateDirectory(_dir);
         _store = new SqliteMessageStore(Path.Combine(_dir, "messages.db"));
         Engine = new ChannelEngine(_store, new HttpSourceRegistry(), _http, limits ?? new ScriptLimits(), NullLoggerFactory.Instance, time);
@@ -32,9 +33,10 @@ public sealed class TestEngine : IAsyncDisposable
 
     public string Directory => _dir;
 
-    public static async Task<TestEngine> CreateAsync(ScriptLimits? limits = null, TimeProvider? time = null)
+    /// <param name="http">Client for HTTP and S3 destinations; disposed with the engine.</param>
+    public static async Task<TestEngine> CreateAsync(ScriptLimits? limits = null, TimeProvider? time = null, HttpClient? http = null)
     {
-        var e = new TestEngine(limits, time);
+        var e = new TestEngine(limits, time, http);
         await e._store.InitializeAsync(CancellationToken.None);
         return e;
     }

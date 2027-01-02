@@ -745,4 +745,109 @@ public sealed class MirthImportTests
         const string entity = "<!DOCTYPE channel [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><channel><name>&x;</name></channel>";
         Assert.Throws<MirthImportException>(() => MirthImporter.Import(entity));
     }
+
+    // ---------------------------------------------------------------- FTP, S3 and SMB file schemes
+
+    private static string FileReader(string scheme, string host, string extra = "", string schemeProperties = "") => $"""
+        <pollConnectorProperties><pollingType>INTERVAL</pollingType><pollingFrequency>15000</pollingFrequency></pollConnectorProperties>
+        <sourceConnectorProperties><processBatch>true</processBatch></sourceConnectorProperties>
+        <scheme>{scheme}</scheme>
+        <schemeProperties>{schemeProperties}</schemeProperties>
+        <host>{host}</host><fileFilter>*.hl7</fileFilter><regex>false</regex>
+        <charsetEncoding>UTF-8</charsetEncoding>
+        {extra}
+        """;
+
+    private const string MirthMessageIdFile = "${message.messageId}.hl7";
+
+    private static string FileWriter(string name, string scheme, string host, string extra = "", string schemeProperties = "") => $"""
+        <connector>
+          <metaDataId>1</metaDataId><name>{name}</name>
+          <properties>
+            <destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties>
+            <scheme>{scheme}</scheme>
+            <schemeProperties>{schemeProperties}</schemeProperties>
+            <host>{host}</host><outputPattern>{MirthMessageIdFile}</outputPattern>
+            {extra}
+          </properties>
+          <transportName>File Writer</transportName>
+        </connector>
+        """;
+
+    [Fact]
+    public void Ftp_file_reader_becomes_an_ftp_source()
+    {
+        var channel = One(Channel("Lab Drop", "File Reader", FileReader("FTP", "ftp.north.example:2121/outbound",
+            "<username>north</username><password>drop-pass</password><passive>false</passive><afterProcessingAction>MOVE</afterProcessingAction><moveToDirectory>/outbound/done</moveToDirectory>",
+            "<initialCommands><string>SITE UMASK 002</string></initialCommands>"), ScriptDestination("Out")));
+        var source = Assert.IsType<FtpSource>(channel.Definition!.Source);
+
+        Assert.Equal(("ftp.north.example", 2121, "north"), (source.Connection.Host, source.Connection.Port, source.Connection.Username));
+        Assert.Equal("${env:LAB_DROP_SOURCE_PASSWORD}", source.Connection.Password);
+        Assert.False(source.Connection.Passive);
+        Assert.Equal(FtpSecurity.None, source.Connection.Security);
+        Assert.Equal(("/outbound", "/outbound/done", 15), (source.Directory, source.MoveTo, source.PollSeconds));
+        Finding(channel, FindingLevel.Warning, "source (File Reader)", "initial FTP commands");
+        Finding(channel, FindingLevel.Warning, "source (File Reader)", "connection.security");
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Fact]
+    public void Ftp_file_writer_becomes_an_ftp_destination_with_the_default_port()
+    {
+        var channel = One(Channel("Lab Push", "Channel Reader", "", FileWriter("Partner", "FTP", "ftp.north.example/inbound", "<anonymous>true</anonymous><passive>true</passive>")));
+        var ftp = Assert.IsType<FtpDestination>(channel.Definition!.Destinations.Single());
+
+        Assert.Equal(("ftp.north.example", 0, "anonymous", null), (ftp.Connection.Host, ftp.Connection.Port, ftp.Connection.Username, ftp.Connection.Password));
+        Assert.True(ftp.Connection.Passive);
+        Assert.Equal(("/inbound", "${messageId}.hl7"), (ftp.Directory, ftp.FileName));
+    }
+
+    [Fact]
+    public void S3_file_reader_with_the_default_credential_chain_reads_keys_from_the_environment()
+    {
+        var channel = One(Channel("Cloud Results", "File Reader", FileReader("S3", "north-results/inbound/lab",
+            "<afterProcessingAction>MOVE</afterProcessingAction><moveToDirectory>north-results/processed</moveToDirectory>",
+            "<useDefaultCredentialProviderChain>true</useDefaultCredentialProviderChain><region>eu-west-2</region>"), ScriptDestination("Out")));
+        var source = Assert.IsType<S3Source>(channel.Definition!.Source);
+
+        Assert.Equal(("north-results", "eu-west-2", null, null), (source.Connection.Bucket, source.Connection.Region, source.Connection.AccessKeyId, source.Connection.SecretAccessKey));
+        Assert.Equal(("inbound/lab/", "processed/", "*.hl7"), (source.Prefix, source.MoveTo, source.Pattern));
+        Finding(channel, FindingLevel.Warning, "source (File Reader)", "default credential chain");
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Fact]
+    public void S3_file_writer_keeps_the_access_key_and_moves_the_secret_to_the_environment()
+    {
+        var channel = One(Channel("Cloud Archive", "Channel Reader", "", FileWriter("Archive", "S3", "north-archive",
+            "<username>AKIDNORTHEXAMPLE</username><password>not-the-real-secret</password>", "<useDefaultCredentialProviderChain>false</useDefaultCredentialProviderChain>")));
+        var s3 = Assert.IsType<S3Destination>(channel.Definition!.Destinations.Single());
+
+        Assert.Equal(("north-archive", "", "AKIDNORTHEXAMPLE"), (s3.Connection.Bucket, s3.Prefix, s3.Connection.AccessKeyId));
+        Assert.Equal("${env:CLOUD_ARCHIVE_DEST_ARCHIVE_PASSWORD}", s3.Connection.SecretAccessKey);
+        Assert.DoesNotContain("not-the-real-secret", ChannelJson.Serialize(channel.Definition), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Smb_becomes_a_unc_path_on_the_file_connectors()
+    {
+        var reader = One(Channel("Share Pickup", "File Reader", FileReader("SMB", "fileserver.north.example/hl7/in", "<username>NORTH\\svc-hl7</username><password>x</password><afterProcessingAction>DELETE</afterProcessingAction>"), ScriptDestination("Out")));
+        var writer = One(Channel("Share Drop", "Channel Reader", "", FileWriter("Share", "SMB", "fileserver.north.example/hl7/out")));
+
+        var source = Assert.IsType<FileSource>(reader.Definition!.Source);
+        Assert.Equal(@"\\fileserver.north.example\hl7\in", source.Directory);
+        Assert.Null(source.MoveTo);
+        Finding(reader, FindingLevel.Warning, "source (File Reader)", "Mirth logged in as 'NORTH\\svc-hl7'");
+        Assert.Equal(@"\\fileserver.north.example\hl7\out", Assert.IsType<FileDestination>(writer.Definition!.Destinations.Single()).Directory);
+    }
+
+    [Fact]
+    public void Webdav_is_still_left_to_the_user()
+    {
+        var channel = One(Channel("Dav", "File Reader", FileReader("WEBDAV", "dav.north.example/in"), ScriptDestination("Out")));
+
+        Assert.Null(channel.Definition);
+        Finding(channel, FindingLevel.Manual, "source (File Reader)", "SFTP, FTP and S3, not WEBDAV");
+    }
 }

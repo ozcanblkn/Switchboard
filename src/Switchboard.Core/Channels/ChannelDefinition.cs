@@ -102,6 +102,8 @@ public sealed record StorageSettings
 [JsonDerivedType(typeof(ScriptSource), "script")]
 [JsonDerivedType(typeof(DatabaseSource), "database")]
 [JsonDerivedType(typeof(SftpSource), "sftp")]
+[JsonDerivedType(typeof(FtpSource), "ftp")]
+[JsonDerivedType(typeof(S3Source), "s3")]
 public abstract record SourceDefinition
 {
     /// <summary>When the sender gets its response (ACK for MLLP, body for HTTP).</summary>
@@ -244,6 +246,80 @@ public sealed record SftpSource : SourceDefinition
     public string Encoding { get; init; } = "utf-8";
 }
 
+public enum FtpSecurity
+{
+    /// <summary>Plain FTP: the password and the data travel unencrypted.</summary>
+    None,
+    /// <summary>FTPS with AUTH TLS on the normal port (usually 21).</summary>
+    Explicit,
+    /// <summary>FTPS with TLS from the first byte (usually port 990).</summary>
+    Implicit,
+}
+
+/// <summary>FTP or FTPS. With TLS the server certificate must pass the operating system's checks, or match
+/// <see cref="CertificateFingerprint"/> (the SHA-256 hash of a self-signed certificate).</summary>
+public sealed record FtpConnection
+{
+    public required string Host { get; init; }
+    /// <summary>0 uses 21, or 990 for implicit TLS.</summary>
+    public int Port { get; init; }
+    public string Username { get; init; } = "anonymous";
+    public string? Password { get; init; }
+    public FtpSecurity Security { get; init; } = FtpSecurity.None;
+    /// <summary>Passive mode (EPSV, then PASV): the client opens the data connection, which works through NAT and most firewalls.</summary>
+    public bool Passive { get; init; } = true;
+    /// <summary>SHA-256 of the server certificate as hex, with or without colons.</summary>
+    public string? CertificateFingerprint { get; init; }
+    /// <summary>Accept any server certificate. Only for test servers.</summary>
+    public bool TrustAnyCertificate { get; init; }
+}
+
+public sealed record FtpSource : SourceDefinition
+{
+    public required FtpConnection Connection { get; init; }
+    public required string Directory { get; init; }
+    public string Pattern { get; init; } = "*.hl7";
+    public int PollSeconds { get; init; } = 10;
+    public int MinAgeSeconds { get; init; } = 2;
+    /// <summary>Remote directory read files are moved to; null deletes them.</summary>
+    public string? MoveTo { get; init; }
+    public bool SplitBatch { get; init; } = true;
+    public string Encoding { get; init; } = "utf-8";
+}
+
+/// <summary>Amazon S3 or an S3-compatible store such as MinIO. Credentials left empty are read from the
+/// AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN environment variables.</summary>
+public sealed record S3Connection
+{
+    public required string Bucket { get; init; }
+    /// <summary>Null reads AWS_REGION, then AWS_DEFAULT_REGION, then uses us-east-1.</summary>
+    public string? Region { get; init; }
+    /// <summary>Base URL of an S3-compatible service, e.g. <c>https://minio.example.org:9000</c>. Null uses AWS.</summary>
+    public string? Endpoint { get; init; }
+    /// <summary>Address the bucket as <c>endpoint/bucket/key</c> instead of <c>bucket.endpoint/key</c>; most MinIO setups need it.</summary>
+    public bool PathStyle { get; init; }
+    public string? AccessKeyId { get; init; }
+    public string? SecretAccessKey { get; init; }
+    public string? SessionToken { get; init; }
+}
+
+/// <summary>Polls the objects directly under <see cref="Prefix"/> (as if it were a folder; deeper keys are ignored),
+/// oldest first. An object is moved or deleted only after every message in it has been accepted.</summary>
+public sealed record S3Source : SourceDefinition
+{
+    public required S3Connection Connection { get; init; }
+    /// <summary>Key prefix read like a folder, e.g. <c>inbound/</c>. Empty reads the top of the bucket.</summary>
+    public string Prefix { get; init; } = "";
+    public string Pattern { get; init; } = "*.hl7";
+    public int PollSeconds { get; init; } = 10;
+    /// <summary>S3 objects appear whole, so no age is needed; set it when the writer replaces objects in quick succession.</summary>
+    public int MinAgeSeconds { get; init; }
+    /// <summary>Prefix read objects are copied to before they are deleted; null only deletes them.</summary>
+    public string? MoveTo { get; init; }
+    public bool SplitBatch { get; init; } = true;
+    public string Encoding { get; init; } = "utf-8";
+}
+
 // ---------- destinations
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
@@ -254,6 +330,8 @@ public sealed record SftpSource : SourceDefinition
 [JsonDerivedType(typeof(ScriptDestination), "script")]
 [JsonDerivedType(typeof(DatabaseDestination), "database")]
 [JsonDerivedType(typeof(SftpDestination), "sftp")]
+[JsonDerivedType(typeof(FtpDestination), "ftp")]
+[JsonDerivedType(typeof(S3Destination), "s3")]
 [JsonDerivedType(typeof(SmtpDestination), "smtp")]
 public abstract record DestinationDefinition
 {
@@ -326,6 +404,26 @@ public sealed record SftpDestination : DestinationDefinition
     public required SftpConnection Connection { get; init; }
     public required string Directory { get; init; }
     public string FileName { get; init; } = "${messageId}.hl7";
+    public string Encoding { get; init; } = "utf-8";
+}
+
+/// <summary>Uploads each message as a file under a temporary name, then renames it, like the SFTP writer.</summary>
+public sealed record FtpDestination : DestinationDefinition
+{
+    public required FtpConnection Connection { get; init; }
+    public required string Directory { get; init; }
+    public string FileName { get; init; } = "${messageId}.hl7";
+    public string Encoding { get; init; } = "utf-8";
+}
+
+/// <summary>Writes each message as one object. A PUT is atomic in S3, so no temporary key is used.</summary>
+public sealed record S3Destination : DestinationDefinition
+{
+    public required S3Connection Connection { get; init; }
+    public string Prefix { get; init; } = "";
+    /// <summary>Key template below the prefix; '/' makes sub-prefixes.</summary>
+    public string FileName { get; init; } = "${messageId}.hl7";
+    public string ContentType { get; init; } = "text/plain";
     public string Encoding { get; init; } = "utf-8";
 }
 

@@ -228,9 +228,7 @@ public sealed class FileDestinationConnector(FileDestination settings) : IDestin
     public async Task<SendResult> SendAsync(OutboundMessage message, CancellationToken ct)
     {
         var name = Template.Render(settings.FileName, message.Context, v => new string([.. v.Select(c => Invalid.Contains(c) || c is '/' or '\\' ? '_' : c)]));
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(settings.Directory)) + Path.DirectorySeparatorChar;
-        var path = Path.GetFullPath(Path.Combine(root, name));
-        if (!path.StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) return SendResult.Permanent($"File name '{name}' leaves the target directory.");
+        if (Resolve(settings.Directory, name) is not { } path) return SendResult.Permanent($"File name '{name}' leaves the target directory.");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -251,6 +249,15 @@ public sealed class FileDestinationConnector(FileDestination settings) : IDestin
         {
             return SendResult.Transient(ex.Message);
         }
+    }
+
+    /// <summary>The full path of <paramref name="name"/> inside <paramref name="directory"/>, or null when it would land
+    /// outside. Works for local folders, UNC paths (<c>\\server\share\in</c>) on Windows and mounted shares on Linux.</summary>
+    public static string? Resolve(string directory, string name)
+    {
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + Path.DirectorySeparatorChar;
+        var path = Path.GetFullPath(Path.Combine(root, name));
+        return path.StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ? path : null;
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;

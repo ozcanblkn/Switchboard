@@ -283,7 +283,7 @@ async function dashboardView(main) {
   });
 }
 
-const SOURCE_LABELS = { mllp: 'MLLP', http: 'HTTP', file: 'File', sftp: 'SFTP', database: 'Database', channel: 'Channel reader', script: 'JavaScript', email: 'E-mail' };
+const SOURCE_LABELS = { mllp: 'MLLP', http: 'HTTP', file: 'File', sftp: 'SFTP', ftp: 'FTP', s3: 'S3', database: 'Database', channel: 'Channel reader', script: 'JavaScript', email: 'E-mail' };
 const DATA_TYPES = { hl7v2: 'HL7 v2', json: 'JSON', xml: 'XML', raw: 'Raw text', delimited: 'Delimited', x12: 'X12' };
 
 /** "MLLP 0.0.0.0:6661" reads better as a label and an address. */

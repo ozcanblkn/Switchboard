@@ -16,7 +16,7 @@ flowchart LR
     Engine["ChannelEngine"]
     Runtime["ChannelRuntime (one per channel)"]
     Dest["DestinationRuntime (one per destination)"]
-    Conn["Connectors: MLLP, HTTP, file, SFTP, database, SMTP, channel, script"]
+    Conn["Connectors: MLLP, HTTP, file, SFTP, FTP, S3, database, SMTP, channel, script"]
     Alerts["AlertMonitor: error, queue depth, inactivity rules"]
     Steps["StepRunner: filters and declarative steps"]
     Scripts["ScriptHost: sandboxed JavaScript"]
@@ -136,11 +136,13 @@ Every destination connector maps its failures onto two classes, and the queue ac
 | HTTP | timeout, connection error, 408, 429, 5xx | other 4xx |
 | Database | cannot connect, errors the driver marks transient (deadlock, failover) | constraint violations, syntax errors |
 | SFTP | connection, authentication, host key mismatch, missing directory or permission | file name that leaves the target directory |
+| FTP, FTPS | connection, login, untrusted certificate, server refusals (missing directory, permission, disk full) | file name that leaves the target directory |
+| S3 | connection, timeout, missing credentials, 403, 404, 408, 429, 5xx | other 4xx (malformed request), key that leaves the prefix |
 | SMTP | connection, TLS, authentication, 4xx replies | 5xx replies (unknown recipient), invalid addresses |
 
 An exception a connector does not classify is treated as transient and logged, so an unexpected driver error leaves the message in the queue instead of stopping the channel.
 
-Pollers (file, SFTP, database) only complete a unit of work (move or delete the file, run `afterRead` on the row) after the channel has stored every message from it. A crash in between reads it again rather than losing it.
+Pollers (file, SFTP, FTP, S3, database) only complete a unit of work (move or delete the file or object, run `afterRead` on the row) after the channel has stored every message from it. A crash in between reads it again rather than losing it.
 
 ## Alerts
 

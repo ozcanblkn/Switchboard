@@ -30,7 +30,7 @@ internal sealed partial class MirthChannelConverter
                     PollSeconds = PollSeconds(props, element) ?? 10,
                 };
             default:
-                Manual(element, $"Switchboard has no {transport} source, so the channel was not converted. Sources available: MLLP, HTTP, file, SFTP, database, channel and JavaScript.");
+                Manual(element, $"Switchboard has no {transport} source, so the channel was not converted. Sources available: MLLP, HTTP, file, SFTP, FTP, S3, database, channel and JavaScript.");
                 return null;
         }
     }
@@ -137,8 +137,64 @@ internal sealed partial class MirthChannelConverter
                     Encoding = Charset(props),
                 };
             }
+            case "FTP":
+            {
+                var (connection, directory) = FtpConnection(props, "SOURCE", element);
+                moveTo = AfterRead(action, moveTo, directory, element);
+                if (error is not null) Warn(element, "Mirth moved unreadable files to an error directory. Switchboard's FTP reader leaves them in place and reports the error.");
+                return new FtpSource
+                {
+                    Connection = connection,
+                    Directory = directory,
+                    Pattern = pattern,
+                    PollSeconds = poll ?? 10,
+                    MinAgeSeconds = minAge,
+                    MoveTo = moveTo,
+                    SplitBatch = split,
+                    Encoding = Charset(props),
+                };
+            }
+            case "S3":
+            {
+                var (connection, prefix) = S3Connection(props, "SOURCE", element);
+                var s3Move = action switch
+                {
+                    "MOVE" when moveTo is not null => S3Prefix(moveTo, connection.Bucket, element),
+                    "DELETE" => null,
+                    _ => S3Aside(prefix, element),
+                };
+                if (error is not null) Warn(element, "Mirth moved unreadable objects elsewhere. Switchboard's S3 reader leaves them in place and reports the error.");
+                return new S3Source
+                {
+                    Connection = connection,
+                    Prefix = prefix,
+                    Pattern = pattern,
+                    PollSeconds = poll ?? 10,
+                    MinAgeSeconds = minAge,
+                    MoveTo = s3Move,
+                    SplitBatch = split,
+                    Encoding = Charset(props),
+                };
+            }
+            case "SMB":
+            {
+                var directory = Unc(props, element);
+                if (moveTo is not null || error is not null) Warn(element, "Check the move-to and error folders: they were turned into UNC paths the same way as the share.");
+                moveTo = AfterRead(action, moveTo is null ? null : Unc(moveTo), directory, element);
+                return new FileSource
+                {
+                    Directory = directory,
+                    Pattern = pattern,
+                    PollSeconds = poll ?? 5,
+                    MinAgeSeconds = minAge,
+                    MoveTo = moveTo,
+                    ErrorDirectory = error is null ? null : Unc(error),
+                    SplitBatch = split,
+                    Encoding = Charset(props),
+                };
+            }
             default:
-                Manual(element, $"Switchboard reads local directories and SFTP, not {scheme}, so the channel was not converted.");
+                Manual(element, $"Switchboard reads local and shared directories, SFTP, FTP and S3, not {scheme}, so the channel was not converted.");
                 return null;
         }
     }
@@ -216,9 +272,9 @@ internal sealed partial class MirthChannelConverter
         };
         if (destination is null)
         {
-            // the known connectors that can still be left out (raw TCP, FTP, an unsupported database) have said why
+            // the known connectors that can still be left out (raw TCP, WebDAV, an unsupported database) have said why
             if (transport is not ("TCP Sender" or "File Writer" or "Database Writer" or "Channel Writer"))
-                Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, file, SFTP, database, e-mail, channel and JavaScript.");
+                Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, file, SFTP, FTP, S3, database, e-mail, channel and JavaScript.");
             return null;
         }
 
@@ -308,11 +364,34 @@ internal sealed partial class MirthChannelConverter
                     Encoding = Charset(props),
                 };
             case "SFTP":
+            {
                 var (connection, directory) = Sftp(props, suffix, element);
                 if (Bool(props, "outputAppend")) Warn(element, "Mirth appended to the remote file. Switchboard's SFTP writer writes one file per message.");
                 return new SftpDestination { Name = name, Connection = connection, Directory = directory, FileName = fileName, Encoding = Charset(props) };
+            }
+            case "FTP":
+            {
+                var (connection, directory) = FtpConnection(props, suffix, element);
+                if (Bool(props, "outputAppend")) Warn(element, "Mirth appended to the remote file. Switchboard's FTP writer writes one file per message.");
+                return new FtpDestination { Name = name, Connection = connection, Directory = directory, FileName = fileName, Encoding = Charset(props) };
+            }
+            case "S3":
+            {
+                var (connection, prefix) = S3Connection(props, suffix, element);
+                if (Bool(props, "outputAppend")) Warn(element, "Mirth appended to the object. S3 objects cannot be appended to; Switchboard writes one object per message.");
+                return new S3Destination { Name = name, Connection = connection, Prefix = prefix, FileName = fileName, Encoding = Charset(props) };
+            }
+            case "SMB":
+                return new FileDestination
+                {
+                    Name = name,
+                    Directory = Unc(props, element),
+                    FileName = fileName,
+                    Append = Bool(props, "outputAppend"),
+                    Encoding = Charset(props),
+                };
             default:
-                Manual(element, $"Switchboard writes to local directories and SFTP, not {scheme}; the destination was left out.");
+                Manual(element, $"Switchboard writes to local and shared directories, SFTP, FTP and S3, not {scheme}; the destination was left out.");
                 return null;
         }
     }
@@ -441,22 +520,94 @@ internal sealed partial class MirthChannelConverter
         return (jdbc.Driver, jdbc.ConnectionString);
     }
 
-    private (SftpConnection Connection, string Directory) Sftp(XElement? props, string suffix, string element)
+    /// <summary>The File connector keeps host, port and path in one "host:port/path" field for remote schemes. Mirth
+    /// reads it as a URI (sftp://host:port/path), so the path is absolute: "host/outgoing" means /outgoing, not ~/outgoing.</summary>
+    private static (string Host, int Port, string Directory) RemoteAddress(XElement? props, int defaultPort)
     {
-        // the File connector keeps host, port and path in one "host:port/path" field for remote schemes. Mirth reads it
-        // as the URI sftp://host:port/path, so the path is absolute: "host/outgoing" means /outgoing, not ~/outgoing
         var address = Text(props, "host") ?? "";
         var slash = address.IndexOf('/', StringComparison.Ordinal);
         var hostPort = slash >= 0 ? address[..slash] : address;
         var directory = slash >= 0 ? address[slash..] : ".";
-        var host = hostPort;
-        var port = 22;
         if (hostPort.LastIndexOf(':') is var colon and > 0 && int.TryParse(hostPort[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var p))
-        {
-            host = hostPort[..colon];
-            port = p;
-        }
+            return (hostPort[..colon], p, directory);
+        return (hostPort, defaultPort, directory);
+    }
 
+    private (FtpConnection Connection, string Directory) FtpConnection(XElement? props, string suffix, string element)
+    {
+        var (host, port, directory) = RemoteAddress(props, 21);
+        if (props?.Element("schemeProperties")?.Element("initialCommands")?.HasElements == true)
+            Warn(element, "Mirth sent initial FTP commands after logging in. Switchboard does not; configure the server instead.");
+        var anonymous = Bool(props, "anonymous");
+        var connection = new FtpConnection
+        {
+            Host = host,
+            Port = port == 21 ? 0 : port,
+            Username = anonymous ? "anonymous" : Text(props, "username") ?? "",
+            Password = anonymous ? null : Secret(Text(props, "password"), suffix, element),
+            // Mirth's File connector defaults to passive mode
+            Passive = Text(props, "passive") != "false",
+        };
+        Warn(element, "Mirth's FTP connection was unencrypted, and so is the converted one. Set connection.security to explicit or implicit if the server offers FTPS.");
+        return (connection, directory);
+    }
+
+    /// <summary>For S3 the host field holds the bucket and, after the first slash, the key prefix.</summary>
+    private (S3Connection Connection, string Prefix) S3Connection(XElement? props, string suffix, string element)
+    {
+        var address = (Text(props, "host") ?? "").Trim().Trim('/');
+        var slash = address.IndexOf('/', StringComparison.Ordinal);
+        var bucket = slash >= 0 ? address[..slash] : address;
+        var prefix = slash >= 0 ? address[(slash + 1)..].Trim('/') : "";
+        var scheme = props?.Element("schemeProperties");
+        var defaultChain = Bool(scheme, "useDefaultCredentialProviderChain");
+        if (Bool(scheme, "useTemporaryCredentials"))
+            Warn(element, "Mirth requested temporary credentials from STS. Switchboard signs with the configured keys, or AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN; set those.");
+        if (scheme?.Element("customHeaders")?.HasElements == true)
+            Warn(element, "Mirth sent custom headers with each S3 request. Switchboard does not.");
+        if (defaultChain)
+            Warn(element, "Mirth used the AWS default credential chain. Switchboard reads AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY from the environment, not instance roles or ~/.aws files; set them on the server.");
+        var connection = new S3Connection
+        {
+            Bucket = bucket,
+            Region = Text(scheme, "region") is { Length: > 0 } region ? region : null,
+            AccessKeyId = defaultChain ? null : Text(props, "username") is { Length: > 0 } id ? id : null,
+            SecretAccessKey = defaultChain ? null : Secret(Text(props, "password"), suffix, element),
+        };
+        return (connection, prefix.Length == 0 ? "" : prefix + "/");
+    }
+
+    private string S3Prefix(string moveTo, string bucket, string element)
+    {
+        var target = moveTo.Trim().Trim('/');
+        if (target.StartsWith(bucket + "/", StringComparison.Ordinal)) return target[(bucket.Length + 1)..] + "/";
+        Warn(element, $"Mirth moved read objects to '{moveTo}'. Switchboard moves them to a prefix in the same bucket; check source.moveTo.");
+        return target + "/";
+    }
+
+    private string S3Aside(string prefix, string element)
+    {
+        var aside = prefix + "processed/";
+        Warn(element, $"Mirth left read objects in place. Switchboard deletes or moves them after reading; they are now moved to {aside}.");
+        return aside;
+    }
+
+    /// <summary>smb://server/share/path as the UNC path \\server\share\path. Switchboard opens it with the rights of the
+    /// account it runs as; it has no SMB client of its own.</summary>
+    private string Unc(XElement? props, string element)
+    {
+        var user = Text(props, "username");
+        Warn(element, "Switchboard reads and writes SMB shares as ordinary folders: a UNC path on Windows, opened with the service account's rights, or a mounted share on Linux (change the directory to the mount point)."
+            + (string.IsNullOrEmpty(user) ? "" : $" Mirth logged in as '{user}'; give the service account access instead. The password was not copied."));
+        return Unc(Text(props, "host") ?? "");
+    }
+
+    private static string Unc(string address) =>
+        @"\\" + string.Join('\\', address.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries));
+
+    private (SftpConnection Connection, string Directory) Sftp(XElement? props, string suffix, string element)
+    {
+        var (host, port, directory) = RemoteAddress(props, 22);
         var scheme = props?.Element("schemeProperties");
         var keyAuth = Bool(scheme, "keyAuth");
         var checking = (Text(scheme, "hostKeyChecking") ?? "ask").ToLowerInvariant();

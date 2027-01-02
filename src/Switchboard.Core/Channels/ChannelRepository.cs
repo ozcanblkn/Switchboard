@@ -153,6 +153,23 @@ public static partial class ChannelValidator
                 if (string.IsNullOrWhiteSpace(sf.Directory)) errors.Add("source.directory is required.");
                 CheckEncoding(sf.Encoding, "source.encoding", errors);
                 break;
+            case FtpSource ft:
+                CheckFtp(ft.Connection, "source.connection", errors);
+                if (string.IsNullOrWhiteSpace(ft.Directory)) errors.Add("source.directory is required.");
+                if (ft.MoveTo is { } ftpMove && ftpMove.TrimEnd('/') == ft.Directory.TrimEnd('/')) errors.Add("source.moveTo must differ from source.directory, or files would be read again.");
+                CheckEncoding(ft.Encoding, "source.encoding", errors);
+                break;
+            case S3Source s3:
+                CheckS3(s3.Connection, "source.connection", errors);
+                CheckPrefix(s3.Prefix, "source.prefix", errors);
+                if (s3.MoveTo is { } s3Move)
+                {
+                    CheckPrefix(s3Move, "source.moveTo", errors);
+                    if (S3Folder(s3Move) == S3Folder(s3.Prefix)) errors.Add("source.moveTo must differ from source.prefix, or objects would be read again.");
+                }
+                if (s3.MinAgeSeconds < 0) errors.Add("source.minAgeSeconds cannot be negative.");
+                CheckEncoding(s3.Encoding, "source.encoding", errors);
+                break;
         }
         if (c.Source.RespondFrom is "postprocessor")
         {
@@ -218,6 +235,18 @@ public static partial class ChannelValidator
                     CheckSftp(sf.Connection, $"{at}.connection", errors);
                     if (string.IsNullOrWhiteSpace(sf.Directory)) errors.Add($"{at}.directory is required.");
                     CheckEncoding(sf.Encoding, $"{at}.encoding", errors);
+                    break;
+                case FtpDestination ft:
+                    CheckFtp(ft.Connection, $"{at}.connection", errors);
+                    if (string.IsNullOrWhiteSpace(ft.Directory)) errors.Add($"{at}.directory is required.");
+                    CheckEncoding(ft.Encoding, $"{at}.encoding", errors);
+                    break;
+                case S3Destination s3:
+                    CheckS3(s3.Connection, $"{at}.connection", errors);
+                    CheckPrefix(s3.Prefix, $"{at}.prefix", errors);
+                    if (string.IsNullOrWhiteSpace(s3.FileName)) errors.Add($"{at}.fileName is required.");
+                    if (!System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(s3.ContentType, out _)) errors.Add($"{at}.contentType '{s3.ContentType}' is not a media type (e.g. text/plain).");
+                    CheckEncoding(s3.Encoding, $"{at}.encoding", errors);
                     break;
                 case SmtpDestination sm:
                     if (string.IsNullOrWhiteSpace(sm.Host)) errors.Add($"{at}.host is required.");
@@ -345,6 +374,40 @@ public static partial class ChannelValidator
             errors.Add($"{at}.hostKeyFingerprint is required (SHA256:..., as 'ssh-keygen -l' prints it). Set trustAnyHostKey only for test servers.");
     }
 
+    private static void CheckFtp(FtpConnection c, string at, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(c.Host)) errors.Add($"{at}.host is required.");
+        if (c.Port is < 0 or > 65535) errors.Add($"{at}.port must be between 1 and 65535, or 0 for the default.");
+        if (string.IsNullOrWhiteSpace(c.Username)) errors.Add($"{at}.username is required (use 'anonymous' for anonymous FTP).");
+        if (c.Security == FtpSecurity.None && (c.CertificateFingerprint is not null || c.TrustAnyCertificate))
+            errors.Add($"{at}: certificateFingerprint and trustAnyCertificate only apply with explicit or implicit TLS.");
+        if (c.CertificateFingerprint is { } fp && Connectors.Ftp.Normalise(fp).Length != 64)
+            errors.Add($"{at}.certificateFingerprint must be a SHA-256 hash: 64 hex digits, colons allowed.");
+    }
+
+    private static void CheckS3(S3Connection c, string at, List<string> errors)
+    {
+        // DNS-compatible names only: they work with both virtual-host and path-style addressing
+        if (!BucketRegex().IsMatch(c.Bucket) || c.Bucket.Contains("..", StringComparison.Ordinal))
+            errors.Add($"{at}.bucket: use 3–63 lower-case letters, digits, dots and dashes, starting and ending with a letter or digit.");
+        if (c.Region is { } region && !RegionRegex().IsMatch(region)) errors.Add($"{at}.region '{region}' is not a region name (e.g. eu-west-1, or what the S3-compatible service expects).");
+        if (c.Endpoint is { } endpoint && (!Uri.TryCreate(endpoint, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https") || u.Query.Length > 0))
+            errors.Add($"{at}.endpoint must be an absolute http(s) URL without a query, e.g. https://minio.example.org:9000.");
+        if (string.IsNullOrEmpty(c.AccessKeyId) != string.IsNullOrEmpty(c.SecretAccessKey))
+            errors.Add($"{at}: set both accessKeyId and secretAccessKey, or neither to read them from the environment.");
+        if (c.SessionToken is { Length: > 0 } && string.IsNullOrEmpty(c.AccessKeyId))
+            errors.Add($"{at}.sessionToken needs the accessKeyId and secretAccessKey it was issued with.");
+    }
+
+    private static void CheckPrefix(string prefix, string at, List<string> errors)
+    {
+        if (prefix.StartsWith('/')) errors.Add($"{at}: S3 keys do not start with '/'; write '{prefix.TrimStart('/')}'.");
+        if (prefix.Split('/').Any(part => part is "." or "..")) errors.Add($"{at}: '.' and '..' are not folders in S3.");
+        if (prefix.Contains('\\')) errors.Add($"{at}: use '/' to separate folders.");
+    }
+
+    private static string S3Folder(string prefix) => Connectors.S3Client.Folder(prefix);
+
     private static void CheckScript(string code, string at, List<string> errors)
     {
         if (ScriptHost.Validate(code) is { } error) errors.Add($"{at}: {error}");
@@ -376,6 +439,12 @@ public static partial class ChannelValidator
 
     [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,63}$")]
     private static partial Regex IdRegex();
+
+    [GeneratedRegex(@"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")]
+    private static partial Regex BucketRegex();
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,62}$")]
+    private static partial Regex RegionRegex();
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9/_-]*$")]
     private static partial Regex PathRegex();

@@ -90,4 +90,4 @@ Every part is stored and processed as a message of its own, one after the other,
 
 The sender gets one response for the whole payload: the first failed part's response, or else the last part's. A payload that cannot be split (not JSON, no array at the path, an X12 set without SE, a script that throws) is stored whole as one message with the error, so nothing is dropped without a trace. Reprocessing a part runs that part again; it is not split a second time.
 
-The file and SFTP readers split HL7 batch files on their own with `splitBatch` (on by default). When a source has a `batch` setting, that setting does the splitting and `splitBatch` is ignored. The test bench runs the message you give it as one message, without splitting.
+The file, SFTP, FTP and S3 readers split HL7 batch files on their own with `splitBatch` (on by default). When a source has a `batch` setting, that setting does the splitting and `splitBatch` is ignored. The test bench runs the message you give it as one message, without splitting.

@@ -53,13 +53,6 @@ internal static class Sftp
 
     public static string Describe(SftpConnection c, string directory) => $"SFTP {c.Username}@{c.Host}:{c.Port}{(directory.StartsWith('/') ? "" : "/")}{directory}";
 
-    /// <summary>A shell glob (<c>*.hl7</c>, <c>ORU_??.txt</c>) as an anchored regex.</summary>
-    public static Regex Glob(string pattern) =>
-        new("^" + Regex.Escape(pattern).Replace(@"\*", ".*", StringComparison.Ordinal).Replace(@"\?", ".", StringComparison.Ordinal) + "$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-
-    public static string Join(string directory, string name) => directory.TrimEnd('/') + "/" + name;
-
     public static bool IsConnectionProblem(Exception ex) =>
         ex is SshException or SocketException or IOException or TimeoutException or ProxyException;
 }
@@ -69,7 +62,7 @@ internal static class Sftp
 public sealed class SftpSourceConnector(SftpSource settings, ILogger logger) : ISourceConnector
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
-    private readonly Regex _pattern = Sftp.Glob(settings.Pattern);
+    private readonly Regex _pattern = RemoteFiles.Glob(settings.Pattern);
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
@@ -143,8 +136,8 @@ public sealed class SftpSourceConnector(SftpSource settings, ILogger logger) : I
             if (settings.MoveTo is { } moveTo)
             {
                 if (!client.Exists(moveTo)) client.CreateDirectory(moveTo);
-                var target = Sftp.Join(moveTo, file.Name);
-                if (client.Exists(target)) target = Sftp.Join(moveTo, $"{Path.GetFileNameWithoutExtension(file.Name)}.{DateTime.UtcNow:yyyyMMddHHmmssfff}{Path.GetExtension(file.Name)}");
+                var target = RemoteFiles.Join(moveTo, file.Name);
+                if (client.Exists(target)) target = RemoteFiles.Join(moveTo, RemoteFiles.Stamped(file.Name));
                 client.RenameFile(file.FullName, target);
             }
             else
@@ -179,9 +172,7 @@ public sealed class SftpDestinationConnector(SftpDestination settings) : IDestin
 
     public async Task<SendResult> SendAsync(OutboundMessage message, CancellationToken ct)
     {
-        var name = Template.Render(settings.FileName, message.Context, v => Regex.Replace(v, @"[/\\:*?""<>|\x00-\x1f]", "_", RegexOptions.None, TimeSpan.FromMilliseconds(100)));
-        if (name.Split('/').Any(part => part is ".." or "") || name.StartsWith('/'))
-            return SendResult.Permanent($"File name '{name}' leaves the target directory.");
+        if (RemoteFiles.RenderName(settings.FileName, message.Context, out var name) is { } invalid) return SendResult.Permanent(invalid);
 
         await _lock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -207,7 +198,7 @@ public sealed class SftpDestinationConnector(SftpDestination settings) : IDestin
             _client?.Dispose();
             _client = Sftp.Connect(settings.Connection, TimeSpan.FromSeconds(settings.TimeoutSeconds));
         }
-        var path = Sftp.Join(settings.Directory, name);
+        var path = RemoteFiles.Join(settings.Directory, name);
         EnsureDirectory(_client, path[..path.LastIndexOf('/')]);
         var temp = path + ".part";
         using (var stream = new MemoryStream(_encoding.GetBytes(content)))

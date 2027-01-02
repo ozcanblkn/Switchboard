@@ -23,6 +23,28 @@ const sftpFields = [
   { key: 'connection.trustAnyHostKey', label: 'Trust any host key (test servers only)', kind: 'bool' },
 ];
 
+const ftpFields = [
+  { key: 'connection.host', label: 'Host', required: true },
+  { key: 'connection.security', label: 'Encryption', kind: 'select', options: [['none', 'None (plain FTP)'], ['explicit', 'Explicit TLS (AUTH TLS)'], ['implicit', 'Implicit TLS']], placeholder: 'none',
+    hint: 'Plain FTP sends the password and the data unencrypted.' },
+  { key: 'connection.port', label: 'Port', kind: 'number', placeholder: '21, or 990 for implicit TLS' },
+  { key: 'connection.username', label: 'User', placeholder: 'anonymous' },
+  { key: 'connection.password', label: 'Password', kind: 'secret', hint: 'Use ${env:NAME} to keep it out of the file.' },
+  { key: 'connection.passive', label: 'Passive mode', kind: 'bool', default: true, hint: 'Turn off only for servers that need active mode; it rarely works through NAT.' },
+  { key: 'connection.certificateFingerprint', label: 'Certificate fingerprint (SHA-256)', placeholder: 'AB:CD:…', hint: 'For a self-signed certificate. Certificates from a trusted issuer need nothing here.' },
+  { key: 'connection.trustAnyCertificate', label: 'Trust any certificate (test servers only)', kind: 'bool' },
+];
+
+const s3Fields = [
+  { key: 'connection.bucket', label: 'Bucket', required: true },
+  { key: 'connection.region', label: 'Region', placeholder: 'AWS_REGION, or us-east-1' },
+  { key: 'connection.endpoint', label: 'Endpoint', placeholder: 'AWS', hint: 'For MinIO and other S3-compatible stores, e.g. https://minio.example.org:9000.' },
+  { key: 'connection.pathStyle', label: 'Path-style addressing (endpoint/bucket/key)', kind: 'bool', hint: 'Most MinIO installations need it.' },
+  { key: 'connection.accessKeyId', label: 'Access key id', placeholder: 'AWS_ACCESS_KEY_ID' },
+  { key: 'connection.secretAccessKey', label: 'Secret access key', kind: 'secret', hint: 'Use ${env:NAME}, or leave both keys empty to read the AWS_* environment variables.' },
+  { key: 'connection.sessionToken', label: 'Session token', kind: 'secret', hint: 'Only for temporary credentials.' },
+];
+
 export const SOURCES = {
   mllp: {
     label: 'MLLP listener', blurb: 'Receives HL7 over TCP, the way most hospital systems send it.',
@@ -48,7 +70,7 @@ export const SOURCES = {
     label: 'File reader', blurb: 'Polls a folder and reads each file as one message or an HL7 batch.',
     template: { type: 'file', directory: 'in', pattern: '*.hl7' },
     fields: [
-      { key: 'directory', label: 'Folder', required: true },
+      { key: 'directory', label: 'Folder', required: true, hint: 'A local path, a UNC path such as \\\\fileserver\\hl7 on Windows, or a mounted share on Linux.' },
       { key: 'pattern', label: 'File pattern', placeholder: '*.hl7' },
       { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '5' },
       { key: 'minAgeSeconds', label: 'Skip files younger than (s)', kind: 'number', placeholder: '2' },
@@ -66,6 +88,29 @@ export const SOURCES = {
       { key: 'pattern', label: 'File pattern', placeholder: '*.hl7' },
       { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '10' },
       { key: 'moveTo', label: 'Move read files to', hint: 'Empty deletes them after reading.' },
+      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true, hint: 'Ignored when a batch split is chosen below.' },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
+  },
+  ftp: {
+    label: 'FTP reader', blurb: 'Polls a folder on an FTP or FTPS server.',
+    template: { type: 'ftp', connection: { host: '' }, directory: 'outbound' },
+    fields: [...ftpFields,
+      { key: 'directory', label: 'Remote folder', required: true },
+      { key: 'pattern', label: 'File pattern', placeholder: '*.hl7' },
+      { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '10' },
+      { key: 'minAgeSeconds', label: 'Skip files younger than (s)', kind: 'number', placeholder: '2' },
+      { key: 'moveTo', label: 'Move read files to', hint: 'Empty deletes them after reading.' },
+      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true, hint: 'Ignored when a batch split is chosen below.' },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
+  },
+  s3: {
+    label: 'S3 reader', blurb: 'Polls a prefix in an Amazon S3 or MinIO bucket.',
+    template: { type: 's3', connection: { bucket: '' }, prefix: 'inbound/' },
+    fields: [...s3Fields,
+      { key: 'prefix', label: 'Prefix', placeholder: 'top of the bucket', hint: 'Read like a folder: objects under deeper prefixes are ignored.' },
+      { key: 'pattern', label: 'Object name pattern', placeholder: '*.hl7' },
+      { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '10' },
+      { key: 'moveTo', label: 'Move read objects to prefix', placeholder: 'e.g. processed/', hint: 'Empty deletes them after reading.' },
       { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true, hint: 'Ignored when a batch split is chosen below.' },
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
   },
@@ -119,7 +164,7 @@ export const DESTINATIONS = {
   file: {
     label: 'File writer', template: { type: 'file', name: 'archive', directory: 'out', fileName: '${date:yyyy-MM-dd}/${MSH-10}.hl7' },
     fields: [
-      { key: 'directory', label: 'Folder', required: true },
+      { key: 'directory', label: 'Folder', required: true, hint: 'A local path, a UNC path such as \\\\fileserver\\hl7 on Windows, or a mounted share on Linux.' },
       { key: 'fileName', label: 'File name', placeholder: '${messageId}.hl7', hint: 'Templates allowed; subfolders are created.' },
       { key: 'append', label: 'Append to the file if it exists', kind: 'bool' },
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
@@ -130,6 +175,21 @@ export const DESTINATIONS = {
     fields: [...sftpFields,
       { key: 'directory', label: 'Remote folder', required: true },
       { key: 'fileName', label: 'File name', placeholder: '${messageId}.hl7' },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
+  },
+  ftp: {
+    label: 'FTP upload', template: { type: 'ftp', name: 'partner', connection: { host: '' }, directory: 'inbound' },
+    fields: [...ftpFields,
+      { key: 'directory', label: 'Remote folder', required: true },
+      { key: 'fileName', label: 'File name', placeholder: '${messageId}.hl7', hint: 'Uploaded as name.part, then renamed.' },
+      { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
+  },
+  s3: {
+    label: 'S3 upload', template: { type: 's3', name: 'archive', connection: { bucket: '' }, prefix: 'hl7/', fileName: '${date:yyyy-MM-dd}/${MSH-10}.hl7' },
+    fields: [...s3Fields,
+      { key: 'prefix', label: 'Prefix', placeholder: 'top of the bucket' },
+      { key: 'fileName', label: 'Object name', placeholder: '${messageId}.hl7', hint: 'Templates allowed; / makes sub-prefixes.' },
+      { key: 'contentType', label: 'Content type', placeholder: 'text/plain' },
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
   },
   database: {

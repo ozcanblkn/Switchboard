@@ -80,6 +80,9 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | HTTP Listener | `http`: the context path becomes `path` (served at `/in/{path}` on Switchboard's port), response content type |
 | File Reader, local | `file`: directory, filter, poll interval, minimum file age, move-to directory, error directory, batch splitting, encoding |
 | File Reader, SFTP | `sftp`: host, port and directory from the host field (`host:port/path`; the path is absolute, as in Mirth), user, key file, filter, poll interval, move-to directory |
+| File Reader, FTP | `ftp`: host, port and directory as for SFTP, user (or `anonymous`), passive mode, filter, poll interval, move-to directory. Mirth's FTP is unencrypted and so is the converted connection; a warning suggests `security` |
+| File Reader, S3 | `s3`: bucket and prefix from the host field (`bucket/prefix`), region, access key id, filter, poll interval; a move-to directory becomes a `moveTo` prefix in the same bucket. The default credential chain becomes the `AWS_*` environment variables, with a warning |
+| File Reader, SMB | `file` with the share as a UNC path (`smb://server/share/in` becomes `\\server\share\in`); a warning says to give the service account access or mount the share on Linux, and the Mirth password is not copied |
 | Database Reader | `database`: driver and connection string from the JDBC URL, query, poll interval; the update statement becomes `afterRead` with `${column}` turned into `@column` |
 | Channel Reader | `channel` |
 | JavaScript Reader | `script`, with the poll interval |
@@ -92,6 +95,9 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | HTTP Sender | `http`: URL, method, headers, content type, socket timeout |
 | File Writer, local | `file`: directory, file name pattern, append, encoding |
 | File Writer, SFTP | `sftp` |
+| File Writer, FTP | `ftp` |
+| File Writer, S3 | `s3`: bucket, prefix, file name pattern as the object name |
+| File Writer, SMB | `file` with a UNC path |
 | Database Writer | `database`: each `${value}` in the statement becomes a named parameter (`@mrn` with `"mrn": "${mrn}"`) |
 | Channel Writer | `channel`, with the target's Mirth id replaced by the converted channel's id when the target is in the same export |
 | SMTP Sender | `smtp`: host, port, TLS or SSL, user, from, to, cc, subject, body |
@@ -174,7 +180,7 @@ The user name is added. Known URL properties (encryption, application name, time
 
 ### Secrets
 
-Passwords for databases, SFTP, key passphrases and SMTP, and literal credentials in HTTP sender headers (`Authorization`, API keys, tokens), are replaced with `${env:NAME}`, where the name is built from the channel id and the connector, for example `LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD`. A `warning` finding names each variable so you can set it on the server. Secret JDBC URL properties (`password`, `trustStorePassword` and the like) are dropped, and neither they nor any other secret value appears in the findings.
+Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access keys, and literal credentials in HTTP sender headers (`Authorization`, API keys, tokens), are replaced with `${env:NAME}`, where the name is built from the channel id and the connector, for example `LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD`. A `warning` finding names each variable so you can set it on the server. Secret JDBC URL properties (`password`, `trustStorePassword` and the like) are dropped, and neither they nor any other secret value appears in the findings.
 
 ## What does not convert
 
@@ -182,7 +188,8 @@ Passwords for databases, SFTP, key passphrases and SMTP, and literal credentials
 |---|---|
 | DICOM, Web Service, JMS, Document Writer and other connectors | A channel with such a source is not converted; such a destination is left out. See the gaps listed in the README. |
 | TCP in raw or frame mode, TCP listener in client mode | Not converted; Switchboard speaks MLLP and accepts connections. |
-| File Reader and Writer over FTP, SMB, WebDAV or S3 | Not converted. |
+| File Reader and Writer over WebDAV | Not converted. |
+| FTP initial commands, S3 temporary credentials and custom headers | Flagged; Switchboard sends no initial commands and signs with static keys. |
 | Database Reader or Writer in JavaScript mode | Not converted: scripts have no database access. Rewrite as a query or a parameterised statement. |
 | Regular expression file filters | Replaced with `*` and flagged; write a wildcard pattern. |
 | SFTP host key checking | Set `hostKeyFingerprint`. Exports that disabled checking get `trustAnyHostKey: true` with a warning. |
