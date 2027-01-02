@@ -412,13 +412,18 @@ or choose **Import and export** then **Import from Mirth Connect** on the Channe
 
 ## What it does not do (yet)
 
-Be clear about the gaps before you plan a migration:
+Be clear about the gaps before you plan a migration. Compared with Mirth Connect, these are missing:
 
-- No JMS or WebDAV connectors, and no DICOM over TLS, storage commitment, query/retrieve (C-FIND, C-MOVE) or worklist. The document writer uses the PDF standard fonts, so text outside Western European scripts is replaced; there is no RTF output. WS-Security in the SOAP destination is a UsernameToken with a text password: no signatures, encryption or MTOM attachments. X12 is read and written as a data type but not validated against implementation guides, and NCPDP and HL7 v3 are not parsed (handle them as raw text).
-- No clustering. One engine process per set of channels; scale by splitting channels across instances.
-- The Mirth importer leaves uncommon E4X, JavaScript and custom attachment handlers, non-error alert triggers and unsupported connectors to you; it lists each of them.
-- No SAML sign-in, and LDAP server certificates are checked only against the operating system's trust store (no pinning).
-- Encryption at rest covers message content and attachments, not metadata columns (see [docs/data-protection.md](docs/data-protection.md)).
+- **Connectors.** No JMS or WebDAV connectors. DICOM is C-STORE and C-ECHO only: no DICOM over TLS, storage commitment, query/retrieve (C-FIND, C-MOVE) or modality worklist. The HTTP sender sends the message as the request body, never as multipart/form-data. No MLLP release 2 (commit acknowledgements). Readers poll on an interval; there are no cron-style schedules. The SOAP source has no port of its own (HTTP sources do).
+- **Web service security.** WS-Security in the SOAP destination is a UsernameToken with a text password: no signing, encryption or MTOM attachments.
+- **Data types.** NCPDP and HL7 v3 are not parsed; handle them as raw text. X12 is read and written but not validated against implementation guides. Strict HL7 v2 validation checks required MSH fields, versions, segment ids, field lengths and per-type profiles, not message structure (segment order and groups), data types or code tables.
+- **Transformers and scripts.** No XSLT step; transform XML in a script step. `forEach` loops cover HL7 v2, JSON, XML, DICOM and delimited content, not X12 segments or raw text. Scripts have no database access at all, not even read-only lookups (Mirth's `DatabaseConnectionFactory`): use lookup tables, a database reader channel or a database destination. There is no Java or .NET interop and no `ChannelUtil`, `FileUtil`, `HTTPUtil` or `SMTPConnectionFactory`.
+- **Messages.** No import of messages from a file, as Mirth's "Import messages" restores an export with its history; a file reader channel can only receive them as new messages. Pruned messages are deleted, not archived.
+- **Documents.** PDFs from the document writer use the standard fonts with Windows-1252 text, so letters outside it lose their accents (ş becomes s) and other scripts (Arabic, Cyrillic, Greek, CJK) become question marks; there is no font embedding. There is no RTF output.
+- **Scale.** No clustering or shared store: one engine process per set of channels, with its own SQLite file. Scale by splitting channels across instances.
+- **Sign-in.** No SAML, and LDAP server certificates are checked only against the operating system's trust store (no pinning).
+- **Encryption at rest** covers message content and attachments, not metadata columns (see [docs/data-protection.md](docs/data-protection.md)).
+- **The Mirth importer** leaves uncommon E4X, JavaScript and custom attachment handlers, non-error alert triggers, XSLT and other unsupported steps and unsupported connectors to you; it lists each of them.
 
 See [docs/roadmap.md](docs/roadmap.md) for what is planned next.
 
