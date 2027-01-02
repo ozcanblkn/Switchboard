@@ -14,6 +14,36 @@ A channel's `dataType` says how received content is parsed, and with that, which
 
 A destination can set `outboundDataType` when it sends something else, for example JSON built in a script and assigned to `tmp`.
 
+## Strict HL7 validation
+
+An `hl7v2` channel reads anything its parser can: an MSH first, five distinct delimiters and three-character segment ids. `hl7Validation` asks for more, checked on the text the preprocessor returns and before any filter:
+
+```jsonc
+"hl7Validation": {
+  "versions": ["2.3", "2.5.1"],          // MSH-12.1 values accepted; empty accepts any
+  "maxFieldLength": 200,                  // 0 or left out: no limit
+  "requiredSegments": true,               // the built-in table below (default true)
+  "convertLineBreaks": true,              // false: a line feed between segments is a violation
+  "rejectWith": "AR",                     // or "AE"
+  "profiles": [
+    { "messageType": "ADT^*",   "fields": ["PID-3.1", "PV1-3"] },
+    { "messageType": "ADT^A01", "segments": ["NK1"] }
+  ]
+}
+```
+
+Always checked: MSH-9.1 and MSH-9.2 (an `ACK` may leave out the trigger event), MSH-10 and MSH-12 have values, every segment id is three upper-case letters or digits starting with a letter, and there is one MSH (split batches with `source.batch` first).
+
+The built-in table asks for the segments common message types cannot do without: EVN, PID and PV1 for ADT A01 to A08, A11 to A13, A28 and A31; EVN, PID and MRG for A34 and A40; OBR for ORU^R01; ORC for ORM^O01; SCH for SIU S12 to S15 and S17; EVN, PID, PV1 and TXA for MDM T02 and T04; MSA for ACK. It is kept small on purpose: segments that some versions make optional are left out, because a false rejection stops a feed. Profiles add what a particular partner must send. `messageType` is a type such as `ADT^A01`, every event of a code (`ADT^*` or `ADT`), or `*`; `segments` must appear at least once and `fields` are HL7 paths that must have a value.
+
+A message that fails is answered with `rejectWith`, through the channel's [`source.ack`](connectors.md#generated-acks) codes (`CR` for `AR` when the channel uses enhanced mode), stored as an error with every violation in the reason, and goes no further:
+
+```
+HL7 validation failed: MSH-10 (message control id) is empty; ADT^A01 needs a PV1 segment.
+```
+
+MSA-3 carries the first 80 characters and ERR-8 the whole list. The channel must answer after processing (or not at all): with `response: onReceive` the sender has its ACK before the message is validated, so the combination is refused. In the console the settings are under Summary, Message format.
+
 ## Loops over repeats
 
 A `forEach` filter rule or transformer step does the same thing for every repeat of something: every OBX, every identifier in PID-3, every element of a JSON array. Its `field` is the repeating path with an index name (`i` unless `index` says otherwise) where the repeat is:

@@ -21,6 +21,10 @@ public sealed record ChannelDefinition
     /// <summary>Separators, quoting and column names for delimited content; defaults to comma-separated without a header.</summary>
     public DelimitedSettings? Delimited { get; init; }
 
+    /// <summary>Strict checks on received HL7 v2 messages, after the preprocessor; messages that fail them are rejected
+    /// and stored as errors with every violation listed. HL7 v2 channels only.</summary>
+    public Hl7Validation? Hl7Validation { get; init; }
+
     public required SourceDefinition Source { get; init; }
     public FilterDefinition? Filter { get; init; }
     public IReadOnlyList<TransformStep> Transformer { get; init; } = [];
@@ -155,6 +159,48 @@ public sealed record StorageSettings
     /// <summary>When false only metadata (status, type, control id, timings) is kept, not the content.
     /// Useful for high-volume channels carrying data you are not allowed to retain.</summary>
     public bool StoreContent { get; init; } = true;
+}
+
+/// <summary>
+/// Strict HL7 v2 checks. Without it a channel takes any text the parser can read: an MSH first, five distinct
+/// delimiters and three-character segment ids. With it, a received message must also have MSH-9, MSH-10 and MSH-12,
+/// only one MSH, upper-case segment ids, the segments its type needs and whatever the profiles add.
+/// </summary>
+public sealed record Hl7Validation
+{
+    /// <summary>MSH-12 values accepted, e.g. <c>2.3</c>, <c>2.5.1</c>; empty accepts any version.</summary>
+    public IReadOnlyList<string> Versions { get; init; } = [];
+
+    /// <summary>The longest a field may be, in characters of its encoded text; 0 sets no limit.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int MaxFieldLength { get; init; }
+
+    /// <summary>Check the built-in table of segments common ADT, ORU, ORM, SIU, MDM and ACK messages need.</summary>
+    public bool RequiredSegments { get; init; } = true;
+
+    /// <summary>Line feeds and CRLF between segments are read as carriage returns (the default). False makes anything
+    /// but a carriage return between segments a violation, for senders that must follow the standard to the letter.</summary>
+    public bool ConvertLineBreaks { get; init; } = true;
+
+    /// <summary>The ACK for a message that fails: <c>AR</c> (reject, the default) or <c>AE</c> (error); the channel's
+    /// <c>source.ack</c> codes replace them as for any other ACK.</summary>
+    public string RejectWith { get; init; } = "AR";
+
+    /// <summary>Segments and fields particular message types must have, on top of the built-in table.</summary>
+    public IReadOnlyList<Hl7Profile> Profiles { get; init; } = [];
+}
+
+/// <summary>What messages of one type must carry: <c>messageType</c> is <c>ADT^A01</c>, <c>ADT^*</c> (or <c>ADT</c>) for
+/// every trigger event of a message code, or <c>*</c> for every message.</summary>
+public sealed record Hl7Profile
+{
+    public required string MessageType { get; init; }
+
+    /// <summary>Segment ids that must appear at least once.</summary>
+    public IReadOnlyList<string> Segments { get; init; } = [];
+
+    /// <summary>HL7 paths that must have a value, e.g. <c>PID-3.1</c> or <c>PV1-3</c>.</summary>
+    public IReadOnlyList<string> Fields { get; init; } = [];
 }
 
 // ---------- sources
@@ -608,6 +654,11 @@ public sealed record MllpDestination : DestinationDefinition
     /// <summary>With <see cref="RequireAck"/>: the ACK's MSA-2 must equal the message's control id (MSH-10), so a
     /// late ACK for an earlier message is never taken for this one.</summary>
     public bool ValidateControlId { get; init; }
+
+    /// <summary>With <see cref="RequireAck"/>: the MSA-1 codes that count as delivered; null means <c>AA</c> and <c>CA</c>.
+    /// Any other code fails the send: <c>AR</c>, <c>CR</c> and a positive code left off the list for good (a retry would get
+    /// the same answer), <c>AE</c> and <c>CE</c> to be retried.</summary>
+    public IReadOnlyList<string>? SuccessCodes { get; init; }
 
     /// <summary>See <see cref="MllpSource.Framing"/>. With <c>raw</c>, a response ends when the receiver closes the
     /// connection or pauses for <see cref="RawPauseMilliseconds"/>.</summary>

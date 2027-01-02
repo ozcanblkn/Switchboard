@@ -300,7 +300,10 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
             Disconnect();
             return SendResult.Transient($"The ACK is for control id '{reply.Get("MSA-2")}', not '{original.ControlId}'.", response);
         }
-        if (AckCode.IsPositive(ack.Code)) return SendResult.Ok(response);
+        if (settings.SuccessCodes is { } accepted ? accepted.Contains(ack.Code, StringComparer.Ordinal) : AckCode.IsPositive(ack.Code)) return SendResult.Ok(response);
+        // a positive code the channel does not accept will not change on a retry
+        if (settings.SuccessCodes is { } listed && AckCode.IsPositive(ack.Code))
+            return SendResult.Permanent($"{ack.Code} is not one of the accepted codes ({string.Join(", ", listed)}).", response);
         var error = $"{ack.Code}{(ack.Text.Length > 0 ? ": " + ack.Text : "")}";
         return AckCode.IsPermanentFailure(ack.Code) ? SendResult.Permanent(error, response) : SendResult.Transient(error, response);
     }

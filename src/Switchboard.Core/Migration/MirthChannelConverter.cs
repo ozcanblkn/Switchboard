@@ -51,6 +51,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
         if (source is not null && _dataType == DataType.Hl7v2 && source.Response != ResponseMode.None
             && AckOf(sourceConnector.Element("transformer")?.Element("inboundProperties")) is { } ack)
             source = source with { Ack = ack };
+        var validation = source is not null && _dataType == DataType.Hl7v2 ? ValidationOf(sourceConnector.Element("transformer")?.Element("inboundProperties"), source.Response) : null;
         var metadata = Metadata();
         var storage = Storage();
         var initialState = ChannelProperties();
@@ -65,6 +66,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             Enabled = Enabled(),
             DataType = _dataType,
             Delimited = delimited,
+            Hl7Validation = validation,
             Source = source,
             Filter = filter,
             Transformer = transformer,

@@ -171,6 +171,7 @@ The `mllp` source and destination speak MLLP by default. The same connectors han
 | `rawPauseMilliseconds` | 1000 | For `raw`: a message ends when the peer closes its side of the connection or sends nothing for this long. |
 | `mode` (source) | `server` | `client` connects to `host`:`port` and reads what the other side sends, answering on the same connection; it reconnects after `reconnectSeconds`. A client-mode source does not take its port on this server, so it never clashes with a listener. |
 | `validateControlId` (destination) | `false` | With `requireAck`, the ACK's MSA-2 must equal the message's MSH-10. A mismatch closes the connection and the message is retried, so an ACK left over from an earlier message is never taken for this one. |
+| `successCodes` (destination) | `AA`, `CA` | With `requireAck`, the MSA-1 codes that count as delivered, for receivers that answer a stored message with `AE` or only ever with `CA`. A positive code left off the list fails the message for good, since a retry would get the same answer; other codes keep their usual meaning (`AR` and `CR` permanent, the rest retried). |
 | `tls.certificatePath`, `tls.certificatePassword` | none | A PKCS#12 file. A listener must have one to use TLS; a sender or client-mode source presents it when the server asks for a client certificate. |
 | `tls.requireClientCertificate` (listener) | `false` | Mutual TLS: the client must present a certificate that chains to a trusted root or is listed in `trustedFingerprints`. The subject of the client's certificate goes into the sourceMap as `clientCertificate`. |
 | `tls.trustedFingerprints` | none | SHA-256 hashes of peer certificates to accept without a trusted issuer: self-signed servers for a sender, client certificates for a listener. |
@@ -193,6 +194,8 @@ Any HL7 v2 channel that answers the sender itself (no `respondFrom`, or a destin
 | `acceptCode`, `errorCode`, `rejectCode` | `AA`, `AE`, `AR` | MSA-1 for a processed message, a failed one and one that could not be parsed. Enhanced-mode codes (`CA`, `CE`, `CR`) are allowed; a positive code for a failure, or the reverse, is refused. |
 | `acceptText`, `errorText`, `rejectText` | none | A fixed MSA-3. Without one, a positive ACK has no text and an error or reject carries the reason. The reason always goes into ERR-8. |
 | `useMsh15` | `false` | Follow the sender's MSH-15 (accept acknowledgement type): `NE` gets no ACK, `SU` only positive ones, `ER` only errors, `AL` or an empty field always. Messages that cannot be parsed are always answered. |
+
+A channel with [`hl7Validation`](data-types.md#strict-hl7-validation) answers a message that fails it with `AR` (or `AE`), mapped through these codes.
 
 ## HTTP source
 

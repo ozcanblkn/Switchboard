@@ -404,6 +404,7 @@ internal sealed partial class MirthChannelConverter
         // Mirth checks MSA-2 only when the destination validates responses and the HL7 response settings ask for it
         var validation = connector.Element("responseTransformer")?.Element("inboundProperties")?.Element("responseValidationProperties");
         var validateControlId = requireAck && Bool(props?.Element("destinationConnectorProperties"), "validateResponse") && Bool(validation, "validateMessageControlId");
+        var successCodes = requireAck && Bool(props?.Element("destinationConnectorProperties"), "validateResponse") ? SuccessCodes(validation, element) : null;
         if (requireAck && framing != TcpFraming.Mllp && _dataType != DataType.Hl7v2)
             Warn(element, "The sender waits for a response, which Switchboard checks as an HL7 ACK. Set requireAck to false if the receiver answers with something else.");
         return new MllpDestination
@@ -414,12 +415,27 @@ internal sealed partial class MirthChannelConverter
             Encoding = Charset(props),
             RequireAck = requireAck,
             ValidateControlId = validateControlId,
+            SuccessCodes = successCodes,
             KeepConnectionOpen = Bool(props, "keepConnectionOpen"),
             TimeoutSeconds = Seconds(props, "responseTimeout") ?? 30,
             Framing = framing,
             StartBytes = start,
             EndBytes = end,
         };
+    }
+
+    /// <summary>The HL7 response validation's successful ACK codes, when they are not the AA and CA Switchboard accepts
+    /// anyway. Mirth listed them comma-separated.</summary>
+    private IReadOnlyList<string>? SuccessCodes(XElement? validation, string element)
+    {
+        if (Text(validation, "successfulACKCode") is not { Length: > 0 } text) return null;
+        var codes = text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(c => c.ToUpperInvariant()).Distinct().ToList();
+        if (codes.Any(c => c.Contains("${", StringComparison.Ordinal) || c.Length != 2))
+        {
+            Manual(element, $"The successful ACK codes '{text}' are not plain codes. Set successCodes by hand.");
+            return null;
+        }
+        return codes.Order(StringComparer.Ordinal).SequenceEqual(["AA", "CA"]) ? null : codes;
     }
 
     private HttpDestination HttpSender(XElement? props, string name, string element, string suffix)

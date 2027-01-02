@@ -459,6 +459,18 @@ public sealed class ChannelRuntime : IAsyncDisposable
             return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
         }
 
+        if (Definition.Hl7Validation is { } rules && content is Hl7Content parsed && Hl7Validator.Check(raw, parsed.Message, rules) is { Count: > 0 } violations)
+        {
+            // no filter, step or destination sees a message that failed validation; respondFrom has nothing to answer with
+            var error = "HL7 validation failed: " + string.Join("; ", violations) + ".";
+            var code = rules.RejectWith == AckCode.Error ? AckCode.Error : AckCode.Reject;
+            var response = Definition.Source.Response == ResponseMode.None ? null : Acknowledgement.Generate(parsed.Message, code, error, Definition.Source.Ack);
+            await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response, Summary = content.Summary, CorrelationId = content.CorrelationId, Log = log.Entries },
+                started, storeContent, ct, pending.SourceMap).ConfigureAwait(false);
+            SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
+            return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
+        }
+
         var ctx = new MessageContext(Definition, pending.Id, content, maps)
         {
             ReceivedAt = pending.ReceivedAt,

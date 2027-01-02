@@ -31,6 +31,22 @@ internal sealed partial class MirthChannelConverter
         return ack;
     }
 
+    /// <summary>Mirth's "use strict validation" on the HL7 v2 data type becomes <c>hl7Validation</c>. HAPI's strict
+    /// validation and Switchboard's checks overlap without being the same, which the finding says.</summary>
+    private Hl7Validation? ValidationOf(XElement? inbound, ResponseMode response)
+    {
+        const string element = "HL7 v2 data type";
+        var props = inbound?.Element("serializationProperties");
+        if (!Bool(props, "useStrictValidation")) return null;
+        if (response == ResponseMode.OnReceive)
+        {
+            Manual(element, "Mirth validated messages strictly, but the channel answers before processing, when nothing has been validated yet. Answer after processing and add hl7Validation to reject invalid messages.");
+            return null;
+        }
+        Warn(element, "Mirth validated messages with HAPI's strict rules. Switchboard's hl7Validation checks MSH-9, MSH-10 and MSH-12, segment ids and the segments common message types need; add versions, a field length limit or profiles for what else the feed must carry.");
+        return new Hl7Validation { ConvertLineBreaks = !string.Equals(Text(props, "convertLineBreaks"), "false", StringComparison.OrdinalIgnoreCase) };
+    }
+
     /// <summary>Reads the delimited data type's serialisation properties. Mirth writes separators escaped (\t, \n), which
     /// is the form Switchboard reads too, so they are copied as they are.</summary>
     private DelimitedSettings? DelimitedOf(XElement? inbound)

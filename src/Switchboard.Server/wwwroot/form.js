@@ -232,6 +232,7 @@ export const DESTINATIONS = {
       { key: 'requireAck', label: 'Wait for an ACK', kind: 'bool', default: true },
       { key: 'keepConnectionOpen', label: 'Keep the connection open', kind: 'bool', default: true, group: ADVANCED },
       { key: 'validateControlId', label: 'Refuse an ACK for another control id (MSA-2)', kind: 'bool', group: ADVANCED },
+      { key: 'successCodes', label: 'ACK codes that count as delivered', kind: 'list', placeholder: 'AA, CA', hint: 'A positive code left off fails the message; AE and CE are retried.', group: ADVANCED },
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8', group: ADVANCED },
       ...framingFields,
       { key: 'tls.trustedFingerprints', label: 'Trusted server fingerprints (SHA-256)', kind: 'list', placeholder: 'trusted issuers only', hint: 'Filling in any field here turns TLS on.', group: TLS },
@@ -795,6 +796,44 @@ function delimitedSettings(model, ctx, changed) {
   ];
 }
 
+/** Strict HL7 checks: off removes hl7Validation altogether, so a channel file only carries it when it is used. */
+function hl7ValidationSettings(model, ctx, changed) {
+  const box = h('div', { class: 'hl7-validation' });
+  const draw = () => {
+    const v = model.hl7Validation;
+    const id = newId();
+    const toggle = h('label', { class: 'check', for: id },
+      h('input', { type: 'checkbox', id, checked: !!v || null, onchange: (e) => { if (e.target.checked) model.hl7Validation = {}; else delete model.hl7Validation; changed(); draw(); } }),
+      h('span', {}, 'Validate messages strictly'));
+    if (!v) { fill(box, h('div', { class: 'field', 'data-path': 'hl7Validation' }, toggle, h('span', { class: 'hint' }, 'Reject messages without MSH-9, MSH-10 or MSH-12, with malformed segment ids or without the segments their type needs. Needs the answer after processing.'))); return; }
+    const profiles = v.profiles ?? [];
+    const commitProfiles = (list) => { if (list.length) v.profiles = list; else delete v.profiles; changed(); };
+    fill(box,
+      h('div', { class: 'field', 'data-path': 'hl7Validation' }, toggle,
+        h('span', { class: 'hint' }, 'Always checked: MSH-9, MSH-10 and MSH-12 have values, segment ids are three upper-case letters or digits, and there is one MSH. A message that fails is answered with the reject code, stored as an error with every violation listed, and goes no further.')),
+      h('div', { class: 'form-grid' }, listField(v, 'versions', 'Accepted versions (MSH-12)', 'any version', 'For example 2.3, 2.5.1.', changed, 'hl7Validation.')),
+      grid(v, [
+        { key: 'maxFieldLength', label: 'Longest field (characters)', kind: 'number', placeholder: 'no limit' },
+        { key: 'rejectWith', label: 'Answer an invalid message with', kind: 'select', options: [['AR', 'AR (reject)'], ['AE', 'AE (error)']], placeholder: 'AR', hint: 'The generated ACK codes under Source, Response to the sender, replace it: CR for AR, for example.' },
+        { key: 'requiredSegments', label: 'Require the segments common message types need (EVN, PID and PV1 for ADT, OBR for ORU^R01, ORC for ORM^O01, SCH for SIU, MSA for ACK)', kind: 'bool', default: true },
+        { key: 'convertLineBreaks', label: 'Read line feeds between segments as carriage returns', kind: 'bool', default: true, hint: 'Off makes a line feed between segments a violation.' },
+      ], ctx, changed, 'hl7Validation.'),
+      h('h4', { class: 'sub-title' }, 'Profiles'),
+      h('p', { class: 'hint' }, 'Segments and fields particular message types must carry: ADT^A01, ADT^* for every ADT event, or * for every message.'),
+      profiles.map((p, i) => {
+        const at = `hl7Validation.profiles[${i}].`;
+        return h('div', { class: 'profile-row', 'data-path': `hl7Validation.profiles[${i}]` },
+          grid(p, [{ key: 'messageType', label: 'Message type', required: true, placeholder: 'ADT^A01' }], ctx, changed, at),
+          listField(p, 'segments', 'Segments', 'PV1, NK1', null, changed, at),
+          listField(p, 'fields', 'Fields with a value', 'PID-3.1, PV1-3', null, changed, at),
+          removeButton(`Remove profile ${p.messageType || i + 1}`, () => { commitProfiles(profiles.filter((_, j) => j !== i)); draw(); }));
+      }),
+      h('button', { type: 'button', class: 'btn sm ghost add', onclick: () => { commitProfiles([...profiles, { messageType: 'ADT^*', fields: ['PID-3.1'] }]); draw(); } }, icon('plus'), 'Add profile'));
+  };
+  draw();
+  return box;
+}
+
 function summary(model, ctx, changed, redraw) {
   const type = model.dataType ?? 'hl7v2';
   const storage = model.storage ?? {};
@@ -812,7 +851,8 @@ function summary(model, ctx, changed, redraw) {
         { key: 'dataType', label: 'Format', kind: 'select', options: DATA_TYPES, placeholder: 'HL7 v2',
           hint: type === 'x12' ? 'Delimiters are read from the ISA segment. Paths look like NM1[2]-03 or CLM-05-1.' : undefined },
       ], ctx, () => { changed(); if ((model.dataType ?? 'hl7v2') !== type) redraw(); }),
-      type === 'delimited' ? delimitedSettings(model, ctx, changed) : null),
+      type === 'delimited' ? delimitedSettings(model, ctx, changed) : null,
+      type === 'hl7v2' ? hl7ValidationSettings(model, ctx, changed) : null),
     disclosure('Deployment', [
       grid(model, [
         { key: 'initialState', label: 'When deployed', kind: 'select', options: [['started', 'Start'], ['paused', 'Start paused (source closed)'], ['stopped', 'Stay stopped']], placeholder: 'Start',

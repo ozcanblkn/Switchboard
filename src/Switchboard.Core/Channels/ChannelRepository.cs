@@ -167,6 +167,28 @@ public static partial class ChannelValidator
         }
     }
 
+    private static void CheckHl7Validation(Hl7Validation v, ChannelDefinition c, List<string> errors)
+    {
+        if (c.DataType != DataType.Hl7v2) errors.Add("hl7Validation applies to hl7v2 channels only.");
+        if (c.Source.Response == ResponseMode.OnReceive)
+            errors.Add("hl7Validation needs source.response afterProcessing or none: with onReceive the sender is acknowledged before the message is validated.");
+        if (v.RejectWith is not (AckCode.Reject or AckCode.Error)) errors.Add($"hl7Validation.rejectWith '{v.RejectWith}': use AR or AE; source.ack maps them to enhanced-mode codes.");
+        if (v.MaxFieldLength < 0) errors.Add("hl7Validation.maxFieldLength cannot be negative; 0 sets no limit.");
+        foreach (var version in v.Versions.Where(x => !VersionRegex().IsMatch(x)))
+            errors.Add($"hl7Validation.versions: '{version}' is not an HL7 version such as 2.3 or 2.5.1.");
+        foreach (var (p, i) in v.Profiles.Select((p, i) => (p, i)))
+        {
+            var at = $"hl7Validation.profiles[{i}]";
+            if (!Hl7Validator.IsMessageTypePattern(p.MessageType)) errors.Add($"{at}.messageType '{p.MessageType}': use a type such as ADT^A01, every event of a code such as ADT^*, or *.");
+            if (p.Segments.Count == 0 && p.Fields.Count == 0) errors.Add($"{at}: list the segments or fields this message type must have.");
+            foreach (var s in p.Segments.Where(s => !Hl7Validator.IsSegmentId(s))) errors.Add($"{at}.segments: '{s}' is not a segment id such as PV1 or ZPI.");
+            foreach (var f in p.Fields.Where(f => !Hl7Path.IsPath(f) || !f.Contains('-', StringComparison.Ordinal))) errors.Add($"{at}.fields: '{f}' is not an HL7 field path such as PID-3.1.");
+        }
+    }
+
+    [GeneratedRegex(@"^\d+(?:\.\d+){1,3}$")]
+    private static partial Regex VersionRegex();
+
     /// <summary>A dependency on a channel that does not exist is allowed (it is ignored when ordering), so deleting a
     /// channel never takes the ones that named it down; a cycle is not, because there is no order to start it in.</summary>
     private static void CheckDependencies(ChannelDefinition c, IReadOnlyList<ChannelDefinition> rest, List<string> errors)
@@ -336,6 +358,7 @@ public static partial class ChannelValidator
 
         if (c.ProcessingThreads is { } threads && threads is < 1 or > 64) errors.Add("processingThreads must be between 1 and 64.");
         if (c.Source.Ack is { } ack) CheckAck(ack, c, errors);
+        if (c.Hl7Validation is { } validation) CheckHl7Validation(validation, c, errors);
         if (c.Storage.RetainDays < 0) errors.Add("storage.retainDays cannot be negative.");
         if (c.Storage.RetainContentDays < 0) errors.Add("storage.retainContentDays cannot be negative.");
         else if (c.Storage.RetainContentDays > 0 && c.Storage.RetainDays > 0 && c.Storage.RetainContentDays >= c.Storage.RetainDays)
@@ -373,6 +396,13 @@ public static partial class ChannelValidator
                     CheckTcp(m.Framing, m.StartBytes, m.EndBytes, m.RawPauseMilliseconds, m.Tls, at, errors);
                     if (m.Tls is { RequireClientCertificate: true }) errors.Add($"{at}.tls.requireClientCertificate only applies to a listener.");
                     if (m.ValidateControlId && !m.RequireAck) errors.Add($"{at}.validateControlId needs requireAck: without an ACK there is nothing to check.");
+                    if (m.SuccessCodes is { } codes)
+                    {
+                        if (!m.RequireAck) errors.Add($"{at}.successCodes needs requireAck: without an ACK there is no code to accept.");
+                        if (codes.Count == 0) errors.Add($"{at}.successCodes: list at least one code, or remove it to accept AA and CA.");
+                        foreach (var code in codes.Where(c => !AckCodes.Contains(c, StringComparer.Ordinal)))
+                            errors.Add($"{at}.successCodes: '{code}' is not an HL7 acknowledgement code: use AA, AE, AR, CA, CE or CR.");
+                    }
                     break;
                 case HttpDestination h:
                     if (!Uri.TryCreate(h.Url.Replace("${", "x", StringComparison.Ordinal).Replace("}", "", StringComparison.Ordinal), UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))

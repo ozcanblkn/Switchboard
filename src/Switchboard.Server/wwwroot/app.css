@@ -510,6 +510,11 @@ a.stat:hover { background: var(--surface-2); text-decoration: none; }
 .step-body .rules { margin-top: 8px; }
 /* a loop is a card holding its own rules or steps, indented so the nesting reads at a glance */
 .add-row { display: flex; gap: 6px; flex-wrap: wrap; }
+/* strict HL7 validation: one row per message-type profile */
+.hl7-validation { margin-top: 14px; }
+.hl7-validation > .field { margin-bottom: 14px; }
+.profile-row { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2); }
+.profile-row > .form-grid { display: contents; }
 .rule-loop { width: 100%; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2); }
 .rule-loop-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 8px 8px 10px; }
 .rule-loop-head .loop-path { flex: 1 1 160px; min-width: 120px; }
@@ -777,6 +782,8 @@ td ul.errors { margin: 4px 0 0; padding-left: 16px; color: var(--danger); font-s
   .patchbay { padding: 14px; }
 }
 @media (max-width: 560px) {
+  .profile-row { grid-template-columns: minmax(0, 1fr); }
+  .profile-row > .icon-btn { justify-self: end; }
   .channels-table th:nth-child(6), .channels-table td:nth-child(6),
   .channels-table th:nth-child(7), .channels-table td:nth-child(7) { display: none; }
   .channels-table .c-state { width: auto; }
