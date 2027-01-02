@@ -274,7 +274,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         var id = await _svc.Store.InsertAsync(new NewMessage(Definition.Id, _svc.Time.GetUtcNow(), inbound.Content, inbound.SourceMap, true), ct).ConfigureAwait(false);
         SwitchboardTelemetry.Received.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
         var response = Definition.Source.Response == ResponseMode.None ? null
-            : Definition.DataType == DataType.Hl7v2 ? Acknowledgement.CreateForUnparseable(AckCode.Reject, error) : error;
+            : Definition.DataType == DataType.Hl7v2 ? Acknowledgement.GenerateForUnparseable(error, Definition.Source.Ack) : error;
         await CompleteAsync(id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response }, started, Definition.Storage.StoreContent, ct).ConfigureAwait(false);
         inbound.Outcome?.Record(MessageStatus.Error, error);
         SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
@@ -441,7 +441,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
         {
             var error = $"Could not parse as {Definition.DataType}: {ex.Message}";
-            var response = Definition.DataType == DataType.Hl7v2 ? Acknowledgement.CreateForUnparseable(AckCode.Reject, error) : error;
+            var response = Definition.DataType == DataType.Hl7v2 ? Acknowledgement.GenerateForUnparseable(error, Definition.Source.Ack) : error;
             await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response }, started, storeContent, ct, pending.SourceMap).ConfigureAwait(false);
             SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
             return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
@@ -615,13 +615,13 @@ public sealed class ChannelRuntime : IAsyncDisposable
     {
         if (Definition.Source.Response == ResponseMode.None) return null;
         if (respondFrom is not null)
-            return respondFrom.Response ?? (content is Hl7Content h ? Acknowledgement.Create(h.Message, AckCode.Error, $"{respondFrom.Name} returned no response ({respondFrom.Status}).").ToString() : null);
-        return content is Hl7Content hl7 ? Acknowledgement.Create(hl7.Message, code, error).ToString() : error ?? "OK";
+            return respondFrom.Response ?? (content is Hl7Content h ? Acknowledgement.Generate(h.Message, AckCode.Error, $"{respondFrom.Name} returned no response ({respondFrom.Status}).", Definition.Source.Ack) : null);
+        return content is Hl7Content hl7 ? Acknowledgement.Generate(hl7.Message, code, error, Definition.Source.Ack) : error ?? "OK";
     }
 
-    private string AutoAck(string raw, string code, string? text) =>
+    private string? AutoAck(string raw, string code, string? text) =>
         Definition.DataType == DataType.Hl7v2
-            ? Hl7Message.TryParse(raw, out var m, out var parseError) ? Acknowledgement.Create(m!, code, text).ToString() : Acknowledgement.CreateForUnparseable(AckCode.Reject, parseError!)
+            ? Hl7Message.TryParse(raw, out var m, out var parseError) ? Acknowledgement.Generate(m!, code, text, Definition.Source.Ack) : Acknowledgement.GenerateForUnparseable(parseError!, Definition.Source.Ack)
             : "OK";
 
     /// <summary>sourceMap key of a reprocess limited to some destinations: their names. It travels in the sourceMap so a

@@ -181,6 +181,32 @@ public abstract record SourceDefinition
 
     /// <summary>Splits one received payload into several messages before anything is stored.</summary>
     public BatchSettings? Batch { get; init; }
+
+    /// <summary>How generated HL7 ACKs look: codes, MSA-3 texts and whether MSH-15 decides when one is sent.</summary>
+    public AckSettings? Ack { get; init; }
+}
+
+/// <summary>
+/// Shapes the ACKs Switchboard generates for HL7 v2 channels. Receivers that expect enhanced-mode codes (CA, CE, CR),
+/// a fixed MSA-3 text or no ACK when MSH-15 says so can be met without a script.
+/// </summary>
+public sealed record AckSettings
+{
+    public string AcceptCode { get; init; } = "AA";
+    public string ErrorCode { get; init; } = "AE";
+    public string RejectCode { get; init; } = "AR";
+
+    /// <summary>MSA-3 of a positive ACK; empty when null.</summary>
+    public string? AcceptText { get; init; }
+
+    /// <summary>MSA-3 of an error ACK instead of the error itself, which still goes into ERR-8.</summary>
+    public string? ErrorText { get; init; }
+
+    /// <summary>MSA-3 of a reject ACK (a message that could not be parsed) instead of the parser's message.</summary>
+    public string? RejectText { get; init; }
+
+    /// <summary>Follow the sender's MSH-15: NE sends no ACK, SU only positive ones, ER only errors, AL or empty always.</summary>
+    public bool UseMsh15 { get; init; }
 }
 
 public enum BatchSplit

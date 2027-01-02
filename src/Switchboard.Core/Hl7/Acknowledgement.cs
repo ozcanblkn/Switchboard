@@ -18,8 +18,9 @@ public static class AckCode
 public static class Acknowledgement
 {
     /// <summary>Builds an ACK for <paramref name="original"/>: sender and receiver swapped, MSA-2 echoing MSH-10,
-    /// the trigger event echoed in MSH-9.2 and, for errors, an ERR segment carrying the text.</summary>
-    public static Hl7Message Create(Hl7Message original, string code, string? text = null, DateTimeOffset? now = null)
+    /// the trigger event echoed in MSH-9.2 and, for errors, an ERR segment carrying the text, or
+    /// <paramref name="detail"/> when MSA-3 holds a fixed text instead.</summary>
+    public static Hl7Message Create(Hl7Message original, string code, string? text = null, DateTimeOffset? now = null, string? detail = null)
     {
         var d = original.Delimiters;
         var ts = (now ?? DateTimeOffset.Now).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
@@ -33,19 +34,46 @@ public static class Acknowledgement
         ack.AddSegment("MSA");
         ack.Set("MSA-1", code);
         ack.Set("MSA-2", original.ControlId);
-        if (!string.IsNullOrEmpty(text))
+        if (!string.IsNullOrEmpty(text)) ack.Set("MSA-3.1", Truncate(text, 80));
+        var error = detail ?? text;
+        if (!string.IsNullOrEmpty(error) && !AckCode.IsPositive(code))
         {
-            ack.Set("MSA-3.1", Truncate(text, 80));
-            if (!AckCode.IsPositive(code))
-            {
-                ack.AddSegment("ERR");
-                ack.Set("ERR-3.1", code == AckCode.Reject ? "200" : "207"); // HL7 table 0357: unsupported / application internal error
-                ack.Set("ERR-4", "E");
-                ack.Set("ERR-8", text);
-            }
+            ack.AddSegment("ERR");
+            ack.Set("ERR-3.1", AckCode.IsPermanentFailure(code) ? "200" : "207"); // HL7 table 0357: unsupported / application internal error
+            ack.Set("ERR-4", "E");
+            ack.Set("ERR-8", error);
         }
         return ack;
     }
+
+    /// <summary>The ACK a channel sends for <paramref name="original"/>, with <paramref name="code"/> (AA, AE or AR)
+    /// replaced by the channel's own code and text, or null when the sender's MSH-15 asks for no ACK.</summary>
+    public static string? Generate(Hl7Message original, string code, string? text, Channels.AckSettings? settings)
+    {
+        if (settings is null) return Create(original, code, text).ToString();
+        var positive = AckCode.IsPositive(code);
+        if (settings.UseMsh15 && !Wanted(original.Get("MSH-15"), positive)) return null;
+        var (mapped, msa) = code switch
+        {
+            AckCode.Accept => (settings.AcceptCode, settings.AcceptText ?? text),
+            AckCode.Reject => (settings.RejectCode, settings.RejectText ?? text),
+            _ => (settings.ErrorCode, settings.ErrorText ?? text),
+        };
+        return Create(original, mapped, msa, detail: positive ? null : text).ToString();
+    }
+
+    /// <summary>The reject a channel sends for text that is not HL7; MSH-15 cannot be read, so one is always sent.</summary>
+    public static string GenerateForUnparseable(string text, Channels.AckSettings? settings) =>
+        CreateForUnparseable(settings?.RejectCode ?? AckCode.Reject, settings?.RejectText ?? text);
+
+    // HL7 table 0155
+    private static bool Wanted(string acceptAck, bool positive) => acceptAck.Trim().ToUpperInvariant() switch
+    {
+        "NE" => false,
+        "SU" => positive,
+        "ER" => !positive,
+        _ => true,
+    };
 
     /// <summary>A minimal ACK when the inbound text could not even be parsed, so no original MSH is available.</summary>
     public static string CreateForUnparseable(string code, string text) =>

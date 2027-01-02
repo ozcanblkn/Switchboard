@@ -179,6 +179,21 @@ The `mllp` source and destination speak MLLP by default. The same connectors han
 
 A failed handshake, an untrusted server certificate or a missing client certificate file is retried from the queue like a refused connection. With `custom` or `raw` framing the sender still reads the answer as an HL7 ACK when `requireAck` is on; set `requireAck: false` for receivers that answer with something else or not at all. Reads are never cancelled part-way: a connection idle past `idleTimeoutSeconds` is closed, and a raw-mode pause leaves the read pending for the next message, so TLS streams stay consistent.
 
+### Generated ACKs
+
+Any HL7 v2 channel that answers the sender itself (no `respondFrom`, or a destination that returned nothing) builds the ACK from `source.ack`:
+
+```jsonc
+"source": { "type": "mllp", "port": 6661,
+  "ack": { "acceptCode": "CA", "errorCode": "CE", "rejectCode": "CR", "errorText": "Not processed by NORTH", "useMsh15": true } }
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `acceptCode`, `errorCode`, `rejectCode` | `AA`, `AE`, `AR` | MSA-1 for a processed message, a failed one and one that could not be parsed. Enhanced-mode codes (`CA`, `CE`, `CR`) are allowed; a positive code for a failure, or the reverse, is refused. |
+| `acceptText`, `errorText`, `rejectText` | none | A fixed MSA-3. Without one, a positive ACK has no text and an error or reject carries the reason. The reason always goes into ERR-8. |
+| `useMsh15` | `false` | Follow the sender's MSH-15 (accept acknowledgement type): `NE` gets no ACK, `SU` only positive ones, `ER` only errors, `AL` or an empty field always. Messages that cannot be parsed are always answered. |
+
 ## HTTP sender
 
 An `http` destination sends the outbound message as the request body (nothing for `GET` and `DELETE`). A 2xx answer is a delivery and its body is stored as the response; 408, 429, 5xx and network errors are retried from the queue, and other 4xx answers fail the message, since sending the same request again would get the same answer.

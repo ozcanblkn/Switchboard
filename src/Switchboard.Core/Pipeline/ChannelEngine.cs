@@ -255,8 +255,8 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
                     : new TestStage(d.Name, false, "Removed from the destination set", null, null));
         }
         var response = content is Hl7Content hl7 && channel.Source.Response != ResponseMode.None
-            ? Hl7.Acknowledgement.Create(hl7.Message, source.Error is null && destinations.All(d => d.Error is null) ? Hl7.AckCode.Accept : Hl7.AckCode.Error,
-                source.Error ?? destinations.FirstOrDefault(d => d.Error is not null)?.Error).ToString()
+            ? Hl7.Acknowledgement.Generate(hl7.Message, source.Error is null && destinations.All(d => d.Error is null) ? Hl7.AckCode.Accept : Hl7.AckCode.Error,
+                source.Error ?? destinations.FirstOrDefault(d => d.Error is not null)?.Error, channel.Source.Ack)
             : null;
         return new TestResult(true, null, source, destinations, maps.ChannelMap, log.Entries, response);
     }

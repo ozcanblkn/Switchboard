@@ -151,6 +151,19 @@ public static partial class ChannelValidator
 {
     public static bool IsValidId(string id) => IdRegex().IsMatch(id);
 
+    private static readonly string[] AckCodes = ["AA", "AE", "AR", "CA", "CE", "CR"];
+
+    private static void CheckAck(AckSettings ack, ChannelDefinition c, List<string> errors)
+    {
+        if (c.DataType != DataType.Hl7v2) errors.Add("source.ack applies to hl7v2 channels only; other data types answer with the status or a destination's response.");
+        if (c.Source.Response == ResponseMode.None) errors.Add("source.ack has no effect when source.response is none; remove it.");
+        foreach (var (name, code, positive) in new[] { ("acceptCode", ack.AcceptCode, true), ("errorCode", ack.ErrorCode, false), ("rejectCode", ack.RejectCode, false) })
+        {
+            if (!AckCodes.Contains(code, StringComparer.Ordinal)) errors.Add($"source.ack.{name} '{code}' is not an HL7 acknowledgement code: use AA, AE, AR, CA, CE or CR.");
+            else if (Hl7.AckCode.IsPositive(code) != positive) errors.Add($"source.ack.{name} '{code}' would tell the sender the opposite of what happened.");
+        }
+    }
+
     /// <summary>A dependency on a channel that does not exist is allowed (it is ignored when ordering), so deleting a
     /// channel never takes the ones that named it down; a cycle is not, because there is no order to start it in.</summary>
     private static void CheckDependencies(ChannelDefinition c, IReadOnlyList<ChannelDefinition> rest, List<string> errors)
@@ -307,6 +320,7 @@ public static partial class ChannelValidator
         }
 
         if (c.ProcessingThreads is { } threads && threads is < 1 or > 64) errors.Add("processingThreads must be between 1 and 64.");
+        if (c.Source.Ack is { } ack) CheckAck(ack, c, errors);
         if (c.Storage.RetainDays < 0) errors.Add("storage.retainDays cannot be negative.");
         if (c.Storage.RetainContentDays < 0) errors.Add("storage.retainContentDays cannot be negative.");
         else if (c.Storage.RetainContentDays > 0 && c.Storage.RetainDays > 0 && c.Storage.RetainContentDays >= c.Storage.RetainDays)

@@ -48,6 +48,9 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
         var postprocessor = ChannelScript("postprocessingScript", "postprocessor");
         if (source is not null)
             (source, postprocessor) = ApplyResponse(sourceConnector, source, destinationNames, postprocessor);
+        if (source is not null && _dataType == DataType.Hl7v2 && source.Response != ResponseMode.None
+            && AckOf(sourceConnector.Element("transformer")?.Element("inboundProperties")) is { } ack)
+            source = source with { Ack = ack };
         var metadata = Metadata();
         var storage = Storage();
         var initialState = ChannelProperties();

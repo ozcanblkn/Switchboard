@@ -621,6 +621,38 @@ public sealed class MirthImportTests
         Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
     }
 
+    [Fact]
+    public void Hl7_response_generation_settings_become_source_ack()
+    {
+        const string generation = """
+            <inboundProperties class="com.mirth.connect.plugins.datatypes.hl7v2.HL7v2DataTypeProperties" version="4.4.0">
+              <responseGenerationProperties class="com.mirth.connect.plugins.datatypes.hl7v2.HL7v2ResponseGenerationProperties" version="4.4.0">
+                <segmentDelimiter>\r</segmentDelimiter>
+                <successfulACKCode>CA</successfulACKCode>
+                <successfulACKMessage></successfulACKMessage>
+                <errorACKCode>CE</errorACKCode>
+                <errorACKMessage>Processing failed at NORTH</errorACKMessage>
+                <rejectedACKCode>CR</rejectedACKCode>
+                <rejectedACKMessage>Message Rejected.</rejectedACKMessage>
+                <msh15ACKAccept>true</msh15ACKAccept>
+                <dateFormat>yyyyMMddHHmmss.SSS</dateFormat>
+              </responseGenerationProperties>
+            </inboundProperties>
+            """;
+        var xml = Channel("Enhanced", "TCP Listener", Listener(), ScriptDestination("Out"));
+        var index = xml.IndexOf("</outboundDataType></transformer>", StringComparison.Ordinal) + "</outboundDataType>".Length;
+        var channel = One(xml.Insert(index, generation));
+
+        Assert.Equal(new AckSettings { AcceptCode = "CA", ErrorCode = "CE", RejectCode = "CR", ErrorText = "Processing failed at NORTH", UseMsh15 = true },
+            channel.Definition!.Source.Ack);
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+
+        // Mirth's defaults need nothing in the channel file
+        var stock = generation.Replace(">CA<", ">AA<", StringComparison.Ordinal).Replace(">CE<", ">AE<", StringComparison.Ordinal).Replace(">CR<", ">AR<", StringComparison.Ordinal)
+            .Replace("Processing failed at NORTH", "An Error Occurred Processing Message.", StringComparison.Ordinal).Replace(">true<", ">false<", StringComparison.Ordinal);
+        Assert.Null(One(xml.Insert(index, stock)).Definition!.Source.Ack);
+    }
+
     [Theory]
     [InlineData(false, false, 0, QueueMode.Never, 0)]
     [InlineData(false, false, 4, QueueMode.OnFailure, 5)]

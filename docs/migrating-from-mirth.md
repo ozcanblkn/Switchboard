@@ -135,6 +135,7 @@ Velocity variables in file names, URLs, headers and e-mail fields are translated
 | Respond from a destination | `respondFrom` with the destination's name |
 | Respond from the postprocessor | `respondFrom: postprocessor` |
 | Respond from a response map variable | a postprocessor that returns it, when the channel has none |
+| HL7 v2 response generation (ACK codes, ACK messages, MSH-15 accept acknowledgement) | `source.ack`: `acceptCode`, `errorCode`, `rejectCode`, `acceptText`, `errorText`, `rejectText`, `useMsh15`. Mirth's stock messages are not copied, so MSA-3 carries the actual error unless the channel set its own text. |
 | Wait for previous destination | Nothing to convert: Switchboard always runs destinations one after another in list order, with earlier replies in `responseMap`, which is what Mirth's chains do. Switchboard's own `waitForPrevious` goes further (it also waits while the destination before is queued), so the importer leaves it off. Destinations that Mirth ran in a separate, parallel chain run in order too. |
 
 ### Filters

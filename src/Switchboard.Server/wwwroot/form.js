@@ -672,10 +672,26 @@ function source(model, ctx, changed, redraw) {
       { key: 'response', label: 'Answer the sender', kind: 'select', options: [['afterProcessing', 'After processing'], ['onReceive', 'As soon as it is stored'], ['none', 'Never']], placeholder: 'after processing' },
       ...(src.type === 'dicom' ? [] : [{ key: 'respondFrom', label: 'Reply with', kind: 'select', options: responders.slice(1), placeholder: 'automatic ACK', hint: 'Forward a destination\'s reply, e.g. the ACK of the receiving system.' }]),
     ], ctx, changed),
+    (model.dataType ?? 'hl7v2') === 'hl7v2' && src.type !== 'dicom' && src.response !== 'none' ? ackSettings(src, ctx, changed) : null,
     src.type === 'dicom'
       ? h('p', { class: 'form-note' }, 'The peer gets Success once the message is stored (as soon as it is stored) or processed, and Processing Failure when it errored. Each object is one message: its metadata as JSON (patientId, studyInstanceUid, modality, tags.<Keyword>) with the object kept as an attachment.')
       : batchSettings(src, changed, redraw),
   ];
+}
+
+/** Codes and texts of the generated ACK; left empty, the usual AA, AE and AR with the error as text are sent. */
+function ackSettings(src, ctx, changed) {
+  return h('div', {},
+    h('h4', {}, 'Generated ACK'),
+    fields(src, [
+      { key: 'ack.acceptCode', label: 'Accept code', kind: 'select', options: [['AA', 'AA (original mode)'], ['CA', 'CA (enhanced mode)']], placeholder: 'AA' },
+      { key: 'ack.errorCode', label: 'Error code', kind: 'select', options: [['AE', 'AE'], ['CE', 'CE']], placeholder: 'AE' },
+      { key: 'ack.rejectCode', label: 'Reject code', kind: 'select', options: [['AR', 'AR'], ['CR', 'CR']], placeholder: 'AR', hint: 'Sent when the message cannot be parsed.' },
+      { key: 'ack.acceptText', label: 'Accept text (MSA-3)', placeholder: 'empty' },
+      { key: 'ack.errorText', label: 'Error text (MSA-3)', placeholder: 'the error', hint: 'The error itself still goes into ERR-8.' },
+      { key: 'ack.rejectText', label: 'Reject text (MSA-3)', placeholder: 'the parser\'s message' },
+      { key: 'ack.useMsh15', label: 'Follow the sender\'s MSH-15 (NE: no ACK, SU: only accepts, ER: only errors)', kind: 'bool' },
+    ], ctx, changed));
 }
 
 const PATH_NOTES = {

@@ -7,6 +7,30 @@ internal sealed partial class MirthChannelConverter
 {
     // ---------------------------------------------------------------- delimited and X12 data types, batch splitting
 
+    /// <summary>Reads the HL7 v2 data type's response generation properties into <c>source.ack</c>. Only settings that
+    /// differ from what Switchboard does anyway are kept; Mirth's stock MSA-3 texts are not copied.</summary>
+    private AckSettings? AckOf(XElement? inbound)
+    {
+        var props = inbound?.Element("responseGenerationProperties");
+        if (props is null) return null;
+        static string? Code(XElement p, string name) => Text(p, name)?.Trim().ToUpperInvariant() is { Length: > 0 } c ? c : null;
+        static string? Message(XElement p, string name, string stock) => Text(p, name) is { Length: > 0 } t && t != stock ? t : null;
+        var ack = new AckSettings
+        {
+            AcceptCode = Code(props, "successfulACKCode") ?? "AA",
+            ErrorCode = Code(props, "errorACKCode") ?? "AE",
+            RejectCode = Code(props, "rejectedACKCode") ?? "AR",
+            AcceptText = Message(props, "successfulACKMessage", ""),
+            ErrorText = Message(props, "errorACKMessage", "An Error Occurred Processing Message."),
+            RejectText = Message(props, "rejectedACKMessage", "Message Rejected."),
+            UseMsh15 = Bool(props, "msh15ACKAccept"),
+        };
+        if (ack == new AckSettings()) return null;
+        if (ack.AcceptCode.Contains("${", StringComparison.Ordinal) || ack.ErrorCode.Contains("${", StringComparison.Ordinal) || ack.RejectCode.Contains("${", StringComparison.Ordinal))
+            Manual("source.ack", "Mirth built an ACK code from a variable. Switchboard needs fixed codes; set them, or build the ACK in a script with ack().");
+        return ack;
+    }
+
     /// <summary>Reads the delimited data type's serialisation properties. Mirth writes separators escaped (\t, \n), which
     /// is the form Switchboard reads too, so they are copied as they are.</summary>
     private DelimitedSettings? DelimitedOf(XElement? inbound)
