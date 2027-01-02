@@ -146,7 +146,7 @@ app.MapAuth();
 app.MapChannels();
 app.MapMessages();
 app.MapLibrary();
-app.MapHttpSources();
+app.MapInboundSources();
 app.MapMetrics();
 app.MapAlerts();
 app.MapOperations();

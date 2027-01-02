@@ -39,7 +39,7 @@ The pipeline is instrumented with `System.Diagnostics.ActivitySource` and `Meter
 ### Span model
 
 ```
-POST /in/{**path}                      ASP.NET Core (HTTP sources only)
+POST /in/{**path}                      ASP.NET Core (HTTP and SOAP sources)
 └─ receive adt-in                      one per received message
    ├─ transform source                 source filter and transformer
    ├─ transform emr                    destination filter and transformer

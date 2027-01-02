@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Claims;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -254,49 +253,6 @@ public static class Endpoints
         api.MapGet("/global-map", (ChannelEngine engine) =>
             Results.Ok(engine.GlobalMap.OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => Convert.ToString(kv.Value, CultureInfo.InvariantCulture))));
     }
-
-    /// <summary>Inbound HTTP sources: <c>/in/{path}</c>. Outside the admin authentication; each source may require its own key.</summary>
-    public static void MapHttpSources(this IEndpointRouteBuilder app)
-    {
-        app.MapMethods("/in/{**path}", ["POST", "PUT"], async (string path, HttpRequest request, HttpSourceRegistry registry, CancellationToken ct) =>
-        {
-            if (!registry.TryGet(path, out var handler, out var settings)) return Results.NotFound();
-            if (settings.ApiKey is { Length: > 0 } configured)
-            {
-                var expected = Encoding.UTF8.GetBytes(Template.ResolveEnvironment(configured));
-                var given = Encoding.UTF8.GetBytes(request.Headers[ApiKeyHandler.Header].ToString());
-                if (!CryptographicOperations.FixedTimeEquals(expected, given)) return Results.Unauthorized();
-            }
-            using var reader = new StreamReader(request.Body, Encoding.UTF8);
-            var body = await reader.ReadToEndAsync(ct);
-            var sourceMap = new Dictionary<string, object?>
-            {
-                ["connector"] = "http",
-                ["remoteAddress"] = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
-                ["method"] = request.Method,
-                ["path"] = path,
-                ["contentType"] = request.ContentType,
-                ["query"] = request.QueryString.Value,
-            };
-            try
-            {
-                var response = await handler(new InboundMessage(body, sourceMap) { Parent = CallerTrace(request) }, ct);
-                return response is null ? Results.Accepted() : Results.Text(response, settings.ResponseContentType);
-            }
-            catch (ChannelUnavailableException ex)
-            {
-                return Results.Problem(ex.Message, statusCode: 503);
-            }
-        }).AllowAnonymous().DisableAntiforgery();
-    }
-
-    /// <summary>The sender's W3C trace context. When ASP.NET Core created a request span it already continues the
-    /// caller's trace and the message span becomes its child; otherwise the header is the only link.</summary>
-    private static System.Diagnostics.ActivityContext? CallerTrace(HttpRequest request) =>
-        System.Diagnostics.Activity.Current is null
-        && System.Diagnostics.ActivityContext.TryParse(request.Headers.TraceParent, request.Headers.TraceState, isRemote: true, out var parent)
-            ? parent
-            : null;
 
     private static async Task<(ChannelDefinition? Channel, string? Error)> ReadChannelAsync(HttpRequest request, CancellationToken ct)
     {

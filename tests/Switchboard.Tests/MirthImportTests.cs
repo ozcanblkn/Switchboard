@@ -232,7 +232,8 @@ public sealed class MirthImportTests
         Assert.Equal("application/hl7-v2", source.ResponseContentType);
         Assert.Equal("Results table", source.RespondFrom);
         Finding(channel, FindingLevel.Info, "source (HTTP Listener)", "/in/lab/results, not on port 8090");
-        Finding(channel, FindingLevel.Manual, "source (HTTP Listener)", "required authentication");
+        Finding(channel, FindingLevel.Manual, "source (HTTP Listener)", "Basic authentication with credentials that are not in the export");
+        Assert.Null(source.Username);
         Assert.Equal(FilterMode.Any, channel.Definition.Filter!.Mode);
     }
 
@@ -241,7 +242,7 @@ public sealed class MirthImportTests
     {
         var channel = ServerChannel("lab-results-router");
         var destinations = channel.Definition!.Destinations;
-        Assert.Equal(["To archive", "Results table", "Critical e-mail", "Research feed"], destinations.Select(d => d.Name));
+        Assert.Equal(["To archive", "Results table", "Critical e-mail", "Research feed", "Legacy SOAP"], destinations.Select(d => d.Name));
 
         Assert.Equal("lab-archive", Assert.IsType<ChannelDestination>(destinations[0]).ChannelId);
         Assert.Equal(QueueMode.Always, destinations[0].Queue.Mode);
@@ -250,7 +251,97 @@ public sealed class MirthImportTests
         Assert.Equal("9f9f9f9f-2222-4222-8222-000000000099", unknown.ChannelId);
         Finding(channel, FindingLevel.Manual, "destination 'Research feed' (Channel Writer)", "is not in this export");
         Finding(channel, FindingLevel.Warning, "destination 'Research feed' (Channel Writer)", "map variables");
-        Finding(channel, FindingLevel.Manual, "destination 'Legacy SOAP' (Web Service Sender)", "left out");
+    }
+
+    [Fact]
+    public void Web_service_sender_becomes_a_soap_destination()
+    {
+        var channel = ServerChannel("lab-results-router");
+        var soap = Assert.IsType<SoapDestination>(channel.Definition!.Destinations[4]);
+        const string element = "destination 'Legacy SOAP' (Web Service Sender)";
+
+        Assert.Equal("http://soap.north.example/lab", soap.Url);
+        Assert.Equal(SoapVersion.Soap11, soap.Version);
+        Assert.Equal("urn:north:lab:submitResult", soap.SoapAction);
+        // inside CDATA Mirth's raw message stays raw
+        Assert.Contains("<lab:mrn>${mrn}</lab:mrn><lab:hl7><![CDATA[${messageXml}]]></lab:hl7>", soap.Body, StringComparison.Ordinal);
+        Assert.Equal(SoapAuthentication.Basic, soap.Authentication);
+        Assert.Equal(("lab-ws", "${env:LAB_RESULTS_ROUTER_DEST_LEGACY_SOAP_PASSWORD}"), (soap.Username, soap.Password));
+        Assert.Equal("NORTH", soap.Headers["X-Site"]);
+        Assert.Equal(15, soap.TimeoutSeconds);
+        Finding(channel, FindingLevel.Warning, element, "took the service address from the WSDL");
+        Assert.DoesNotContain(channel.Findings, f => f.Element == element && f.Level == FindingLevel.Manual);
+    }
+
+    [Fact]
+    public void Web_service_sender_escapes_the_message_outside_cdata_and_reads_the_version_from_the_envelope()
+    {
+        const string envelope = "&lt;s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\"&gt;&lt;s:Body&gt;&lt;send&gt;${message.encodedData}&lt;/send&gt;&lt;/s:Body&gt;&lt;/s:Envelope&gt;";
+        var destination = $"""
+            <connector><metaDataId>1</metaDataId><name>EMR</name>
+              <properties><destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties>
+                <locationURI>https://emr.north.example/ws</locationURI><envelope>{envelope}</envelope><useMtom>true</useMtom><oneWay>true</oneWay></properties>
+              <transportName>Web Service Sender</transportName><enabled>true</enabled></connector>
+            """;
+        var channel = One(Channel("WS out", "Channel Reader", "", destination));
+        var soap = Assert.IsType<SoapDestination>(channel.Definition!.Destinations.Single());
+
+        Assert.Equal("https://emr.north.example/ws", soap.Url);
+        Assert.Equal(SoapVersion.Soap12, soap.Version);
+        Assert.Contains("<send>${message}</send>", soap.Body, StringComparison.Ordinal);
+        Assert.Equal(SoapAuthentication.None, soap.Authentication);
+        Finding(channel, FindingLevel.Warning, "destination 'EMR' (Web Service Sender)", "attachments");
+        Finding(channel, FindingLevel.Info, "destination 'EMR' (Web Service Sender)", "one-way");
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Fact]
+    public void Web_service_listener_becomes_a_soap_source_compatible_with_mirth_clients()
+    {
+        var properties = $"""
+            <pluginProperties/>
+            <listenerConnectorProperties><host>0.0.0.0</host><port>8081</port></listenerConnectorProperties>
+            <sourceConnectorProperties><responseVariable>d1</responseVariable><respondAfterProcessing>true</respondAfterProcessing></sourceConnectorProperties>
+            <className>com.mirth.connect.connectors.ws.DefaultAcceptMessage</className>
+            <serviceName>NorthAdt</serviceName>
+            <soapBinding>SOAP12HTTP</soapBinding>
+            <usernames><string>north</string><string>south</string></usernames>
+            <passwords><string>pw1</string><string>pw2</string></passwords>
+            """;
+        var channel = One(Channel("WS in", "Web Service Listener", properties, ScriptDestination("Reply")));
+        var soap = Assert.IsType<SoapSource>(channel.Definition!.Source);
+        const string element = "source (Web Service Listener)";
+
+        Assert.Equal(("NorthAdt", "arg0", "acceptMessage", "http://ws.connectors.connect.mirth.com/"), (soap.Path, soap.MessageElement, soap.Operation, soap.Namespace));
+        Assert.Equal(("north", "${env:WS_IN_SOURCE_PASSWORD}"), (soap.Username, soap.Password));
+        Assert.Equal("Reply", soap.RespondFrom);
+        Finding(channel, FindingLevel.Info, element, "/in/NorthAdt");
+        Finding(channel, FindingLevel.Warning, element, "only 'north' was kept");
+        Finding(channel, FindingLevel.Info, element, "accepts SOAP 1.1 and 1.2");
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Fact]
+    public void Http_listener_basic_credentials_status_and_headers_are_converted()
+    {
+        var properties = """
+            <pluginProperties>
+              <com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties>
+                <authType>BASIC</authType><realm>North</realm>
+                <credentials class="linked-hash-map"><entry><string>lab</string><string>pw</string></entry></credentials>
+              </com.mirth.connect.plugins.httpauth.basic.BasicHttpAuthProperties>
+            </pluginProperties>
+            <listenerConnectorProperties><host>0.0.0.0</host><port>8090</port></listenerConnectorProperties>
+            <contextPath>/lab</contextPath>
+            <responseContentType>application/json</responseContentType>
+            <responseStatusCode>${status}</responseStatusCode>
+            <responseHeaders class="linked-hash-map"><entry><string>X-Site</string><list><string>NORTH</string></list></entry></responseHeaders>
+            """;
+        var http = Assert.IsType<HttpSource>(One(Channel("Lab in", "HTTP Listener", properties, ScriptDestination("Out"))).Definition!.Source);
+
+        Assert.Equal(("lab", "${env:LAB_IN_SOURCE_PASSWORD}"), (http.Username, http.Password));
+        Assert.Equal("${status}", http.ResponseStatusCode);
+        Assert.Equal("NORTH", http.ResponseHeaders["X-Site"]);
     }
 
     [Fact]

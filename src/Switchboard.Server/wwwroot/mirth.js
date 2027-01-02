@@ -19,7 +19,7 @@ function findingSummary(findings) {
 function sourceLabel(definition) {
   if (!definition) return '';
   const s = definition.source;
-  const where = s.type === 'mllp' ? ` port ${s.port}` : s.type === 'http' ? ` /in/${s.path}` : '';
+  const where = s.type === 'mllp' ? ` port ${s.port}` : s.type === 'http' || s.type === 'soap' ? ` /in/${s.path}` : '';
   return `${s.type}${where}, ${plural(definition.destinations.length, 'destination')}`;
 }
 

@@ -251,6 +251,24 @@
               <queueEnabled>false</queueEnabled>
             </destinationConnectorProperties>
             <wsdlUrl>http://soap.north.example/lab?wsdl</wsdlUrl>
+            <service>{urn:north:lab}LabService</service>
+            <port>{urn:north:lab}LabPort</port>
+            <operation>submitResult</operation>
+            <locationURI></locationURI>
+            <socketTimeout>15000</socketTimeout>
+            <useAuthentication>true</useAuthentication>
+            <username>lab-ws</username>
+            <password>not-a-real-password</password>
+            <envelope>&lt;soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:lab="urn:north:lab"&gt;&lt;soapenv:Body&gt;&lt;lab:submitResult&gt;&lt;lab:mrn&gt;${mrn}&lt;/lab:mrn&gt;&lt;lab:hl7&gt;&lt;![CDATA[${message.encodedData}]]&gt;&lt;/lab:hl7&gt;&lt;/lab:submitResult&gt;&lt;/soapenv:Body&gt;&lt;/soapenv:Envelope&gt;</envelope>
+            <oneWay>false</oneWay>
+            <headers class="linked-hash-map">
+              <entry>
+                <string>X-Site</string>
+                <list><string>NORTH</string></list>
+              </entry>
+            </headers>
+            <useMtom>false</useMtom>
+            <soapAction>urn:north:lab:submitResult</soapAction>
           </properties>
           <transformer version="3.12.0">
             <elements/>

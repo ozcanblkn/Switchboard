@@ -37,7 +37,7 @@ Lab Results Router  ->  lab-results-router.json
 Imaging Gateway  (not converted)
   manual   source (DICOM Listener): Switchboard has no DICOM Listener source, so the channel was not converted. ...
 
-6 of 7 channels converted, 11 manual, 16 warnings, 7 info; 1 channel does not pass validation yet.
+6 of 7 channels converted, 10 manual, 18 warnings, 7 info; 1 channel does not pass validation yet.
 ```
 
 ### Through the API
@@ -77,7 +77,8 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | Mirth | Switchboard |
 |---|---|
 | TCP Listener, MLLP mode | `mllp`: host, port, encoding, connection limit, idle timeout |
-| HTTP Listener | `http`: the context path becomes `path` (served at `/in/{path}` on Switchboard's port), response content type |
+| HTTP Listener | `http`: the context path becomes `path` (served at `/in/{path}` on Switchboard's port), response content type, status code and headers; Basic authentication credentials become `username` and `password` (password to an environment variable); other authentication schemes are flagged |
+| Web Service Listener | `soap` at `/in/{service name}`, reading Mirth's default service (`acceptMessage`, message in `arg0`, Mirth's namespace) so existing clients only change the address; users become `username` and `password`; a custom service class is flagged. See [web-services.md](web-services.md) |
 | File Reader, local | `file`: directory, filter, poll interval, minimum file age, move-to directory, error directory, batch splitting, encoding |
 | File Reader, SFTP | `sftp`: host, port and directory from the host field (`host:port/path`; the path is absolute, as in Mirth), user, key file, filter, poll interval, move-to directory |
 | File Reader, FTP | `ftp`: host, port and directory as for SFTP, user (or `anonymous`), passive mode, filter, poll interval, move-to directory. Mirth's FTP is unencrypted and so is the converted connection; a warning suggests `security` |
@@ -93,6 +94,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 |---|---|
 | TCP Sender, MLLP mode | `mllp`: host, port, keep connection open, ignore response (as `requireAck: false`), response timeout, encoding |
 | HTTP Sender | `http`: URL, method, headers, content type, socket timeout |
+| Web Service Sender | `soap`: envelope as `body` (`${message.encodedData}` becomes `${messageXml}` inside CDATA or in an XML channel, `${message}` elsewhere), location URI (or the WSDL URL without `?wsdl`), SOAP version from the envelope, SOAPAction, headers, Basic authentication, socket timeout; MTOM attachments are flagged |
 | File Writer, local | `file`: directory, file name pattern, append, encoding |
 | File Writer, SFTP | `sftp` |
 | File Writer, FTP | `ftp` |
@@ -180,13 +182,13 @@ The user name is added. Known URL properties (encryption, application name, time
 
 ### Secrets
 
-Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access keys, and literal credentials in HTTP sender headers (`Authorization`, API keys, tokens), are replaced with `${env:NAME}`, where the name is built from the channel id and the connector, for example `LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD`. A `warning` finding names each variable so you can set it on the server. Secret JDBC URL properties (`password`, `trustStorePassword` and the like) are dropped, and neither they nor any other secret value appears in the findings.
+Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access keys, and literal credentials in HTTP and Web Service sender headers (`Authorization`, API keys, tokens), Web Service sender and listener passwords, HTTP Listener Basic passwords, are replaced with `${env:NAME}`, where the name is built from the channel id and the connector, for example `LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD`. A `warning` finding names each variable so you can set it on the server. Secret JDBC URL properties (`password`, `trustStorePassword` and the like) are dropped, and neither they nor any other secret value appears in the findings.
 
 ## What does not convert
 
 | Mirth | What to do |
 |---|---|
-| DICOM, Web Service, JMS, Document Writer and other connectors | A channel with such a source is not converted; such a destination is left out. See the gaps listed in the README. |
+| DICOM, JMS, Document Writer and other connectors | A channel with such a source is not converted; such a destination is left out. See the gaps listed in the README. |
 | TCP in raw or frame mode, TCP listener in client mode | Not converted; Switchboard speaks MLLP and accepts connections. |
 | File Reader and Writer over WebDAV | Not converted. |
 | FTP initial commands, S3 temporary credentials and custom headers | Flagged; Switchboard sends no initial commands and signs with static keys. |

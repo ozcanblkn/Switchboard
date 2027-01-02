@@ -131,10 +131,27 @@ public static partial class ChannelValidator
                     errors.Add($"source.port {s.Port} is already used by channel '{portOwner.Id}'.");
                 CheckEncoding(s.Encoding, "source.encoding", errors);
                 break;
-            case HttpSource h:
-                if (string.IsNullOrWhiteSpace(h.Path) || !PathRegex().IsMatch(h.Path.Trim('/'))) errors.Add("source.path: use letters, digits, dashes and slashes.");
-                else if (c.Enabled && rest.Any(o => o.Enabled && o.Source is HttpSource oh && string.Equals(oh.Path.Trim('/'), h.Path.Trim('/'), StringComparison.OrdinalIgnoreCase)))
-                    errors.Add($"source.path /in/{h.Path.Trim('/')} is already used by another channel.");
+            case WebSource w:
+                if (string.IsNullOrWhiteSpace(w.Path) || !PathRegex().IsMatch(w.Path.Trim('/'))) errors.Add("source.path: use letters, digits, dashes and slashes.");
+                else if (c.Enabled && rest.Any(o => o.Enabled && o.Source is WebSource ow && string.Equals(ow.Path.Trim('/'), w.Path.Trim('/'), StringComparison.OrdinalIgnoreCase)))
+                    errors.Add($"source.path /in/{w.Path.Trim('/')} is already used by another channel.");
+                if (string.IsNullOrEmpty(w.Username) != string.IsNullOrEmpty(w.Password))
+                    errors.Add("source: set both username and password for Basic authentication, or neither.");
+                else if (w.Username?.Contains(':', StringComparison.Ordinal) == true)
+                    errors.Add("source.username cannot contain ':' (Basic authentication separates user and password with it).");
+                if (w is HttpSource h)
+                {
+                    if (h.ResponseStatusCode is { Length: > 0 } status && !status.Contains("${", StringComparison.Ordinal)
+                        && !(int.TryParse(status, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var code) && code is >= 100 and <= 599))
+                        errors.Add($"source.responseStatusCode '{status}' must be a status code between 100 and 599, or a ${{...}} template.");
+                    CheckHeaderNames(h.ResponseHeaders.Keys, "source.responseHeaders", errors, reserved: true);
+                }
+                if (w is SoapSource soap)
+                {
+                    if (!IsXmlName(soap.Operation)) errors.Add($"source.operation '{soap.Operation}' is not an XML element name.");
+                    if (soap.MessageElement is { Length: > 0 } element && !IsXmlName(element)) errors.Add($"source.messageElement '{element}' is not an XML element name.");
+                    if (!Uri.TryCreate(soap.Namespace, UriKind.Absolute, out _)) errors.Add($"source.namespace '{soap.Namespace}' must be an absolute URI, e.g. urn:north:adt.");
+                }
                 break;
             case FileSource f:
                 if (string.IsNullOrWhiteSpace(f.Directory)) errors.Add("source.directory is required.");
@@ -213,6 +230,9 @@ public static partial class ChannelValidator
                 case HttpDestination h:
                     if (!Uri.TryCreate(h.Url.Replace("${", "x", StringComparison.Ordinal).Replace("}", "", StringComparison.Ordinal), UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))
                         errors.Add($"{at}.url must be an absolute http(s) URL.");
+                    break;
+                case SoapDestination soap:
+                    CheckSoap(soap, at, errors);
                     break;
                 case FileDestination f:
                     if (string.IsNullOrWhiteSpace(f.Directory)) errors.Add($"{at}.directory is required.");
@@ -385,6 +405,72 @@ public static partial class ChannelValidator
             errors.Add($"{at}.certificateFingerprint must be a SHA-256 hash: 64 hex digits, colons allowed.");
     }
 
+    private static void CheckSoap(SoapDestination d, string at, List<string> errors)
+    {
+        Uri? url = null;
+        if (!Uri.TryCreate(d.Url.Replace("${", "x", StringComparison.Ordinal).Replace("}", "", StringComparison.Ordinal), UriKind.Absolute, out url) || url.Scheme is not ("http" or "https"))
+            errors.Add($"{at}.url must be an absolute http(s) URL.");
+        if (string.IsNullOrWhiteSpace(d.Body))
+        {
+            errors.Add($"{at}.body is required: the XML to send in the SOAP body, e.g. <submit xmlns=\"urn:north\"><hl7>${{message}}</hl7></submit>.");
+        }
+        else
+        {
+            // placeholders become text when rendered, so a body that parses with them replaced is well-formed when sent
+            var sample = Placeholder().Replace(d.Body, "x");
+            var header = d.Header is { Length: > 0 } h ? Placeholder().Replace(h, "x") : "";
+            if (Connectors.Soap.TryParse(sample) is not { Root: { } root } || Connectors.Soap.VersionOf(root) is null)
+            {
+                var ns = Connectors.Soap.Namespace(d.Version).NamespaceName;
+                try
+                {
+                    Connectors.Soap.Parse($"<soap:Envelope xmlns:soap=\"{ns}\"><soap:Header>{header}</soap:Header><soap:Body>{sample}</soap:Body></soap:Envelope>");
+                }
+                catch (System.Xml.XmlException ex)
+                {
+                    errors.Add($"{at}: the body and header must be well-formed XML: {ex.Message}");
+                }
+            }
+        }
+        if (d.Authentication != SoapAuthentication.None)
+        {
+            if (string.IsNullOrWhiteSpace(d.Username)) errors.Add($"{at}.username is required with {d.Authentication} authentication.");
+            if (string.IsNullOrEmpty(d.Password)) errors.Add($"{at}.password is required with {d.Authentication} authentication.");
+        }
+        if (d.ResponseElement is { Length: > 0 } element && !IsXmlName(element)) errors.Add($"{at}.responseElement '{element}' is not an XML element name.");
+        CheckHeaderNames(d.Headers.Keys, $"{at}.headers", errors, reserved: false);
+        if (d.CertificateFingerprint is { } fp && Connectors.Ftp.Normalise(fp).Length != 64)
+            errors.Add($"{at}.certificateFingerprint must be a SHA-256 hash: 64 hex digits, colons allowed.");
+        if (url is { Scheme: "http" } && (d.CertificateFingerprint is not null || d.TrustAnyCertificate || d.ClientCertificatePath is not null))
+            errors.Add($"{at}: certificate settings only apply to an https URL.");
+        if (d.ClientCertificatePassword is { Length: > 0 } && d.ClientCertificatePath is null)
+            errors.Add($"{at}.clientCertificatePassword is set but clientCertificatePath is not.");
+    }
+
+    /// <param name="reserved">Also refuse headers the server writes itself, such as Content-Type and Content-Length.</param>
+    private static void CheckHeaderNames(IEnumerable<string> names, string at, List<string> errors, bool reserved)
+    {
+        foreach (var name in names)
+        {
+            if (!HeaderNameRegex().IsMatch(name)) errors.Add($"{at}: '{name}' is not a valid header name.");
+            else if (reserved && name.ToLowerInvariant() is "content-type" or "content-length" or "transfer-encoding" or "connection")
+                errors.Add($"{at}: '{name}' is set by the server{(name.Equals("content-type", StringComparison.OrdinalIgnoreCase) ? "; use responseContentType" : "")}.");
+        }
+    }
+
+    private static bool IsXmlName(string name)
+    {
+        try
+        {
+            System.Xml.XmlConvert.VerifyNCName(name);
+            return true;
+        }
+        catch (System.Xml.XmlException)
+        {
+            return false;
+        }
+    }
+
     private static void CheckS3(S3Connection c, string at, List<string> errors)
     {
         // DNS-compatible names only: they work with both virtual-host and path-style addressing
@@ -457,4 +543,11 @@ public static partial class ChannelValidator
 
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]{0,63}$")]
     private static partial Regex ParameterRegex();
+
+    // an RFC 9110 token
+    [GeneratedRegex(@"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")]
+    private static partial Regex HeaderNameRegex();
+
+    [GeneratedRegex(@"\$\{[^}]+\}")]
+    private static partial Regex Placeholder();
 }

@@ -85,3 +85,5 @@ Throttling (429, 503), server errors, missing credentials, `403 Forbidden` and `
 ## From Mirth Connect
 
 The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
+
+The SOAP web service source and destination, and the HTTP source's response settings, are described in [web-services.md](web-services.md).

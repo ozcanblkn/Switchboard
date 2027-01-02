@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Switchboard.Pipeline;
+using Switchboard.Storage;
 
 namespace Switchboard.Connectors;
 
@@ -9,6 +10,38 @@ public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, 
     /// <summary>Trace context the sender passed along (a W3C <c>traceparent</c> header), when no ambient span already
     /// continues it.</summary>
     public ActivityContext? Parent { get; init; }
+
+    /// <summary>Set by sources that shape their reply from how processing went (HTTP status and headers, SOAP faults);
+    /// the channel fills it in before the handler returns.</summary>
+    public InboundOutcome? Outcome { get; init; }
+}
+
+/// <summary>How a received message fared. For a split batch it describes the first failed part, or else the last one.</summary>
+public sealed class InboundOutcome
+{
+    private MessageContext? _context;
+
+    public MessageStatus? Status { get; private set; }
+
+    public string? Error { get; private set; }
+
+    /// <summary>Expands ${...} placeholders against the processed message and its maps. Before the message was parsed
+    /// (or with an immediate response) only ${env:NAME} is expanded.</summary>
+    public string Render(string template) => _context is null ? Template.ResolveEnvironment(template) : Template.Render(template, _context);
+
+    internal bool Settled => Status == MessageStatus.Error;
+
+    internal void Attach(MessageContext context)
+    {
+        if (!Settled) _context = context;
+    }
+
+    internal void Record(MessageStatus status, string? error)
+    {
+        if (Settled) return;
+        Status = status;
+        Error = error;
+    }
 }
 
 /// <summary>Called by a source for each message; returns the response to hand back to the sender (or null).</summary>

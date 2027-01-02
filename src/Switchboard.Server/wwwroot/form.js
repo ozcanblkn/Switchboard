@@ -45,6 +45,12 @@ const s3Fields = [
   { key: 'connection.sessionToken', label: 'Session token', kind: 'secret', hint: 'Only for temporary credentials.' },
 ];
 
+const webAuthFields = [
+  { key: 'apiKey', label: 'Required X-Api-Key', kind: 'secret', hint: 'Leave the key and the user empty to accept any caller that can reach the port.' },
+  { key: 'username', label: 'Basic authentication user' },
+  { key: 'password', label: 'Basic authentication password', kind: 'secret', hint: 'Use ${env:NAME} to keep it out of the file.' },
+];
+
 export const SOURCES = {
   mllp: {
     label: 'MLLP listener', blurb: 'Receives HL7 over TCP, the way most hospital systems send it.',
@@ -62,8 +68,26 @@ export const SOURCES = {
     template: { type: 'http', path: 'inbound' },
     fields: [
       { key: 'path', label: 'Path', required: true, prefix: '/in/' },
-      { key: 'responseContentType', label: 'Response content type', placeholder: 'text/plain' },
-      { key: 'apiKey', label: 'Required X-Api-Key', kind: 'secret', hint: 'Leave empty to accept any caller that can reach the port.' },
+      { key: 'responseContentType', label: 'Response content type', placeholder: 'text/plain', hint: 'Templates allowed, e.g. ${replyType}.' },
+      { key: 'responseStatusCode', label: 'Response status code', placeholder: '200, or 202 without a response',
+        hint: 'A number or a template such as ${httpStatus}, read after processing (set it in a postprocessor or a step).' },
+      { key: 'responseHeaders', label: 'Response headers', kind: 'kv', keyLabel: 'Header', valueLabel: 'Value template' },
+      ...webAuthFields,
+    ],
+  },
+  soap: {
+    label: 'SOAP web service', blurb: 'Accepts SOAP 1.1 and 1.2 envelopes at /in/<path> and answers with a SOAP response or fault.',
+    template: { type: 'soap', path: 'ws/adt', messageElement: 'arg0' },
+    fields: [
+      { key: 'path', label: 'Path', required: true, prefix: '/in/' },
+      { key: 'messageElement', label: 'Message element', placeholder: 'first element in the body, as XML',
+        hint: 'Local name of the element that carries the message, e.g. arg0. Its text becomes the message.' },
+      { key: 'operation', label: 'Operation (WSDL)', placeholder: 'acceptMessage' },
+      { key: 'namespace', label: 'Namespace (WSDL)', placeholder: 'urn:switchboard:ws' },
+      { key: 'wsdl', label: 'Serve a WSDL at /in/<path>?wsdl', kind: 'bool', default: true },
+      { key: 'faultOnError', label: 'Answer with a SOAP Fault when the message fails', kind: 'bool', default: true, hint: 'The channel response (an AE, for example) goes into the fault detail.' },
+      { key: 'responseXml', label: 'Send an XML response as XML, not as text in <return>', kind: 'bool' },
+      ...webAuthFields,
     ],
   },
   file: {
@@ -159,6 +183,27 @@ export const DESTINATIONS = {
       { key: 'method', label: 'Method', kind: 'select', options: ['POST', 'PUT', 'PATCH', 'GET', 'DELETE'], placeholder: 'POST' },
       { key: 'contentType', label: 'Content type', placeholder: 'application/hl7-v2' },
       { key: 'headers', label: 'Headers', kind: 'kv', keyLabel: 'Header', valueLabel: 'Value' },
+    ],
+  },
+  soap: {
+    label: 'SOAP web service',
+    template: { type: 'soap', name: 'service', url: 'https://', body: '<submit xmlns="urn:example">\n  <message>${message}</message>\n</submit>' },
+    fields: [
+      { key: 'url', label: 'Service URL', required: true, wide: true, hint: 'Templates allowed.' },
+      { key: 'version', label: 'SOAP version', kind: 'select', options: [['soap11', 'SOAP 1.1'], ['soap12', 'SOAP 1.2']], placeholder: 'SOAP 1.1' },
+      { key: 'soapAction', label: 'SOAP action', placeholder: 'none' },
+      { key: 'body', label: 'Body', kind: 'code', lang: 'xml', required: true,
+        hint: '${message} inserts the message escaped, ${messageXml} inserts XML as it is; other placeholders are escaped too. A whole envelope is sent as it is.' },
+      { key: 'header', label: 'SOAP header', kind: 'code', lang: 'xml', hint: 'XML placed in the envelope header. Optional.' },
+      { key: 'responseElement', label: 'Store the content of this response element', placeholder: 'the whole response envelope', hint: 'Local name, e.g. return. A SOAP Fault always fails the send.' },
+      { key: 'authentication', label: 'Authentication', kind: 'select', options: [['none', 'None'], ['basic', 'HTTP Basic'], ['usernameToken', 'WS-Security UsernameToken']], placeholder: 'None' },
+      { key: 'username', label: 'User' },
+      { key: 'password', label: 'Password', kind: 'secret', hint: 'Use ${env:NAME} to keep it out of the file.' },
+      { key: 'headers', label: 'HTTP headers', kind: 'kv', keyLabel: 'Header', valueLabel: 'Value template' },
+      { key: 'certificateFingerprint', label: 'Server certificate fingerprint (SHA-256)', placeholder: 'AB:CD:…', hint: 'For a self-signed certificate.' },
+      { key: 'trustAnyCertificate', label: 'Trust any server certificate (test servers only)', kind: 'bool' },
+      { key: 'clientCertificatePath', label: 'Client certificate (.pfx)', hint: 'For services that require mutual TLS.' },
+      { key: 'clientCertificatePassword', label: 'Client certificate password', kind: 'secret' },
     ],
   },
   file: {

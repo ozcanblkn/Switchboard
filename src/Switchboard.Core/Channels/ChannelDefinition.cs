@@ -97,6 +97,7 @@ public sealed record StorageSettings
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
 [JsonDerivedType(typeof(MllpSource), "mllp")]
 [JsonDerivedType(typeof(HttpSource), "http")]
+[JsonDerivedType(typeof(SoapSource), "soap")]
 [JsonDerivedType(typeof(FileSource), "file")]
 [JsonDerivedType(typeof(ChannelSource), "channel")]
 [JsonDerivedType(typeof(ScriptSource), "script")]
@@ -164,13 +165,52 @@ public sealed record MllpSource : SourceDefinition
     public int IdleTimeoutSeconds { get; init; } = 0;
 }
 
-public sealed record HttpSource : SourceDefinition
+/// <summary>A source served by the web host under <c>/in/{path}</c>: the HTTP and SOAP listeners. Both checks are
+/// optional; when both are set a caller must pass both.</summary>
+public abstract record WebSource : SourceDefinition
 {
     /// <summary>Served under <c>/in/{path}</c> on the server's own port.</summary>
     public required string Path { get; init; }
-    public string ResponseContentType { get; init; } = "text/plain";
     /// <summary>When set, callers must send it in the X-Api-Key header. May reference an environment variable as ${env:NAME}.</summary>
     public string? ApiKey { get; init; }
+    /// <summary>With <see cref="Password"/>: callers must authenticate with HTTP Basic.</summary>
+    public string? Username { get; init; }
+    /// <summary>May reference an environment variable as ${env:NAME}.</summary>
+    public string? Password { get; init; }
+}
+
+public sealed record HttpSource : WebSource
+{
+    /// <summary>Template, e.g. <c>${responseContentType}</c>; rendered against the processed message.</summary>
+    public string ResponseContentType { get; init; } = "text/plain";
+    /// <summary>Template for the status code, e.g. <c>${httpStatus}</c> set by a postprocessor. Empty, or a value that is
+    /// not a status code, answers 200 (202 when there is no response).</summary>
+    public string? ResponseStatusCode { get; init; }
+    /// <summary>Extra response headers; values are templates.</summary>
+    public IReadOnlyDictionary<string, string> ResponseHeaders { get; init; } = new Dictionary<string, string>();
+}
+
+/// <summary>
+/// Accepts SOAP 1.1 and 1.2 envelopes and answers in the caller's version: the channel's response inside
+/// <c>&lt;{operation}Response&gt;&lt;return&gt;</c>, or a SOAP Fault when the message failed.
+/// </summary>
+public sealed record SoapSource : WebSource
+{
+    /// <summary>Local name of the element in the body whose content becomes the message: its text, or the XML inside it
+    /// when it has child elements. Empty takes the first element in the body, as XML.</summary>
+    public string? MessageElement { get; init; }
+    /// <summary>Operation named in the WSDL.</summary>
+    public string Operation { get; init; } = "acceptMessage";
+    /// <summary>Target namespace of the WSDL.</summary>
+    public string Namespace { get; init; } = "urn:switchboard:ws";
+    /// <summary>Serve a WSDL describing the operation at <c>/in/{path}?wsdl</c>.</summary>
+    public bool Wsdl { get; init; } = true;
+    /// <summary>Answer with a SOAP Fault when the message errored, with the channel response in the fault detail.
+    /// When false the response is returned normally, as an HTTP source would.</summary>
+    public bool FaultOnError { get; init; } = true;
+    /// <summary>Put the response into the body as XML instead of as text in <c>&lt;return&gt;</c>. A response that is
+    /// not well-formed XML is still sent as text.</summary>
+    public bool ResponseXml { get; init; }
 }
 
 public sealed record FileSource : SourceDefinition
@@ -325,6 +365,7 @@ public sealed record S3Source : SourceDefinition
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
 [JsonDerivedType(typeof(MllpDestination), "mllp")]
 [JsonDerivedType(typeof(HttpDestination), "http")]
+[JsonDerivedType(typeof(SoapDestination), "soap")]
 [JsonDerivedType(typeof(FileDestination), "file")]
 [JsonDerivedType(typeof(ChannelDestination), "channel")]
 [JsonDerivedType(typeof(ScriptDestination), "script")]
@@ -366,6 +407,50 @@ public sealed record HttpDestination : DestinationDefinition
     public string Method { get; init; } = "POST";
     public string ContentType { get; init; } = "application/hl7-v2";
     public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+}
+
+public enum SoapVersion { Soap11, Soap12 }
+
+public enum SoapAuthentication
+{
+    None,
+    /// <summary>HTTP Basic authentication.</summary>
+    Basic,
+    /// <summary>A WS-Security UsernameToken header with the password as text.</summary>
+    UsernameToken,
+}
+
+/// <summary>
+/// Calls a SOAP web service. <see cref="Body"/> is rendered with <c>${message}</c> (the outbound message, XML-escaped),
+/// <c>${messageXml}</c> (inserted as it is) and the usual placeholders, whose values are XML-escaped. A SOAP Fault in the
+/// response fails the send with the fault string.
+/// </summary>
+public sealed record SoapDestination : DestinationDefinition
+{
+    /// <summary>The service endpoint; may contain ${...} placeholders.</summary>
+    public required string Url { get; init; }
+    public SoapVersion Version { get; init; } = SoapVersion.Soap11;
+    /// <summary>Sent as the SOAPAction header (1.1) or the action parameter of the content type (1.2). Template.</summary>
+    public string? SoapAction { get; init; }
+    /// <summary>Content of the SOAP body, or a whole envelope, which is then sent as it is apart from the security header.</summary>
+    public required string Body { get; init; }
+    /// <summary>XML placed in the SOAP header; template.</summary>
+    public string? Header { get; init; }
+    public SoapAuthentication Authentication { get; init; } = SoapAuthentication.None;
+    public string? Username { get; init; }
+    /// <summary>May reference an environment variable as ${env:NAME}.</summary>
+    public string? Password { get; init; }
+    /// <summary>Extra HTTP headers; values are templates.</summary>
+    public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+    /// <summary>Local name of the response element whose content is stored as the response; empty stores the whole envelope.</summary>
+    public string? ResponseElement { get; init; }
+    /// <summary>SHA-256 of the server certificate as hex, for a self-signed certificate.</summary>
+    public string? CertificateFingerprint { get; init; }
+    /// <summary>Accept any server certificate. Only for test servers.</summary>
+    public bool TrustAnyCertificate { get; init; }
+    /// <summary>PKCS#12 file (.pfx or .p12) with a client certificate and its key, for services that require mutual TLS.</summary>
+    public string? ClientCertificatePath { get; init; }
+    public string? ClientCertificatePassword { get; init; }
 }
 
 public sealed record FileDestination : DestinationDefinition

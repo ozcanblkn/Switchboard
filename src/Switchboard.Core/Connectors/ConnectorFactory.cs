@@ -10,7 +10,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
     public ISourceConnector CreateSource(ChannelDefinition channel, MessageMaps maps) => channel.Source switch
     {
         MllpSource s => new MllpSourceConnector(s, loggers.CreateLogger<MllpSourceConnector>()),
-        HttpSource s => new HttpSourceConnector(channel.Id, s, httpSources),
+        WebSource s => new HttpSourceConnector(channel.Id, s, httpSources),
         FileSource s => new FileSourceConnector(s, loggers.CreateLogger<FileSourceConnector>()),
         ScriptSource s => new ScriptSourceConnector(s, channel, scripts, maps, loggers.CreateLogger<ScriptSourceConnector>()),
         DatabaseSource s => new DatabaseSourceConnector(s, loggers.CreateLogger<DatabaseSourceConnector>()),
@@ -25,6 +25,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
     {
         MllpDestination d => new MllpDestinationConnector(d, loggers.CreateLogger<MllpDestinationConnector>()),
         HttpDestination d => new HttpDestinationConnector(d, http),
+        SoapDestination d => new SoapDestinationConnector(d, http),
         FileDestination d => new FileDestinationConnector(d),
         ChannelDestination d => new ChannelDestinationConnector(d, router),
         ScriptDestination d => new ScriptDestinationConnector(d, scripts),
@@ -39,7 +40,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
     public string DescribeSource(SourceDefinition source) => source switch
     {
         MllpSource s => $"MLLP {s.Host}:{s.Port}",
-        HttpSource s => $"HTTP /in/{s.Path.Trim('/')}",
+        WebSource s => HttpSourceConnector.Describe(s),
         FileSource s => $"File {s.Directory.TrimEnd('/', '\\')}/{s.Pattern}",
         ScriptSource s => $"JavaScript every {s.PollSeconds} s",
         ChannelSource => "Channel reader",
@@ -55,6 +56,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         MllpDestination d => $"MLLP {d.Host}:{d.Port}",
         // shown to every console user, viewers included: a password in the URL must not leak through the status
         HttpDestination d => $"HTTP {d.Method} {SecretRedactor.RedactUrl(d.Url)}",
+        SoapDestination d => $"SOAP {SecretRedactor.RedactUrl(d.Url)}",
         FileDestination d => $"File {d.Directory.TrimEnd('/', '\\')}/{d.FileName}",
         ChannelDestination d => $"Channel {d.ChannelId}",
         ScriptDestination => "JavaScript",

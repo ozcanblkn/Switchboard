@@ -10,12 +10,12 @@ namespace Switchboard.Connectors;
 
 // ---------- HTTP
 
-/// <summary>Maps <c>/in/{path}</c> to the channel that listens on it; the web host owns the actual socket.</summary>
+/// <summary>Maps <c>/in/{path}</c> to the channel that listens on it (an HTTP or SOAP source); the web host owns the actual socket.</summary>
 public sealed class HttpSourceRegistry
 {
-    private readonly ConcurrentDictionary<string, (MessageHandler Handler, HttpSource Settings, string ChannelId)> _routes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (MessageHandler Handler, WebSource Settings, string ChannelId)> _routes = new(StringComparer.OrdinalIgnoreCase);
 
-    public bool TryGet(string path, out MessageHandler handler, out HttpSource settings)
+    public bool TryGet(string path, out MessageHandler handler, out WebSource settings)
     {
         if (_routes.TryGetValue(Normalize(path), out var r))
         {
@@ -26,22 +26,24 @@ public sealed class HttpSourceRegistry
         return false;
     }
 
-    internal void Register(string channelId, HttpSource settings, MessageHandler handler)
+    internal void Register(string channelId, WebSource settings, MessageHandler handler)
     {
         var key = Normalize(settings.Path);
         if (!_routes.TryAdd(key, (handler, settings, channelId)) && _routes[key].ChannelId != channelId)
-            throw new InvalidOperationException($"HTTP path /in/{key} is already used by channel '{_routes[key].ChannelId}'.");
+            throw new InvalidOperationException($"Path /in/{key} is already used by channel '{_routes[key].ChannelId}'.");
         _routes[key] = (handler, settings, channelId);
     }
 
-    internal void Unregister(HttpSource settings) => _routes.TryRemove(Normalize(settings.Path), out _);
+    internal void Unregister(WebSource settings) => _routes.TryRemove(Normalize(settings.Path), out _);
 
     private static string Normalize(string path) => path.Trim('/');
 }
 
-public sealed class HttpSourceConnector(string channelId, HttpSource settings, HttpSourceRegistry registry) : ISourceConnector
+public sealed class HttpSourceConnector(string channelId, WebSource settings, HttpSourceRegistry registry) : ISourceConnector
 {
-    public string Endpoint => $"HTTP /in/{settings.Path.Trim('/')}";
+    public string Endpoint => Describe(settings);
+
+    public static string Describe(WebSource source) => $"{(source is SoapSource ? "SOAP" : "HTTP")} /in/{source.Path.Trim('/')}";
 
     public Task StartAsync(MessageHandler handler, CancellationToken ct)
     {

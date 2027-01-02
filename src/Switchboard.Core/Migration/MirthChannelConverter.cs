@@ -164,7 +164,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
 
     private (SourceDefinition Source, string? Postprocessor) ApplyResponse(XElement connector, SourceDefinition source, Dictionary<XElement, string> destinations, string? postprocessor)
     {
-        if (source is not (MllpSource or HttpSource)) return (source, postprocessor);
+        if (source is not (MllpSource or WebSource)) return (source, postprocessor);
         var props = connector.Element("properties")?.Element("sourceConnectorProperties");
         var variable = Text(props, "responseVariable") ?? "";
         var afterProcessing = !string.Equals(Text(props, "respondAfterProcessing"), "false", StringComparison.OrdinalIgnoreCase);

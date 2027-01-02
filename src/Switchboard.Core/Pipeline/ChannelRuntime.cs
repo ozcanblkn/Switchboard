@@ -225,6 +225,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         var response = Definition.Source.Response == ResponseMode.None ? null
             : Definition.DataType == DataType.Hl7v2 ? Acknowledgement.CreateForUnparseable(AckCode.Reject, error) : error;
         await CompleteAsync(id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response }, started, Definition.Storage.StoreContent, ct).ConfigureAwait(false);
+        inbound.Outcome?.Record(MessageStatus.Error, error);
         SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
         return new ProcessResult(id, MessageStatus.Error, response, error);
     }
@@ -246,10 +247,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
                 // durable first, then acknowledge: the message is in the store, so a crash after the ACK loses nothing
                 _sourceQueue.Writer.TryWrite(new PendingMessage(id, receivedAt, inbound.Content, sourceMap));
                 span?.SetTag(SwitchboardTelemetry.Tags.Status, "received");
+                inbound.Outcome?.Record(MessageStatus.Received, null);
                 return new ProcessResult(id, MessageStatus.Received, AutoAck(inbound.Content, AckCode.Accept, null), null);
             }
 
-            var result = await ProcessAsync(new PendingMessage(id, receivedAt, inbound.Content, sourceMap), span, ct).ConfigureAwait(false);
+            var result = await ProcessAsync(new PendingMessage(id, receivedAt, inbound.Content, sourceMap), span, ct, inbound.Outcome).ConfigureAwait(false);
+            inbound.Outcome?.Record(result.Status, result.Error);
             return Definition.Source.Response == ResponseMode.None ? result with { Response = null } : result;
         }
         catch (Exception ex) when (span is not null)
@@ -282,13 +285,14 @@ public sealed class ChannelRuntime : IAsyncDisposable
     }
 
     /// <summary>Runs the pipeline and reports its outcome on the message span and the duration histogram.</summary>
-    private async Task<ProcessResult> ProcessAsync(PendingMessage pending, Activity? span, CancellationToken ct)
+    /// <param name="outcome">Given only while the sender waits for the reply; a deferred message has nobody to tell.</param>
+    private async Task<ProcessResult> ProcessAsync(PendingMessage pending, Activity? span, CancellationToken ct, InboundOutcome? outcome = null)
     {
         var started = Stopwatch.GetTimestamp();
         ProcessResult result;
         try
         {
-            result = await ProcessCoreAsync(pending, span, ct).ConfigureAwait(false);
+            result = await ProcessCoreAsync(pending, span, ct, outcome).ConfigureAwait(false);
         }
         catch (Exception ex) when (span is not null)
         {
@@ -308,7 +312,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         return result;
     }
 
-    private async Task<ProcessResult> ProcessCoreAsync(PendingMessage pending, Activity? span, CancellationToken ct)
+    private async Task<ProcessResult> ProcessCoreAsync(PendingMessage pending, Activity? span, CancellationToken ct, InboundOutcome? outcome)
     {
         var started = Stopwatch.GetTimestamp();
         var log = new ScriptLog();
@@ -347,6 +351,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         }
 
         var ctx = new MessageContext(Definition, pending.Id, content, maps) { ReceivedAt = pending.ReceivedAt };
+        outcome?.Attach(ctx);
         var baseResult = new SourceResult { Status = MessageStatus.Received, Summary = content.Summary, CorrelationId = content.CorrelationId };
         SwitchboardTelemetry.Describe(span, content);
 

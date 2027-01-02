@@ -8,6 +8,7 @@ namespace Switchboard.Migration;
 internal sealed partial class MirthChannelConverter
 {
     private const string EncodedData = "${message.encodedData}";
+    private const string Soap12Namespace = "http://www.w3.org/2003/05/soap-envelope";
 
     // ---------------------------------------------------------------- sources
 
@@ -20,6 +21,7 @@ internal sealed partial class MirthChannelConverter
         {
             case "TCP Listener": return TcpListener(props, element);
             case "HTTP Listener": return HttpListener(props, element);
+            case "Web Service Listener": return WebServiceListener(props, element);
             case "File Reader": return FileReader(props, element);
             case "Database Reader": return DatabaseReader(props, element);
             case "Channel Reader": return new ChannelSource();
@@ -30,7 +32,7 @@ internal sealed partial class MirthChannelConverter
                     PollSeconds = PollSeconds(props, element) ?? 10,
                 };
             default:
-                Manual(element, $"Switchboard has no {transport} source, so the channel was not converted. Sources available: MLLP, HTTP, file, SFTP, FTP, S3, database, channel and JavaScript.");
+                Manual(element, $"Switchboard has no {transport} source, so the channel was not converted. Sources available: MLLP, HTTP, SOAP web service, file, SFTP, FTP, S3, database, channel and JavaScript.");
                 return null;
         }
     }
@@ -72,14 +74,79 @@ internal sealed partial class MirthChannelConverter
             Warn(element, $"The listener had no context path; it is served at /in/{path}.");
         }
         Info(element, $"Switchboard serves HTTP sources on its own port under /in/{path}, not on port {Text(listener, "port")}. Point the senders at the new address.");
-        var auth = props?.Element("pluginProperties")?.Elements().FirstOrDefault(e => e.Name.LocalName.Contains("HttpAuth", StringComparison.Ordinal) && !e.Name.LocalName.Contains("None", StringComparison.Ordinal));
-        if (auth is not null)
-            Manual(element, $"The listener required authentication ({auth.Name.LocalName}). Set apiKey (sent as X-Api-Key) and give the key to the senders.");
+        var (username, password) = ListenerAuthentication(props, element);
+        var status = Text(props, "responseStatusCode") is { Length: > 0 } code ? Template(code, element) : null;
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in HeaderEntries(props?.Element("responseHeaders")))
+            if (!key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) headers[key] = Template(value, element);
         return new HttpSource
         {
             Path = path,
-            ResponseContentType = Text(props, "responseContentType") is { Length: > 0 } ct ? ct : "text/plain",
+            ResponseContentType = Text(props, "responseContentType") is { Length: > 0 } ct ? Template(ct, element) : "text/plain",
+            ResponseStatusCode = status,
+            ResponseHeaders = headers,
+            Username = username,
+            Password = password,
         };
+    }
+
+    /// <summary>A Web Service Listener becomes a SOAP source that reads Mirth's default service (acceptMessage with the
+    /// message in arg0) in Mirth's namespace, so clients built from Mirth's WSDL keep working after the address changes.</summary>
+    private SoapSource WebServiceListener(XElement? props, string element)
+    {
+        var listener = props?.Element("listenerConnectorProperties");
+        var service = Text(props, "serviceName") is { Length: > 0 } s ? s : "Mirth";
+        var path = PathSegment().Replace(service, "-").Trim('-');
+        if (path.Length == 0) path = id;
+        Info(element, $"Mirth served the service at /services/{service} on port {Text(listener, "port")}. Switchboard serves it on its own port at /in/{path}, with the WSDL at /in/{path}?wsdl. Point the clients at the new address.");
+        var className = Text(props, "className") ?? "";
+        if (className.Length > 0 && !className.EndsWith("DefaultAcceptMessage", StringComparison.Ordinal))
+            Manual(element, $"The listener used the custom web service class {className}. Switchboard reads the text of the <arg0> element; set messageElement to the element that carries the message, and operation and namespace to match the clients.");
+        if (Text(props, "soapBinding") is "SOAP11HTTP" or "SOAP12HTTP")
+            Info(element, "Mirth accepted one SOAP version only. Switchboard accepts SOAP 1.1 and 1.2 and answers in the version of the request.");
+
+        // 3.x kept the users in parallel lists on the listener; later versions use the HTTP authentication plugins
+        var (username, password) = ListenerAuthentication(props, element);
+        var users = props?.Element("usernames")?.Elements("string").Select(e => e.Value).ToList() ?? [];
+        if (username is null && users.Count > 0)
+        {
+            var passwords = props?.Element("passwords")?.Elements("string").Select(e => e.Value).ToList() ?? [];
+            username = users[0];
+            password = Secret(passwords.FirstOrDefault() ?? "", "SOURCE", element) ?? "";
+            if (users.Count > 1)
+                Warn(element, $"Mirth accepted {users.Count} users. Switchboard takes one user per source; only '{username}' was kept.");
+        }
+        return new SoapSource
+        {
+            Path = path,
+            MessageElement = "arg0",
+            Operation = "acceptMessage",
+            Namespace = "http://ws.connectors.connect.mirth.com/",
+            Username = username,
+            Password = password,
+        };
+    }
+
+    /// <summary>The Basic credentials of an HTTP authentication plugin, with the password moved to an environment
+    /// variable. Other schemes (digest, JavaScript, OAuth 2.0, custom) are reported for a person to replace.</summary>
+    private (string? Username, string? Password) ListenerAuthentication(XElement? props, string element)
+    {
+        var auth = props?.Element("pluginProperties")?.Elements().FirstOrDefault(e => e.Name.LocalName.Contains("HttpAuth", StringComparison.Ordinal) && !e.Name.LocalName.Contains("None", StringComparison.Ordinal));
+        if (auth is null) return (null, null);
+        if (!auth.Name.LocalName.Contains("BasicHttpAuth", StringComparison.Ordinal))
+        {
+            Manual(element, $"The listener required authentication ({auth.Name.LocalName}). Switchboard checks an API key (X-Api-Key) or Basic credentials; set apiKey, or username and password, and give them to the senders.");
+            return (null, null);
+        }
+        var credentials = HeaderEntries(auth.Element("credentials")).ToList();
+        if (Bool(auth, "useCredentialsVariable") || Bool(auth, "isUseCredentialsVariable") || credentials.Count == 0)
+        {
+            Manual(element, "The listener required Basic authentication with credentials that are not in the export. Set username and password (as ${env:NAME}) on the source.");
+            return (null, null);
+        }
+        if (credentials.Count > 1)
+            Warn(element, $"Mirth accepted {credentials.Count} users. Switchboard takes one user per source; only '{credentials[0].Key}' was kept.");
+        return (credentials[0].Key, Secret(credentials[0].Value, "SOURCE", element) ?? "");
     }
 
     private SourceDefinition? FileReader(XElement? props, string element)
@@ -263,6 +330,7 @@ internal sealed partial class MirthChannelConverter
         {
             "TCP Sender" => TcpSender(props, name, element),
             "HTTP Sender" => HttpSender(props, name, element, suffix),
+            "Web Service Sender" => WebServiceSender(props, name, element, suffix),
             "File Writer" => FileWriter(props, name, element, suffix),
             "Database Writer" => DatabaseWriter(props, name, element, suffix),
             "Channel Writer" => ChannelWriter(props, name, element),
@@ -274,7 +342,7 @@ internal sealed partial class MirthChannelConverter
         {
             // the known connectors that can still be left out (raw TCP, WebDAV, an unsupported database) have said why
             if (transport is not ("TCP Sender" or "File Writer" or "Database Writer" or "Channel Writer"))
-                Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, file, SFTP, FTP, S3, database, e-mail, channel and JavaScript.");
+                Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, SOAP web service, file, SFTP, FTP, S3, database, e-mail, channel and JavaScript.");
             return null;
         }
 
@@ -327,23 +395,91 @@ internal sealed partial class MirthChannelConverter
         if (Bool(props, "useProxyServer")) Warn(element, "The sender used a proxy server. Configure the proxy for the Switchboard process (HTTPS_PROXY).");
         if (props?.Element("parameters")?.HasElements == true)
             Warn(element, "Query parameters were not converted. Add them to the URL.");
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in props?.Element("headers")?.Elements("entry") ?? [])
-        {
-            var key = entry.Elements("string").FirstOrDefault()?.Value;
-            // 3.x stores one string per header, 4.x a list of values
-            var value = entry.Element("list") is { } list ? string.Join(",", list.Elements("string").Select(s => s.Value)) : entry.Elements("string").Skip(1).FirstOrDefault()?.Value;
-            if (key is { Length: > 0 } && value is not null) headers[key] = IsCredentialHeader(key) ? HeaderSecret(key, value, suffix, element) : Template(value, element);
-        }
         return new HttpDestination
         {
             Name = name,
             Url = url,
             Method = (Text(props, "method") ?? "post").ToUpperInvariant(),
             ContentType = Text(props, "contentType") is { Length: > 0 } ct ? ct : "application/hl7-v2",
-            Headers = headers,
+            Headers = RequestHeaders(props, element, suffix),
             TimeoutSeconds = Seconds(props, "socketTimeout") ?? 30,
         };
+    }
+
+    private SoapDestination WebServiceSender(XElement? props, string name, string element, string suffix)
+    {
+        var location = Text(props, "locationURI") is { Length: > 0 } l ? l : null;
+        var wsdl = Text(props, "wsdlUrl") ?? "";
+        string url;
+        if (location is not null)
+        {
+            url = Template(location, element);
+        }
+        else
+        {
+            url = Template(WsdlQuery().Replace(wsdl, ""), element);
+            Warn(element, $"Mirth took the service address from the WSDL at {wsdl}. Switchboard does not read WSDLs; the address is now {url}. Check it against the WSDL's soap:address.");
+        }
+
+        var envelope = Text(props, "envelope") ?? "";
+        string body;
+        if (envelope.Trim().Length == 0)
+        {
+            body = "${messageXml}";
+            Manual(element, "The sender had no envelope (Mirth built it from the WSDL at run time). Write the SOAP body in body, with ${message} where the message goes.");
+        }
+        else
+        {
+            // Mirth inserted the message as it was. Inside CDATA that is still right; elsewhere only XML content stays
+            // well-formed, so other content is inserted escaped
+            body = Cdata().Replace(envelope, c => c.Value.Replace(EncodedData, "${messageXml}", StringComparison.Ordinal))
+                .Replace(EncodedData, _dataType == DataType.Xml ? "${messageXml}" : "${message}", StringComparison.Ordinal);
+            if (Cdata().Matches(body).Any(c => Placeholder().Matches(c.Value).Any(p => p.Value != "${messageXml}")))
+                Warn(element, "The envelope has ${...} values inside CDATA. Switchboard XML-escapes those values, so an & or < would appear escaped; move them out of the CDATA section.");
+            body = Template(body, element);
+        }
+        var version = envelope.Contains(Soap12Namespace, StringComparison.Ordinal) ? SoapVersion.Soap12 : SoapVersion.Soap11;
+
+        if (Bool(props, "useMtom") || props?.Element("attachmentNames")?.HasElements == true)
+            Warn(element, "Mirth sent attachments (MTOM). Switchboard sends the envelope only; the attachments were left out.");
+        if (Bool(props, "useHeadersVariable"))
+            Warn(element, "Mirth took the HTTP headers from a map variable. Switchboard sends the headers listed on the destination; add them there.");
+        if (Bool(props, "oneWay"))
+            Info(element, "The operation is one-way. Switchboard waits for the HTTP reply either way; an empty 202 answer counts as delivered.");
+
+        var authenticate = Bool(props, "useAuthentication");
+        return new SoapDestination
+        {
+            Name = name,
+            Url = url,
+            Version = version,
+            SoapAction = Text(props, "soapAction") is { Length: > 0 } action ? Template(action, element) : null,
+            Body = body,
+            Authentication = authenticate ? SoapAuthentication.Basic : SoapAuthentication.None,
+            Username = authenticate ? Text(props, "username") : null,
+            Password = authenticate ? Secret(Text(props, "password"), suffix, element) : null,
+            Headers = RequestHeaders(props, element, suffix),
+            TimeoutSeconds = Seconds(props, "socketTimeout") ?? 30,
+        };
+    }
+
+    private Dictionary<string, string> RequestHeaders(XElement? props, string element, string suffix)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in HeaderEntries(props?.Element("headers")))
+            headers[key] = IsCredentialHeader(key) ? HeaderSecret(key, value, suffix, element) : Template(value, element);
+        return headers;
+    }
+
+    /// <summary>The entries of a Mirth map of headers or credentials: 3.x stores one string per key, 4.x a list of values.</summary>
+    private static IEnumerable<KeyValuePair<string, string>> HeaderEntries(XElement? map)
+    {
+        foreach (var entry in map?.Elements("entry") ?? [])
+        {
+            var key = entry.Elements("string").FirstOrDefault()?.Value;
+            var value = entry.Element("list") is { } list ? string.Join(",", list.Elements("string").Select(s => s.Value)) : entry.Elements("string").Skip(1).FirstOrDefault()?.Value;
+            if (key is { Length: > 0 } && value is not null) yield return new(key, value);
+        }
     }
 
     private DestinationDefinition? FileWriter(XElement? props, string name, string element, string suffix)
@@ -685,4 +821,14 @@ internal sealed partial class MirthChannelConverter
 
     [GeneratedRegex(@"'?\$\{(?<key>[^}]+)\}'?")]
     private static partial Regex StatementParameter();
+
+    [GeneratedRegex(@"\?wsdl$", RegexOptions.IgnoreCase)]
+    private static partial Regex WsdlQuery();
+
+    [GeneratedRegex(@"<!\[CDATA\[.*?\]\]>", RegexOptions.Singleline)]
+    private static partial Regex Cdata();
+
+    // characters a source path cannot hold
+    [GeneratedRegex(@"[^A-Za-z0-9/_-]+")]
+    private static partial Regex PathSegment();
 }

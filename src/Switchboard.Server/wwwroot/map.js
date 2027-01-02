@@ -1,5 +1,5 @@
 // The channel map: every channel as a card, with a cable wherever one channel feeds another, either through a
-// channel destination or over the network (an MLLP or HTTP destination aimed at another channel's listener here).
+// channel destination or over the network (an MLLP, HTTP or SOAP destination aimed at another channel's listener here).
 import { h } from './dom.js';
 
 const LOCAL = new Set(['127.0.0.1', 'localhost', '0.0.0.0', '::1', '[::1]', '*', '']);
@@ -21,6 +21,8 @@ export function targetOf(destination, channels) {
   if (m && LOCAL.has(m[1])) return channels.find((c) => c.sourceType === 'mllp' && c.source.endsWith(`:${m[2]}`)) ?? null;
   m = /^HTTP \S+ https?:\/\/([^/:]+)(?::\d+)?\/in\/([^?#\s]*)/.exec(e);
   if (m && LOCAL.has(m[1])) return channels.find((c) => c.sourceType === 'http' && c.source === `HTTP /in/${m[2].replace(/\/+$/, '')}`) ?? null;
+  m = /^SOAP https?:\/\/([^/:]+)(?::\d+)?\/in\/([^?#\s]*)/.exec(e);
+  if (m && LOCAL.has(m[1])) return channels.find((c) => c.sourceType === 'soap' && c.source === `SOAP /in/${m[2].replace(/\/+$/, '')}`) ?? null;
   return null;
 }
 
