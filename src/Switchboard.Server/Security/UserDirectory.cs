@@ -31,8 +31,9 @@ public sealed class UserDirectoryException(int status, string message) : Excepti
 /// Two kinds of accounts. Users from <c>Switchboard:Users</c> in the configuration are read-only bootstrap accounts:
 /// they always exist, so a broken <c>users.json</c> can never lock everyone out. Users created in the console or
 /// API live in <c>data/users.json</c>, hashed with <see cref="Passwords"/> and written atomically.
-/// With no users anywhere, an <c>admin</c> is created in <c>users.json</c> with a random password written to
-/// <c>data/initial-admin-password.txt</c> and the log, so a fresh install is never open.
+/// With no users anywhere, an <c>admin</c> is created in <c>users.json</c>, so a fresh install is never open. Its password
+/// is <c>Switchboard:InitialAdminPassword</c> when that is set, otherwise a random one written to
+/// <c>data/initial-admin-password.txt</c> and the log. The file goes away once that admin's password is changed.
 /// </summary>
 public sealed partial class UserDirectory
 {
@@ -44,6 +45,7 @@ public sealed partial class UserDirectory
     private readonly List<UserOptions> _bootstrap;
     private readonly List<StoredUser> _managed;
     private readonly string _file;
+    private readonly string _initialPasswordFile;
     private readonly Lock _lock = new();
     private readonly bool _unreadable;
     private readonly ILogger<UserDirectory> _log;
@@ -54,6 +56,7 @@ public sealed partial class UserDirectory
         var dataDirectory = options.Value.DataDirectory;
         Directory.CreateDirectory(dataDirectory);
         _file = Path.Combine(dataDirectory, "users.json");
+        _initialPasswordFile = Path.Combine(dataDirectory, "initial-admin-password.txt");
         _bootstrap = [.. options.Value.Users.Where(u => u.Username.Length > 0)];
         _managed = [];
         try
@@ -73,14 +76,36 @@ public sealed partial class UserDirectory
             _bootstrap.Add(JsonSerializer.Deserialize<UserOptions>(File.ReadAllText(legacyAdmin))!);
 
         if (_bootstrap.Count > 0 || _managed.Count > 0 || _unreadable) return;
-        var password = Passwords.Generate();
+        var configured = options.Value.InitialAdminPassword;
+        if (!string.IsNullOrEmpty(configured) && configured.Length < MinimumPasswordLength)
+        {
+            log.LogError("Switchboard:InitialAdminPassword is shorter than {Length} characters and is ignored; a random password is generated instead.", MinimumPasswordLength);
+            configured = null;
+        }
+        var password = string.IsNullOrEmpty(configured) ? Passwords.Generate() : configured;
         var now = DateTimeOffset.UtcNow;
         _managed.Add(new StoredUser { Username = "admin", PasswordHash = Passwords.Hash(password), Role = Roles.Admin, Stamp = NewStamp(), CreatedAt = now, UpdatedAt = now });
         Save();
-        var passwordFile = Path.Combine(dataDirectory, "initial-admin-password.txt");
-        File.WriteAllText(passwordFile, $"username: admin\npassword: {password}\n\nSign in, change the password under Your account and delete this file.\n");
+        if (configured is not null)
+        {
+            log.LogWarning("No users configured. Created 'admin' with the password from Switchboard:InitialAdminPassword. Change it after the first sign-in.");
+            return;
+        }
+        File.WriteAllText(_initialPasswordFile, $"username: admin\npassword: {password}\n\nSign in and change the password under Your account. This file is deleted when you do.\n");
         log.LogWarning("No users configured. Created 'admin' with password {Password} (also in {File}). Change it after the first sign-in.",
-            password, Path.GetFullPath(passwordFile));
+            password, Path.GetFullPath(_initialPasswordFile));
+    }
+
+    /// <summary>The generated admin password is still the one in <c>data/initial-admin-password.txt</c>: the sign-in page says where to find it.</summary>
+    public bool InitialPasswordPending => File.Exists(_initialPasswordFile);
+
+    /// <summary>Once the generated admin has a new password, or is gone, the file only holds a stale secret.</summary>
+    private void RetireInitialPassword(string username)
+    {
+        if (!string.Equals(username, "admin", StringComparison.OrdinalIgnoreCase) || !File.Exists(_initialPasswordFile)) return;
+        try { File.Delete(_initialPasswordFile); }
+        catch (IOException ex) { _log.LogWarning(ex, "Could not delete {File}; delete it by hand.", _initialPasswordFile); }
+        catch (UnauthorizedAccessException ex) { _log.LogWarning(ex, "Could not delete {File}; delete it by hand.", _initialPasswordFile); }
     }
 
     public UserAccount? Authenticate(string username, string password)
@@ -162,14 +187,17 @@ public sealed partial class UserDirectory
     {
         RequirePassword(password);
         var hash = Passwords.Hash(password);
+        UserAccount account;
         lock (_lock)
         {
-            return Update(Editable(username), u =>
+            account = Update(Editable(username), u =>
             {
                 u.PasswordHash = hash;
                 u.Stamp = NewStamp();
             });
         }
+        RetireInitialPassword(username);
+        return account;
     }
 
     public UserAccount ChangeOwnPassword(string username, string currentPassword, string newPassword)
@@ -184,11 +212,13 @@ public sealed partial class UserDirectory
             var user = Editable(username);
             // the current password was checked against the hash read above; a reset since then must not be undone
             if (user.PasswordHash != oldHash) throw new UserDirectoryException(409, "Your password was changed meanwhile. Sign in again and retry.");
-            return Update(user, u =>
+            var account = Update(user, u =>
             {
                 u.PasswordHash = hash;
                 u.Stamp = NewStamp();
             });
+            RetireInitialPassword(username);
+            return account;
         }
     }
 
@@ -202,6 +232,7 @@ public sealed partial class UserDirectory
             _managed.RemoveAt(index);
             Save(undo: () => _managed.Insert(index, user));
         }
+        RetireInitialPassword(username);
     }
 
     public static bool IsRole(string? role) => AllRoles.Contains(role);

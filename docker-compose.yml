@@ -1,6 +1,7 @@
 # Switchboard with the sample channels: a simulated HIS and lab feed, an ADT router, a lab results channel,
 # a FHIR patient index and an EMR stand-in. Console at http://localhost:8080.
-# The first admin password is printed in the log:  docker compose logs switchboard | grep password
+# First sign-in: user admin. Set SWITCHBOARD_ADMIN_PASSWORD (12+ characters) before the first start to choose the
+# password; otherwise one is generated, and the sign-in page says where to find it (the log and data/initial-admin-password.txt).
 services:
   switchboard:
     build: .
@@ -15,6 +16,7 @@ services:
       - switchboard-out:/app/out
     environment:
       TZ: Europe/Istanbul
+      Switchboard__InitialAdminPassword: ${SWITCHBOARD_ADMIN_PASSWORD:-}
     restart: unless-stopped
 
 volumes:

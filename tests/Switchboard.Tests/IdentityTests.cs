@@ -301,4 +301,45 @@ public sealed class IdentityTests
         Assert.Equal(HttpStatusCode.NotFound, (await anonymous.GetAsync(OidcIdentity.ChallengePath)).StatusCode);
         await plain.LoginAsync();
     }
+
+    [Fact]
+    public async Task The_sign_in_page_points_at_the_generated_password_until_the_admin_changes_it()
+    {
+        using var app = new SwitchboardApp { ConfigurationUsers = false };
+        var anonymous = app.CreateClient();
+        Assert.True((await anonymous.GetFromJsonAsync<JsonElement>("/api/auth/providers")).GetProperty("firstSignIn").GetBoolean());
+
+        var file = Path.Combine(app.DataDirectory, "initial-admin-password.txt");
+        var text = await File.ReadAllTextAsync(file);
+        var password = text.Split('\n').Single(l => l.StartsWith("password: ", StringComparison.Ordinal))["password: ".Length..];
+        var admin = await app.LoginAsync("admin", password);
+        Assert.True((await anonymous.GetFromJsonAsync<JsonElement>("/api/auth/providers")).GetProperty("firstSignIn").GetBoolean());
+
+        var change = await admin.PostAsJsonAsync("/api/auth/password", new { currentPassword = password, newPassword = "a passphrase only I know" });
+        Assert.Equal(HttpStatusCode.OK, change.StatusCode);
+        Assert.False(File.Exists(file));
+        Assert.False((await anonymous.GetFromJsonAsync<JsonElement>("/api/auth/providers")).GetProperty("firstSignIn").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_configured_initial_admin_password_is_used_and_not_written_to_disk()
+    {
+        using var app = new SwitchboardApp { ConfigurationUsers = false };
+        app.Settings["Switchboard:InitialAdminPassword"] = "chosen before the first start";
+
+        var admin = await app.LoginAsync("admin", "chosen before the first start");
+        Assert.Equal(HttpStatusCode.OK, (await admin.GetAsync("/api/users")).StatusCode);
+        Assert.False(File.Exists(Path.Combine(app.DataDirectory, "initial-admin-password.txt")));
+        Assert.False((await app.CreateClient().GetFromJsonAsync<JsonElement>("/api/auth/providers")).GetProperty("firstSignIn").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_too_short_initial_admin_password_is_ignored_for_a_generated_one()
+    {
+        using var app = new SwitchboardApp { ConfigurationUsers = false };
+        app.Settings["Switchboard:InitialAdminPassword"] = "short";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await LoginResponseAsync(app, "admin", "short")).StatusCode);
+        Assert.True(File.Exists(Path.Combine(app.DataDirectory, "initial-admin-password.txt")));
+    }
 }

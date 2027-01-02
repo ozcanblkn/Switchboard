@@ -19,7 +19,7 @@ Switchboard has to answer two questions an auditor will ask about any system tha
 
 Passwords of both kinds are PBKDF2-SHA256 hashes (210,000 iterations, a salt per password). `users.json` is written to a temporary file and moved over the old one, so a crash never leaves half a user list. Back it up with `messages.db` and `audit.db`.
 
-When there are no users anywhere, the first start creates a stored `admin` with a random password, prints it in the log and writes it to `data/initial-admin-password.txt`. Sign in, change the password under **Your account** (or create your own admin and delete `admin`), then delete the file. Installs from before stored users kept their generated admin in `data/initial-admin.json`; it keeps working as a configuration user.
+When there are no users anywhere, the first start creates a stored `admin`. Its password is `Switchboard:InitialAdminPassword` when that is set (12 characters or more; `Switchboard__InitialAdminPassword` as an environment variable, `SWITCHBOARD_ADMIN_PASSWORD` in the Compose file). Otherwise it is random, printed in the log and written to `data/initial-admin-password.txt`, and the sign-in page tells visitors where to look (never the password itself) while that file exists. Sign in and change the password under **Your account**, or create your own admin and delete `admin`: either removes the file. Installs from before stored users kept their generated admin in `data/initial-admin.json`; it keeps working as a configuration user.
 
 ### Roles
 

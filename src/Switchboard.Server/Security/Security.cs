@@ -19,6 +19,10 @@ public sealed class SwitchboardOptions
 
     public List<UserOptions> Users { get; set; } = [];
 
+    /// <summary>Password for the admin created on a fresh install, instead of a random one. At least 12 characters.
+    /// Used only while no user exists anywhere; change it after the first sign-in.</summary>
+    public string? InitialAdminPassword { get; set; }
+
     /// <summary>Keys for automation (CI deploying channels, monitoring). Send as X-Api-Key.</summary>
     public List<ApiKeyOptions> ApiKeys { get; set; } = [];
 

@@ -58,6 +58,17 @@ export async function signInOptions(form, error) {
   }
   let providers;
   try { providers = await (await fetch('/api/auth/providers')).json(); } catch { return; }
+  if (providers.firstSignIn && providers.localLogin) {
+    const user = form.querySelector('input[name="username"]');
+    if (user && !user.value) user.value = 'admin';
+    form.querySelector('input[name="password"]')?.focus();
+    form.insertBefore(h('div', { class: 'first-signin', role: 'note' },
+      h('strong', {}, 'First sign-in'),
+      h('span', {}, 'Sign in as admin. The password was generated when the server first started: it is in ',
+        h('code', {}, 'data/initial-admin-password.txt'), ' and in the server log (',
+        h('code', {}, 'docker compose logs switchboard'), '). Change it under Your account after you sign in; the file is deleted then.')),
+    form.querySelector('label.field'));
+  }
   if (!providers.oidc) return;
   const sso = h('a', { class: 'btn sso', href: providers.oidc.url }, `Sign in with ${providers.oidc.displayName}`);
   if (providers.localLogin) {

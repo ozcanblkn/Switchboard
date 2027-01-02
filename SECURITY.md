@@ -15,7 +15,7 @@ Only the latest minor release receives security fixes.
 Switchboard moves patient data. When you deploy it:
 
 - Put the console and API behind TLS (a reverse proxy or the Kestrel HTTPS endpoint). MLLP has no encryption of its own; keep it on trusted networks or tunnel it.
-- Change the generated admin password (or configure `Switchboard:Users`) and delete `data/initial-admin-password.txt` after the first start. Prefer single sign-on for staff accounts, and keep one configured admin as a break-glass account.
+- Change the generated admin password after the first start (that also deletes `data/initial-admin-password.txt`), or set `Switchboard:Users` or `Switchboard:InitialAdminPassword` before it. Prefer single sign-on for staff accounts, and keep one configured admin as a break-glass account.
 - Keep `data/audit.db` for as long as your accountability rules require (`Switchboard:AuditRetentionDays`), and copy it off the server if the trail must survive the server.
 - Give API keys the lowest role that works, and at least 32 random characters.
 - Use `${env:NAME}` for credentials in channel files; never commit them.

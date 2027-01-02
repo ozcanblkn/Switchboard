@@ -18,9 +18,11 @@ public static class UserEndpoints
         var auth = app.MapGroup("/api/auth");
 
         // What the sign-in page offers. Public: the page needs it before anyone has signed in.
-        auth.MapGet("/providers", (IOptions<SwitchboardOptions> options) => Results.Ok(new
+        auth.MapGet("/providers", (IOptions<SwitchboardOptions> options, UserDirectory users) => Results.Ok(new
         {
             localLogin = options.Value.LocalLoginAllowed(),
+            // only that a generated password is waiting, never the password: the page points at the file and the log
+            firstSignIn = users.InitialPasswordPending,
             oidc = options.Value.Oidc.Enabled ? new { displayName = options.Value.Oidc.DisplayName, url = OidcIdentity.ChallengePath } : null,
         })).AllowAnonymous();
 
