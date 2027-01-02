@@ -45,8 +45,10 @@ function sourceCell(c) {
   const label = SOURCE_LABELS[c.sourceType] ?? c.sourceType;
   const rest = c.source.startsWith(`${label} `) ? c.source.slice(label.length).trim() : c.source === label ? '' : c.source;
   const live = c.state === 'started' || c.state === 'paused' ? connectionStatus(c.sourceConnection) : null;
-  return h('td', { class: 'c-source' }, h('span', { class: 'cell-main' }, label, live ? ' ' : null, live),
-    h('span', { class: 'cell-sub mono', title: c.source }, rest || DATA_TYPE_LABELS[c.dataType] || c.dataType));
+  // the state gets a line of its own: beside the label, "Connected (2 connections)" pushed the table wider than the page
+  return h('td', { class: 'c-source' }, h('span', { class: 'cell-main' }, label),
+    h('span', { class: 'cell-sub mono', title: c.source }, rest || DATA_TYPE_LABELS[c.dataType] || c.dataType),
+    live ? h('span', { class: 'cell-sub' }, live) : null);
 }
 
 const count = (value, cls = '', href = null, title = null) => {
