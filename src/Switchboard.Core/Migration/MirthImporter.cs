@@ -54,9 +54,35 @@ public static partial class MirthImporter
         var configKeys = configuration.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
         var converted = channels.Select((c, i) => new MirthChannelConverter(c, ids[i], idsByMirthId, configKeys).Convert()).ToList();
         converted = WithDependencies(doc, converted, idsByMirthId);
+        converted = WithGroups(doc, converted);
         var templates = TemplatesOf(doc, findings);
         var alerts = AlertsOf(doc, idsByMirthId, findings);
         return new MirthImportResult { Channels = converted, Findings = findings, Configuration = configuration, GlobalScripts = globalScripts, Templates = templates, Alerts = alerts };
+    }
+
+    /// <summary>
+    /// Channel groups become the <c>group</c> field, the console's folders. A group export holds its channels whole and a
+    /// server export lists members by id; both carry the ids under <c>channelGroup/channels/channel/id</c>. Mirth's
+    /// default group is where ungrouped channels live, so it maps to no group.
+    /// </summary>
+    private static List<ImportedChannel> WithGroups(XDocument doc, List<ImportedChannel> channels)
+    {
+        var groupByMirthId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in doc.Descendants("channelGroup"))
+        {
+            var name = ((string?)group.Element("name"))?.Trim();
+            var id = ((string?)group.Element("id"))?.Trim();
+            if (string.IsNullOrEmpty(name) || id == "Default Group" || name == "[Default Group]") continue;
+            // the channel definition allows 64 characters without control characters
+            name = new string([.. name.Where(ch => !char.IsControl(ch))]);
+            if (name.Length > 64) name = name[..64].TrimEnd();
+            foreach (var member in group.Element("channels")?.Elements("channel") ?? [])
+                if (((string?)member.Element("id"))?.Trim() is { Length: > 0 } channelId) groupByMirthId.TryAdd(channelId, name);
+        }
+        if (groupByMirthId.Count == 0) return channels;
+        return [.. channels.Select(c => c.Definition is not null && groupByMirthId.TryGetValue(c.MirthId, out var g)
+            ? c with { Definition = c.Definition with { Group = g } }
+            : c)];
     }
 
     /// <summary>A server export lists channel dependencies as pairs of Mirth ids. A dependency on a channel that is not

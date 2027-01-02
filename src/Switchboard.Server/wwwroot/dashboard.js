@@ -78,6 +78,40 @@ function channelRow(c, s) {
     h('td', { class: 'c-actions' }, actions));
 }
 
+// Folded groups are remembered per browser, so a long list stays the way the operator left it.
+const FOLDED_KEY = 'switchboard.foldedGroups';
+const folded = () => { try { return new Set(JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '[]')); } catch { return new Set(); } };
+function toggleFolded(name) {
+  const set = folded();
+  if (!set.delete(name)) set.add(name);
+  localStorage.setItem(FOLDED_KEY, JSON.stringify([...set]));
+}
+
+/**
+ * Channel rows under one collapsible heading per group (the channel's "group" field), groups in name order and
+ * ungrouped channels last. Without any group the list stays flat. While searching every group is open, so a match
+ * is never hidden in a folded one.
+ */
+function groupedRows(rows, searching, redraw) {
+  if (!rows.some(({ channel: c }) => c.group)) return rows.map(({ channel: c, stats: s }) => channelRow(c, s));
+  const names = [...new Set(rows.map(({ channel: c }) => c.group ?? ''))]
+    .sort((a, b) => (a === '') - (b === '') || a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  const closed = folded();
+  return names.map((name) => {
+    const members = rows.filter(({ channel: c }) => (c.group ?? '') === name);
+    const open = searching || !closed.has(name);
+    const errors = members.reduce((n, { stats: s }) => n + (s.errored ?? 0), 0);
+    const running = members.filter(({ channel: c }) => c.state === 'started').length;
+    const head = h('tr', { class: 'group-row' }, h('td', { colspan: 10 },
+      h('button', { type: 'button', class: 'group-toggle', 'aria-expanded': String(open), disabled: searching || null,
+        onclick: () => { toggleFolded(name); redraw(); } },
+        icon(open ? 'down' : 'chevron'), h('span', { class: 'group-name' }, name || 'Ungrouped'),
+        h('span', { class: 'group-meta' }, `${members.length} channel${members.length === 1 ? '' : 's'}, ${running} running`),
+        errors ? h('span', { class: 'group-meta errored' }, `${num(errors)} error${errors === 1 ? '' : 's'}`) : null)));
+    return [head, open ? members.map(({ channel: c, stats: s }) => channelRow(c, s)) : null];
+  });
+}
+
 export async function dashboardView(main) {
   const summary = h('p');
   const problems = h('div');
@@ -108,8 +142,8 @@ export async function dashboardView(main) {
       return;
     }
     const q = (state.channelFilter ?? '').trim().toLowerCase();
-    const rows = data.channels.filter(({ channel: c }) => !q || [c.name, c.id, c.description, ...(c.tags ?? [])].some((t) => t?.toLowerCase().includes(q)));
-    fill(body, rows.length ? rows.map(({ channel: c, stats: s }) => channelRow(c, s))
+    const rows = data.channels.filter(({ channel: c }) => !q || [c.name, c.id, c.description, c.group, ...(c.tags ?? [])].some((t) => t?.toLowerCase().includes(q)));
+    fill(body, rows.length ? groupedRows(rows, !!q, draw)
       : h('tr', {}, h('td', { colspan: 10, class: 'empty-row' }, `No channel matches "${search.value.trim()}".`)));
     if (!body.isConnected) fill(tableBox, h('table', { class: 'table channels-table' },
       h('thead', {}, h('tr', {},

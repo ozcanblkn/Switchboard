@@ -521,12 +521,15 @@ function control(obj, given, ctx, changed, base = '') {
   } else {
     input = h('input', { type: kind === 'secret' ? 'password' : 'text', id, value: value ?? '', placeholder: spec.placeholder ?? '', required: spec.required || null, readonly: spec.readonly || null,
       autocomplete: kind === 'secret' ? 'new-password' : 'off', spellcheck: 'false', oninput: () => write(input.value) });
+    // values already in use elsewhere (channel groups), offered without restricting what can be typed
+    if (spec.suggestions?.length) input.setAttribute('list', `${id}-list`);
   }
   if (described) input.setAttribute('aria-describedby', described);
   const wide = spec.wide || kind === 'code';
   return h('div', { class: 'field' + (wide ? ' wide' : ''), 'data-path': path },
     h('label', { for: id, class: 'label' }, spec.label, spec.required ? h('span', { class: 'req', title: 'Required' }, ' *') : null),
     spec.prefix ? h('div', { class: 'prefixed' }, h('span', {}, spec.prefix), input) : input,
+    spec.suggestions?.length && kind === 'text' ? h('datalist', { id: `${id}-list` }, spec.suggestions.map((v) => h('option', { value: v }))) : null,
     hint);
 }
 
@@ -843,6 +846,8 @@ function summary(model, ctx, changed, redraw) {
         { key: 'name', label: 'Name', required: true },
         { key: 'id', label: 'Id', required: true, readonly: !ctx.isNew, hint: ctx.isNew ? 'Lower-case letters, digits and dashes. It becomes the file name.' : 'The file name. Clone the channel to change it.' },
         { key: 'description', label: 'Description', wide: true },
+        { key: 'group', label: 'Group', placeholder: 'Laboratory', hint: 'The folder the channel list shows it in. A channel has one group; tags are for alert rules.',
+          suggestions: [...new Set((ctx.channels ?? []).map((c) => c.group).filter(Boolean))].sort() },
       ], ctx, changed),
       h('div', { class: 'form-grid' }, listField(model, 'tags', 'Tags', 'adt, lab', 'Alert rules can target tags.', changed)),
       grid(model, [{ key: 'enabled', label: 'Enabled: deploy this channel', kind: 'bool', default: true }], ctx, changed)),

@@ -12,7 +12,11 @@ public sealed record DestinationStatus(string Name, string Type, string Endpoint
 
 public sealed record ChannelStatus(string Id, string Name, string? Description, IReadOnlyList<string> Tags, bool Enabled, ChannelState State,
     string? LastError, string DataType, string SourceType, string Source, DateTimeOffset? StartedAt, IReadOnlyList<DestinationStatus> Destinations,
-    ConnectorStatus? SourceConnection = null);
+    ConnectorStatus? SourceConnection = null)
+{
+    /// <summary>The console folder the channel is listed under; null when ungrouped.</summary>
+    public string? Group { get; init; }
+}
 
 public sealed record TestStage(string Name, bool Accepted, string? FilterReason, string? Output, string? Error);
 
@@ -299,7 +303,7 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
                 runtime is { Disabled: false } ? runtime.Activity.Snapshot(depth) : null));
         }
         return new ChannelStatus(d.Id, d.Name, d.Description, d.Tags, d.Enabled, c.State, c.LastError, d.DataType.ToString().ToLowerInvariant(),
-            TypeName(d.Source), c.SourceEndpoint, c.StartedAt, destinations, c.SourceActivity.Snapshot());
+            TypeName(d.Source), c.SourceEndpoint, c.StartedAt, destinations, c.SourceActivity.Snapshot()) { Group = d.Group };
     }
 
     public static string TypeName(object connector) =>

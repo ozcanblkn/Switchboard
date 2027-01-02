@@ -15,6 +15,10 @@ public sealed record ChannelDefinition
     public bool Enabled { get; init; } = true;
     public IReadOnlyList<string> Tags { get; init; } = [];
 
+    /// <summary>The folder the console lists the channel under (Mirth's channel group). Unlike tags, a channel is in at
+    /// most one group, and the engine does nothing with it.</summary>
+    public string? Group { get; init; }
+
     /// <summary>How inbound content is parsed: hl7v2, json, xml, raw, delimited, x12 or dicom.</summary>
     public DataType DataType { get; init; } = DataType.Hl7v2;
 

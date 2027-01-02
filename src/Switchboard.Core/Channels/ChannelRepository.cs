@@ -233,6 +233,8 @@ public static partial class ChannelValidator
 
         if (!IsValidId(c.Id)) errors.Add("id: use 1–64 lower-case letters, digits and dashes, starting with a letter or digit.");
         if (string.IsNullOrWhiteSpace(c.Name)) errors.Add("name is required.");
+        if (c.Group is { } group && (group.Length == 0 || group != group.Trim() || group.Length > 64 || group.Any(char.IsControl)))
+            errors.Add("group: use 1–64 characters without leading or trailing spaces or control characters, or leave it out.");
         CheckDependencies(c, rest, errors);
 
         switch (c.Source)
