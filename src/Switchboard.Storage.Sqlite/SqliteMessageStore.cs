@@ -39,6 +39,17 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         await using var c = await OpenAsync(ct).ConfigureAwait(false);
         await MigrateAsync(c, ct).ConfigureAwait(false);
         await InstallSearchTriggersAsync(c, ct).ConfigureAwait(false);
+        // Statistics baselines: a reset records the last message id at the time, and current counts cover the messages
+        // after it. destination '' is the whole channel. Created on every start, so existing stores gain it too.
+        await ExecAsync(c, """
+            CREATE TABLE IF NOT EXISTS statistics_resets (
+                channel_id  TEXT    NOT NULL,
+                destination TEXT    NOT NULL,
+                after_id    INTEGER NOT NULL,
+                reset_at    INTEGER NOT NULL,
+                PRIMARY KEY (channel_id, destination)
+            );
+            """, ct).ConfigureAwait(false);
     }
 
     private static async Task MigrateAsync(SqliteConnection c, CancellationToken ct)
@@ -452,13 +463,24 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         var stats = new Dictionary<string, ChannelStatistics>(StringComparer.Ordinal);
         await using (var cmd = c.CreateCommand())
         {
+            // one pass gives both: the lifetime totals and the counts after the channel's reset baseline (0 when none)
             cmd.CommandText = """
-                SELECT channel_id, COUNT(*), SUM(status = 'Filtered'), SUM(status = 'Sent'), SUM(status = 'Error'), MAX(received_at)
-                FROM messages GROUP BY channel_id;
+                SELECT m.channel_id, COUNT(*), SUM(m.status = 'Filtered'), SUM(m.status = 'Sent'), SUM(m.status = 'Error'), MAX(m.received_at),
+                       SUM(m.id > COALESCE(b.after_id, 0)),
+                       SUM(m.id > COALESCE(b.after_id, 0) AND m.status = 'Filtered'),
+                       SUM(m.id > COALESCE(b.after_id, 0) AND m.status = 'Sent'),
+                       SUM(m.id > COALESCE(b.after_id, 0) AND m.status = 'Error'),
+                       MAX(b.reset_at)
+                FROM messages m LEFT JOIN statistics_resets b ON b.channel_id = m.channel_id AND b.destination = ''
+                GROUP BY m.channel_id;
                 """;
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false))
-                stats[r.GetString(0)] = new ChannelStatistics(r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), 0, r.GetInt64(4), FromMs(r.GetInt64(5)));
+                stats[r.GetString(0)] = new ChannelStatistics(r.GetInt64(6), r.GetInt64(7), r.GetInt64(8), 0, r.GetInt64(9), FromMs(r.GetInt64(5)))
+                {
+                    ResetAt = r.IsDBNull(10) ? null : FromMs(r.GetInt64(10)),
+                    Lifetime = new StatisticsTotals(r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4)),
+                };
         }
         await using (var cmd = c.CreateCommand())
         {
@@ -474,17 +496,62 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
     {
         await using var c = await OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = c.CreateCommand();
+        // A destination's own baseline only exists when it is newer than the channel's (a channel reset deletes them),
+        // so it wins when present. Queued stays the live depth.
         cmd.CommandText = """
-            SELECT name, SUM(status = 'Sent'), SUM(status = 'Filtered'), SUM(status = 'Queued'), SUM(status = 'Error')
-            FROM destinations WHERE channel_id = $c GROUP BY name;
+            SELECT d.name, SUM(d.status = 'Sent'), SUM(d.status = 'Filtered'), SUM(d.status = 'Queued'), SUM(d.status = 'Error'),
+                   SUM(d.message_id > COALESCE(o.after_id, b.after_id, 0) AND d.status = 'Sent'),
+                   SUM(d.message_id > COALESCE(o.after_id, b.after_id, 0) AND d.status = 'Filtered'),
+                   SUM(d.message_id > COALESCE(o.after_id, b.after_id, 0) AND d.status = 'Error'),
+                   MAX(COALESCE(o.reset_at, b.reset_at))
+            FROM destinations d
+            LEFT JOIN statistics_resets b ON b.channel_id = d.channel_id AND b.destination = ''
+            LEFT JOIN statistics_resets o ON o.channel_id = d.channel_id AND o.destination = d.name
+            WHERE d.channel_id = $c GROUP BY d.name;
             """;
         cmd.Parameters.AddWithValue("$c", channelId);
         var result = new Dictionary<string, DestinationStatistics>(StringComparer.Ordinal);
         await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
-            result[r.GetString(0)] = new DestinationStatistics(r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4));
+            result[r.GetString(0)] = new DestinationStatistics(r.GetInt64(5), r.GetInt64(6), r.GetInt64(3), r.GetInt64(7))
+            {
+                ResetAt = r.IsDBNull(8) ? null : FromMs(r.GetInt64(8)),
+                Lifetime = new DestinationTotals(r.GetInt64(1), r.GetInt64(2), r.GetInt64(4)),
+            };
         return result;
     }
+
+    public Task ResetStatisticsAsync(string? channelId, string? destination, DateTimeOffset at, CancellationToken ct) => WriteAsync(async c =>
+    {
+        // Inside the write lock, so no message can be stored between reading the last id and recording it.
+        await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using (var cmd = c.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.Parameters.AddWithValue("$at", at.ToUnixTimeMilliseconds());
+            cmd.Parameters.AddWithValue("$c", (object?)channelId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$d", destination ?? "");
+            const string last = "(SELECT COALESCE(MAX(id), 0) FROM messages)";
+            const string upsert = "ON CONFLICT (channel_id, destination) DO UPDATE SET after_id = excluded.after_id, reset_at = excluded.reset_at";
+            cmd.CommandText = channelId is null
+                // every channel: one channel-wide baseline each, and destination baselines go as they are now older
+                ? $"""
+                   INSERT INTO statistics_resets (channel_id, destination, after_id, reset_at)
+                   SELECT channel_id, '', {last}, $at FROM (SELECT DISTINCT channel_id FROM messages UNION SELECT channel_id FROM statistics_resets) WHERE true
+                   {upsert};
+                   DELETE FROM statistics_resets WHERE destination <> '';
+                   """
+                : destination is null
+                    ? $"""
+                       INSERT INTO statistics_resets (channel_id, destination, after_id, reset_at) VALUES ($c, '', {last}, $at) {upsert};
+                       DELETE FROM statistics_resets WHERE channel_id = $c AND destination <> '';
+                       """
+                    : $"INSERT INTO statistics_resets (channel_id, destination, after_id, reset_at) VALUES ($c, $d, {last}, $at) {upsert};";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return 0;
+    }, ct);
 
     public async Task<IReadOnlyList<ThroughputBucket>> ThroughputAsync(string? channelId, DateTimeOffset since, TimeSpan bucket, CancellationToken ct)
     {

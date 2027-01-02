@@ -98,6 +98,9 @@ public static class Endpoints
                     sent = stats.Total(s => s.Sent),
                     queued = stats.Total(s => s.Queued),
                     errored = stats.Total(s => s.Errored),
+                    // what the counts above would be without resets, for the hover text
+                    lifetime = new StatisticsTotals(stats.Total(s => s.Lifetime.Received), stats.Total(s => s.Lifetime.Filtered),
+                        stats.Total(s => s.Lifetime.Sent), stats.Total(s => s.Lifetime.Errored)),
                 },
                 problems = config.ChannelErrors.Select(e => new { e.File, e.Error })
                     .Concat(config.TemplateErrors.Select(e => new { File = $"templates/{e.Key}.js", Error = e.Value }))
@@ -212,6 +215,29 @@ public static class Endpoints
             if (destination is null) return Results.NotFound();
             destination.Nudge();
             return Results.Accepted();
+        }).RequireAuthorization(Roles.CanOperate);
+
+        // Mirth's "Clear statistics": current counts start from zero, lifetime totals and the messages stay.
+        api.MapPost("/channels/{id}/statistics/reset", async (string id, string? destination, ChannelEngine engine, ChannelRepository repo, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            var runtime = engine.Find(id);
+            if (runtime is null && repo.LoadText(id) is null) return Results.NotFound();
+            if (destination is not null && runtime?.Definition.Destinations.Any(d => d.Name == destination) != true)
+                return Results.Problem($"Channel {id} has no deployed destination named {destination}.", statusCode: 404);
+            var at = DateTimeOffset.UtcNow;
+            await engine.Store.ResetStatisticsAsync(id, destination, at, ct);
+            await engine.Store.AddEventAsync("info", id, destination is null
+                ? $"{user.Identity?.Name} reset the statistics of the channel and its destinations"
+                : $"{user.Identity?.Name} reset the statistics of {destination}", ct);
+            return Results.Ok(new { resetAt = at });
+        }).RequireAuthorization(Roles.CanOperate);
+
+        api.MapPost("/statistics/reset", async (ChannelEngine engine, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            var at = DateTimeOffset.UtcNow;
+            await engine.Store.ResetStatisticsAsync(null, null, at, ct);
+            await engine.Store.AddEventAsync("info", null, $"{user.Identity?.Name} reset the statistics of every channel", ct);
+            return Results.Ok(new { resetAt = at });
         }).RequireAuthorization(Roles.CanOperate);
 
         // the channel form's connection check for a DICOM peer; admin only, because it opens a connection to any host

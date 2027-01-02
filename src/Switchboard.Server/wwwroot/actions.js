@@ -1,7 +1,7 @@
-// Channel actions shared by the channel list and the channel page: start, pause, stop, send a message, reprocess.
+// Channel actions shared by the channel list and the channel page: start, pause, stop, send a message, reprocess, reset statistics.
 import { h, fill } from './dom.js';
 import { contentView } from './hl7view.js';
-import { api, toast, hooks, statusChip, dialog, button, sampleFor } from './ui.js';
+import { api, toast, hooks, statusChip, dialog, button, sampleFor, num, time } from './ui.js';
 
 const DONE = { start: 'started', pause: 'paused', stop: 'stopped' };
 
@@ -64,4 +64,53 @@ export function reprocessDialog(title, url, names, done) {
     h('label', { class: 'check' }, overwrite, 'Overwrite the original instead of creating a new message'),
     h('p', { class: 'hint' }, 'Overwriting keeps the message id and replaces its results; destinations left unticked keep what they recorded. A message with queued deliveries cannot be overwritten.'),
   ], [button('Cancel', () => close()), go]);
+}
+
+/** Hover text for a count shown since the last reset: the lifetime total, when it differs. */
+export const lifetimeTitle = (current, lifetime) => lifetime != null && lifetime !== current ? `Lifetime: ${num(lifetime)}` : null;
+
+/** "Counting since 2 Jan, 10:04:11" under a channel's counts, with what the lifetime totals are. */
+export function resetNote(s) {
+  if (!s?.resetAt) return null;
+  const l = s.lifetime;
+  return h('p', { class: 'hint stat-note' }, `Counting since ${time(s.resetAt)}, when the statistics were reset. Lifetime: `,
+    `${num(l.received)} received, ${num(l.sent)} sent, ${num(l.filtered)} filtered, ${num(l.errored)} errors.`);
+}
+
+async function postReset(url, done, after) {
+  try {
+    await api(url, { method: 'POST' });
+    toast(done);
+    after();
+  } catch (e) { toast(e.message, true); }
+}
+
+/** The channel row's quick reset: the whole channel, after a confirmation. */
+export function resetChannelStatistics(c, after = () => hooks.render()) {
+  if (!confirm(`Reset the statistics of ${c.name} and its destinations? Counts start again from zero. Lifetime totals and stored messages are kept.`)) return;
+  postReset(`/api/channels/${encodeURIComponent(c.id)}/statistics/reset`, `Statistics of ${c.name} reset`, after);
+}
+
+/** The channel page's reset: the whole channel or one destination. */
+export function resetStatisticsDialog(c, after = () => hooks.render()) {
+  const choice = (value, label, checked = false) => {
+    const input = h('input', { type: 'radio', name: 'reset-scope', value, checked });
+    return { input, label: h('label', { class: 'check' }, input, label) };
+  };
+  const options = [choice('', 'The whole channel and its destinations', true), ...c.destinations.map((d) => choice(d.name, `Only ${d.name}`))];
+  const reset = button('Reset', () => {
+    const scope = options.find((o) => o.input.checked)?.input.value ?? '';
+    close();
+    postReset(`/api/channels/${encodeURIComponent(c.id)}/statistics/reset${scope ? `?destination=${encodeURIComponent(scope)}` : ''}`,
+      scope ? `Statistics of ${scope} reset` : `Statistics of ${c.name} reset`, after);
+  }, { kind: 'danger', glyph: 'retry' });
+  const { close } = dialog(`Reset statistics of ${c.name}`, [
+    h('p', { class: 'muted' }, 'Received, sent, filtered and error counts start again from zero. Queued counts are the live queue and stay. Lifetime totals and stored messages are kept.'),
+    h('fieldset', { class: 'check-group stacked' }, h('legend', { class: 'label' }, 'Reset'), options.map((o) => o.label)),
+  ], [button('Cancel', () => close()), reset]);
+}
+
+export function resetAllStatistics(after = () => hooks.render()) {
+  if (!confirm('Reset the statistics of every channel and destination? Counts start again from zero. Lifetime totals and stored messages are kept.')) return;
+  postReset('/api/statistics/reset', 'Statistics of every channel reset', after);
 }

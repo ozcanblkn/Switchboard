@@ -5,7 +5,7 @@ import { throughputChart } from './charts.js';
 import { channelMap } from './map.js';
 import { mirthImportDialog } from './mirth.js';
 import { state, api, toast, go, hooks, can, num, ago, every, pageHead, sectionHead, menu, empty, stateBadge, connectionStatus, SOURCE_LABELS, DATA_TYPE_LABELS } from './ui.js';
-import { stateItems, sendDialog } from './actions.js';
+import { stateItems, sendDialog, lifetimeTitle, resetChannelStatistics, resetAllStatistics } from './actions.js';
 
 /** Picks a file and imports it as a channel or a configuration bundle, asking before it replaces channels. */
 function importConfig() {
@@ -49,9 +49,9 @@ function sourceCell(c) {
     h('span', { class: 'cell-sub mono', title: c.source }, rest || DATA_TYPE_LABELS[c.dataType] || c.dataType));
 }
 
-const count = (value, cls = '', href = null) => {
+const count = (value, cls = '', href = null, title = null) => {
   const text = num(value);
-  return h('td', { class: `n${value ? ` ${cls}` : ' zero'}` }, href && value ? h('a', { href, title: 'Show these messages', onclick: (e) => e.stopPropagation() }, text) : text);
+  return h('td', { class: `n${value ? ` ${cls}` : ' zero'}`, title }, href && value ? h('a', { href, title: 'Show these messages', onclick: (e) => e.stopPropagation() }, text) : text);
 };
 
 function channelRow(c, s) {
@@ -61,6 +61,8 @@ function channelRow(c, s) {
     ...stateItems(c),
     { label: 'Send a message', glyph: 'send', onclick: () => sendDialog(c) },
     { label: 'View messages', glyph: 'messages', href: `#/messages?channel=${c.id}` },
+    'sep',
+    { label: 'Reset statistics', hint: 'Counts start again from zero', glyph: 'retry', onclick: () => resetChannelStatistics(c) },
   ], { label: `Actions for ${c.name}` }) : null;
   return h('tr', { class: 'clickable', onclick: (e) => { if (!e.target.closest('button, a, .menu')) open(); } },
     h('td', { class: 'c-state' }, stateBadge(c.state)),
@@ -69,8 +71,9 @@ function channelRow(c, s) {
       c.state === 'failed' && c.lastError ? h('span', { class: 'cell-sub error-text', title: c.lastError }, c.lastError)
         : c.description ? h('span', { class: 'cell-sub', title: c.description }, c.description) : null),
     sourceCell(c),
-    count(s.received), count(s.sent), count(s.filtered, 'filtered'), count(s.queued, 'queued'),
-    count(s.errored, 'errored', `#/messages?channel=${c.id}&status=error`),
+    count(s.received, '', null, lifetimeTitle(s.received, s.lifetime?.received)), count(s.sent, '', null, lifetimeTitle(s.sent, s.lifetime?.sent)),
+    count(s.filtered, 'filtered', null, lifetimeTitle(s.filtered, s.lifetime?.filtered)), count(s.queued, 'queued'),
+    count(s.errored, 'errored', `#/messages?channel=${c.id}&status=error`, lifetimeTitle(s.errored, s.lifetime?.errored)),
     h('td', { class: 'c-last muted nowrap' }, ago(s.lastMessageAt)),
     h('td', { class: 'c-actions' }, actions));
 }
@@ -85,7 +88,12 @@ export async function dashboardView(main) {
   const tableBox = h('div', { class: 'table-card' });
   const chart = h('div');
   main.append(
-    pageHead('Channels', summary, can('admin') ? [configMenu(), h('a', { class: 'btn primary', href: '#/new' }, icon('plus'), 'New channel')] : []),
+    pageHead('Channels', summary, [
+      can('operate') ? menu(null, [
+        { label: 'Reset all statistics', hint: 'Counts of every channel start again from zero', glyph: 'retry', danger: true, onclick: () => resetAllStatistics() },
+      ], { label: 'More actions for the channel list', kind: '' }) : null,
+      can('admin') ? configMenu() : null,
+      can('admin') ? h('a', { class: 'btn primary', href: '#/new' }, icon('plus'), 'New channel') : null]),
     problems, stats,
     h('div', { class: 'toolbar' }, h('div', { class: 'search-box' }, icon('search'), search)),
     tableBox,
@@ -115,16 +123,18 @@ export async function dashboardView(main) {
     data = await api('/api/dashboard');
     state.dashboard = data;
     const t = data.totals;
-    const stat = (label, value, cls, href) => h(href && value ? 'a' : 'div', { class: `stat ${cls}${value ? '' : ' zero'}`, role: 'listitem', href: href && value ? href : null },
+    const stat = (label, value, cls, href, title = null) => h(href && value ? 'a' : 'div', { class: `stat ${cls}${value ? '' : ' zero'}`, role: 'listitem', href: href && value ? href : null, title },
       h('span', { class: 'stat-label' }, label), h('span', { class: 'stat-value' }, num(value)));
-    fill(stats, stat('Received', t.received, 'received'), stat('Sent', t.sent, 'sent'), stat('Filtered', t.filtered, 'filtered'),
-      stat('Queued', t.queued, 'queued'), stat('Errors', t.errored, 'errored', '#/messages?status=error'));
+    const l = t.lifetime ?? {};
+    fill(stats, stat('Received', t.received, 'received', null, lifetimeTitle(t.received, l.received)), stat('Sent', t.sent, 'sent', null, lifetimeTitle(t.sent, l.sent)),
+      stat('Filtered', t.filtered, 'filtered', null, lifetimeTitle(t.filtered, l.filtered)),
+      stat('Queued', t.queued, 'queued'), stat('Errors', t.errored, 'errored', '#/messages?status=error', lifetimeTitle(t.errored, l.errored)));
     fill(problems, data.problems.length ? h('div', { class: 'banner error', role: 'alert' }, icon('warn'), h('div', {},
       h('strong', {}, `${data.problems.length} configuration file${data.problems.length > 1 ? 's' : ''} could not be deployed`),
       h('ul', {}, data.problems.map((p) => h('li', {}, h('span', { class: 'mono' }, p.file), ': ', p.error))))) : null);
     const running = data.channels.filter((x) => x.channel.state === 'started').length;
     summary.textContent = data.channels.length
-      ? `${running} of ${data.channels.length} channels running. Counts cover the retained message history.`
+      ? `${running} of ${data.channels.length} channels running. Counts cover the retained messages since each channel's last statistics reset; hover a count for its lifetime total.`
       : 'Every interface on this engine appears here.';
     draw();
   });

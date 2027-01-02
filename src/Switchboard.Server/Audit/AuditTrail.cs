@@ -40,6 +40,8 @@ public static class AuditActions
     public const string ChannelStop = "channel.stop";
     public const string ChannelPause = "channel.pause";
     public const string QueueClear = "channel.clear-queue";
+    public const string StatisticsReset = "channel.reset-statistics";
+    public const string StatisticsResetAll = "channel.reset-all-statistics";
 
     public const string TemplateUpdate = "template.update";
     public const string LookupUpdate = "lookup.update";
@@ -93,7 +95,7 @@ public sealed class AuditMiddleware(RequestDelegate next)
     {
         [("GET", "/api/messages/{id:long}")] = new(AuditActions.MessageView, ["id"]),
         [("GET", "/api/messages/{id:long}/attachments/{attachmentId}")] = new(AuditActions.MessageAttachment, ["id", "attachmentId"]),
-        [("POST", "/api/messages/{id:long}/reprocess")] = new(AuditActions.MessageReprocess, ["id"], ReprocessDetail),
+        [("POST", "/api/messages/{id:long}/reprocess")] = new(AuditActions.MessageReprocess, ["id"], OptionalQueryDetail),
         [("DELETE", "/api/messages/{id:long}")] = new(AuditActions.MessageRemove, ["id"]),
         [("POST", "/api/messages/remove")] = new(AuditActions.MessageBulkRemove, [], QueryDetail),
         [("POST", "/api/messages/reprocess")] = new(AuditActions.MessageBulkReprocess, [], QueryDetail),
@@ -107,6 +109,8 @@ public sealed class AuditMiddleware(RequestDelegate next)
         [("POST", "/api/channels/{id}/stop")] = new(AuditActions.ChannelStop, ["id"]),
         [("POST", "/api/channels/{id}/pause")] = new(AuditActions.ChannelPause, ["id"]),
         [("POST", "/api/channels/{id}/destinations/{name}/clear-queue")] = new(AuditActions.QueueClear, ["id", "name"]),
+        [("POST", "/api/channels/{id}/statistics/reset")] = new(AuditActions.StatisticsReset, ["id"], OptionalQueryDetail),
+        [("POST", "/api/statistics/reset")] = new(AuditActions.StatisticsResetAll, []),
         [("PUT", "/api/templates/{name}")] = new(AuditActions.TemplateUpdate, ["name"]),
         [("PUT", "/api/lookups/{name}")] = new(AuditActions.LookupUpdate, ["name"]),
         [("PUT", "/api/alerts")] = new(AuditActions.AlertsUpdate, []),
@@ -141,8 +145,8 @@ public sealed class AuditMiddleware(RequestDelegate next)
     private static Task<Inspection> QueryDetail(HttpContext http) =>
         Task.FromResult(new Inspection(Detail: AuditTrail.FilterOf(http)));
 
-    /// <summary>A single reprocess's choices (reprocessTo, overwrite), when it made any.</summary>
-    private static Task<Inspection> ReprocessDetail(HttpContext http) =>
+    /// <summary>The choices in the query, when there are any: a reprocess's reprocessTo and overwrite, a reset's destination.</summary>
+    private static Task<Inspection> OptionalQueryDetail(HttpContext http) =>
         Task.FromResult(new Inspection(Detail: http.Request.QueryString.HasValue ? AuditTrail.FilterOf(http) : null));
 
     private static Task<Inspection> CreateOrUpdate(HttpContext http)

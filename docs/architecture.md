@@ -122,6 +122,7 @@ SQLite, one file: `data/messages.db`.
 | `destinations` | One row per message and destination: status, encoded content, response, attempts, next attempt time, error, and whether a queued record waits for the destination before it |
 | `message_text` | FTS5 index over the raw and transformed content, kept in sync by triggers. Diacritics are folded, so `sahin` finds `Şahin` |
 | `events` | Deployments, starts, stops, configuration errors and operator actions |
+| `statistics_resets` | One row per channel (destination empty) or destination whose counts were reset: the last message id at the time and when it happened |
 
 With `Switchboard:Encryption:Key` set, the content columns (raw, transformed, response, maps, script log, and the destinations' encoded content, response and queued map) are encrypted with AES-256-GCM inside the store and left out of `message_text`; see [data-protection.md](data-protection.md).
 
@@ -134,6 +135,12 @@ Searches page by message id (`before=`), so a page costs the same at the million
 Besides full-text search, the browser filters on error text (the message's or any delivery's), on a destination and its delivery status, on where the text is looked for (received or transformed content through the full-text index, or responses matched as plain text, which misses encrypted rows) and on the size of the received content in stored characters. Reprocessing with `overwrite` resets the message row under the same id (status, transformed content, response, maps, log and metadata) and deletes only the delivery records of the destinations it runs again, in one transaction. Removing deletes the message row, whose delivery records and full-text entries go with it, and the attachment folder; rows that are still `Received` or have a queued delivery are skipped so no worker loses the row it is processing.
 
 With `storage.storeContent: false`, only metadata is kept: times, status, type, control id and errors. Use it for feeds whose content must not be kept.
+
+## Statistics
+
+The counts in the console are computed from the store rather than kept in memory, so they survive restarts. Resetting them (Mirth's "Clear statistics") deletes nothing: it records a baseline in `statistics_resets`, the highest message id at that moment, read and written inside the store's write lock so no message falls between the two. A channel's current counts cover its messages with a higher id; the lifetime totals cover every stored message, and both come from the same pass over `messages`. A channel reset also resets its destinations and drops their own, older baselines, so a destination baseline, when there is one, is always the newer and wins. Resetting every channel writes a channel baseline for each channel with stored messages.
+
+Consequences worth knowing: a message received before the reset but delivered after it is counted in the lifetime totals only; a message reprocessed under its own id keeps its original id and so its side of the baseline; pruned messages leave both the current counts and the lifetime totals, which therefore mean "stored", not "ever received". Queued is the live queue depth and is never reset. `/metrics` exports the lifetime totals, because a Prometheus counter that goes down reads as a process restart.
 
 ## Live connector status
 

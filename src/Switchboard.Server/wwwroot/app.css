@@ -307,6 +307,7 @@ a.stat:hover { background: var(--surface-2); text-decoration: none; }
 .stat.zero .stat-value { color: var(--ink-3); font-weight: 500; }
 .stat.queued:not(.zero) .stat-value { color: var(--warn); }
 .stat.errored:not(.zero) .stat-value { color: var(--danger); }
+.stat-note { margin: -16px 0 24px; }
 
 /* ---------- tables */
 .table { width: 100%; border-collapse: collapse; }
@@ -441,6 +442,7 @@ a.stat:hover { background: var(--surface-2); text-decoration: none; }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; }
 .check-group { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
 .check-group legend { padding: 0; margin-bottom: 6px; width: 100%; font-size: 13px; font-weight: 550; color: var(--ink-2); }
+.check-group.stacked { flex-direction: column; align-items: flex-start; }
 .prefixed { display: flex; }
 .prefixed span { display: flex; align-items: center; padding: 0 10px; border: 1px solid var(--border-strong); border-right: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); background: var(--surface-2); color: var(--ink-3); font-family: var(--mono); font-size: 12.5px; }
 .prefixed input { border-radius: 0 var(--r-sm) var(--r-sm) 0; }

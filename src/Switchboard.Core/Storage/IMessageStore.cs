@@ -83,9 +83,30 @@ public sealed record MessageQuery
 
 public sealed record MessagePage(IReadOnlyList<MessageSummary> Items, long? NextBefore);
 
-public sealed record ChannelStatistics(long Received, long Filtered, long Sent, long Queued, long Errored, DateTimeOffset? LastMessageAt);
+/// <summary>
+/// A channel's counts since its statistics were last reset (every stored message when they never were), with the
+/// totals over every stored message in <see cref="Lifetime"/>. Queued is the live queue depth, so a reset leaves it.
+/// </summary>
+public sealed record ChannelStatistics(long Received, long Filtered, long Sent, long Queued, long Errored, DateTimeOffset? LastMessageAt)
+{
+    /// <summary>When the counts were last reset; null when they never were.</summary>
+    public DateTimeOffset? ResetAt { get; init; }
 
-public sealed record DestinationStatistics(long Sent, long Filtered, long Queued, long Errored);
+    public StatisticsTotals Lifetime { get; init; } = new(Received, Filtered, Sent, Errored);
+}
+
+/// <summary>Counts over every stored message, whatever was reset. Pruned messages are no longer counted.</summary>
+public sealed record StatisticsTotals(long Received, long Filtered, long Sent, long Errored);
+
+/// <summary>A destination's counts since its last reset (its own or its channel's, whichever is later), with lifetime totals.</summary>
+public sealed record DestinationStatistics(long Sent, long Filtered, long Queued, long Errored)
+{
+    public DateTimeOffset? ResetAt { get; init; }
+
+    public DestinationTotals Lifetime { get; init; } = new(Sent, Filtered, Errored);
+}
+
+public sealed record DestinationTotals(long Sent, long Filtered, long Errored);
 
 /// <summary>Messages received in one time bucket, for throughput charts.</summary>
 public sealed record ThroughputBucket(DateTimeOffset Start, long Received, long Errored);
@@ -133,6 +154,13 @@ public interface IMessageStore
     Task<IReadOnlyDictionary<string, ChannelStatistics>> StatisticsAsync(CancellationToken ct);
 
     Task<IReadOnlyDictionary<string, DestinationStatistics>> DestinationStatisticsAsync(string channelId, CancellationToken ct);
+
+    /// <summary>
+    /// Starts a channel's current counts afresh, or one destination's when <paramref name="destination"/> is set; a
+    /// null <paramref name="channelId"/> resets every channel with stored messages. Messages are not touched: the store
+    /// keeps a baseline (the last message id at the time), so lifetime totals stay and the reset survives a restart.
+    /// </summary>
+    Task ResetStatisticsAsync(string? channelId, string? destination, DateTimeOffset at, CancellationToken ct);
 
     /// <summary>Received and errored counts per bucket since a point in time, for one channel or all.</summary>
     Task<IReadOnlyList<ThroughputBucket>> ThroughputAsync(string? channelId, DateTimeOffset since, TimeSpan bucket, CancellationToken ct);

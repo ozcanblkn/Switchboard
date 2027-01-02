@@ -25,7 +25,8 @@ public static class Metrics
             Family("switchboard_messages_total", "counter", "Messages received, by channel and final status.");
             foreach (var c in channels)
             {
-                var s = stats.GetValueOrDefault(c.Id);
+                // Prometheus counters must only go up, so they take the lifetime totals, never the counts since a reset
+                var s = stats.GetValueOrDefault(c.Id)?.Lifetime;
                 var l = $"channel=\"{Escape(c.Id)}\"";
                 Sample("switchboard_messages_total", l + ",status=\"received\"", s?.Received ?? 0);
                 Sample("switchboard_messages_total", l + ",status=\"sent\"", s?.Sent ?? 0);

@@ -2,7 +2,7 @@
 import { h, fill } from './dom.js';
 import { icon } from './icons.js';
 import { state, api, toast, go, hooks, can, num, time, every, pageHead, sectionHead, menu, tabBar, empty, stateBadge, statusChip, button, SOURCE_LABELS, DATA_TYPE_LABELS } from './ui.js';
-import { channelAction, stateItems, sendDialog } from './actions.js';
+import { channelAction, stateItems, sendDialog, lifetimeTitle, resetNote, resetStatisticsDialog } from './actions.js';
 import { editorPage } from './editor.js';
 import { eventsList, connectionLog } from './events.js';
 
@@ -25,6 +25,7 @@ export async function channelView(main, id, params) {
     c && can('operate') ? { label: 'Send a message', glyph: 'send', onclick: () => sendDialog(c) } : null,
     c && can('operate') && c.state !== 'stopped' ? stateItems(c).find((i) => i?.label === 'Stop') : null,
     { label: 'View messages', glyph: 'messages', href: `#/messages?channel=${id}` },
+    c && can('operate') ? { label: 'Reset statistics', hint: 'The channel or one destination', glyph: 'retry', onclick: () => resetStatisticsDialog(c) } : null,
     def ? { label: 'Export', hint: 'The channel as a JSON file', glyph: 'download', href: `/api/channels/${enc}/export`, download: true } : null,
     def && can('admin') ? { label: 'Clone', hint: 'A disabled copy under a new id', glyph: 'copy', onclick: async () => {
       const copy = prompt('Id of the copy (lower-case letters, digits and dashes). It starts disabled.', `${id}-copy`);
@@ -58,10 +59,11 @@ export async function channelView(main, id, params) {
   if (!c) { body.append(h('div', { class: 'card' }, empty('This channel is not deployed. Open Settings to fix and save it.'))); return; }
 
   const stats = h('div', { class: 'stat-strip', role: 'list' });
+  const note = h('div');
   const routes = h('div', { class: 'card patchbay' });
   const queues = h('div');
   const recent = h('div', { class: 'table-card' });
-  body.append(stats,
+  body.append(stats, note,
     sectionHead('Routes', 'The source on the left, one cable per destination. Colour and motion show how each route is doing.'), routes, queues,
     sectionHead('Recent messages', null, [h('a', { class: 'btn ghost', href: `#/messages?channel=${id}` }, 'View all', icon('arrow'))]), recent);
   every(3000, async () => {
@@ -70,10 +72,13 @@ export async function channelView(main, id, params) {
     const entry = dash.channels.find((x) => x.channel.id === id);
     if (entry) {
       const st = entry.channel, s = entry.stats;
-      const stat = (label, value, cls, href) => h(href && value ? 'a' : 'div', { class: `stat ${cls}${value ? '' : ' zero'}`, role: 'listitem', href: href && value ? href : null },
+      const stat = (label, value, cls, href, title = null) => h(href && value ? 'a' : 'div', { class: `stat ${cls}${value ? '' : ' zero'}`, role: 'listitem', href: href && value ? href : null, title },
         h('span', { class: 'stat-label' }, label), h('span', { class: 'stat-value' }, num(value)));
-      fill(stats, stat('Received', s.received, 'received'), stat('Sent', s.sent, 'sent'), stat('Filtered', s.filtered, 'filtered'),
-        stat('Queued', s.queued, 'queued'), stat('Errors', s.errored, 'errored', `#/messages?channel=${id}&status=error`));
+      const l = s.lifetime ?? {};
+      fill(stats, stat('Received', s.received, 'received', null, lifetimeTitle(s.received, l.received)), stat('Sent', s.sent, 'sent', null, lifetimeTitle(s.sent, l.sent)),
+        stat('Filtered', s.filtered, 'filtered', null, lifetimeTitle(s.filtered, l.filtered)),
+        stat('Queued', s.queued, 'queued'), stat('Errors', s.errored, 'errored', `#/messages?channel=${id}&status=error`, lifetimeTitle(s.errored, l.errored)));
+      fill(note, resetNote(s));
       fill(routes, patchBay(st));
       fill(queues, queueActions(st));
     }
@@ -138,6 +143,8 @@ function patchBay(c) {
       live ? s('text', { x: jackW - 12, y: 22, 'text-anchor': 'end', class: `conn-svg conn-${live.state}` }, s('title', {}, connectionTitle(live)), clip(live.text, 24)) : '',
       s('text', { x: 16, y: 39, class: 'meta' }, clip(d.endpoint, 40)),
       s('text', { x: 16, y: 54, class: 'counts' },
+        // counts since the last reset; the hover text keeps the lifetime totals within reach
+        st.resetAt && st.lifetime ? s('title', {}, `Since ${time(st.resetAt)}. Lifetime: ${num(st.lifetime.sent)} sent, ${num(st.lifetime.filtered)} filtered, ${num(st.lifetime.errored)} errors`) : '',
         s('tspan', { class: 'ok' }, `${num(st.sent)} sent`), '  ',
         st.filtered ? s('tspan', { class: 'meta' }, `${num(st.filtered)} filtered  `) : '',
         d.queueDepth ? s('tspan', { class: 'q' }, `${num(d.queueDepth)} queued  `) : '',
