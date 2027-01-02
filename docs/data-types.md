@@ -14,6 +14,40 @@ A channel's `dataType` says how received content is parsed, and with that, which
 
 A destination can set `outboundDataType` when it sends something else, for example JSON built in a script and assigned to `tmp`.
 
+## Loops over repeats
+
+A `forEach` filter rule or transformer step does the same thing for every repeat of something: every OBX, every identifier in PID-3, every element of a JSON array. Its `field` is the repeating path with an index name (`i` unless `index` says otherwise) where the repeat is:
+
+| Data type | Repeats | Inside the loop |
+|---|---|---|
+| `hl7v2` | `OBX[i]` (segments), `PID-3[i]` (field repetitions), `PID-5.i` (components), `PID-3.4.i` (sub-components) | `OBX[i]-5`, `PID-3[i].1`, `PID-5.i` |
+| `json`, `dicom` | `results[i]` | `results[i].code` |
+| `xml` | `/order/item[i]` | `/order/item[i]/code` |
+| `delimited` | `row[i]` | `row[i].name` |
+
+Inside the loop the index is replaced in paths, in `${i}` in values, and in paths inside placeholders (`${OBX[i]-3.1}`); scripts get it as a variable. It counts the way the data type's paths count: from 1, and from 0 for JSON and DICOM paths. `raw` and `x12` content cannot loop. The repeats are counted once, before the loop starts, so a step that adds or removes segments does not change how often it runs.
+
+```jsonc
+"filter": { "rules": [
+  // accept the message when any result is abnormal; "match": "all" would need every one to be
+  { "op": "forEach", "field": "OBX[i]", "rules": [
+      { "field": "OBX[i]-8", "op": "in", "values": ["L", "H", "LL", "HH"] },
+      { "field": "OBX[i]-11", "value": "F" } ] }
+] },
+"transformer": [
+  { "type": "forEach", "field": "OBX[i]", "steps": [
+      { "type": "map", "field": "OBX[i]-3.1", "lookup": "loinc-local" },
+      { "type": "set", "field": "OBX[i]-1", "value": "${i}" },
+      // a loop inside a loop needs an index of its own
+      { "type": "forEach", "field": "OBX[i]-5[j]", "index": "j", "steps": [
+          { "type": "script", "code": "msg.set('OBX[' + i + ']-5[' + j + ']', msg.get('OBX[' + i + ']-5[' + j + ']').trim());" } ] } ] }
+]
+```
+
+A loop rule passes when any repeat passes (`match: any`, the default) or when every repeat does (`match: all`); with no repeats at all, `all` passes and `any` fails. Its inner `rules` combine with `all` unless its `mode` says `any`, and `negate` reverses the whole loop. The filter reason names the repeat: `Rule 1 failed: for each OBX[i] (all): i=3: rule 1 failed: OBX[i]-11 = 'F'`, or `no repeat matched (4 checked)`. A failing step inside a loop is reported the same way, `Step 2 (foreach): i=3: Step 1 (set): ...`.
+
+Validation checks that the index appears exactly once in the loop's path, that a nested loop uses a name of its own, that a loop is not empty and that the paths inside are valid once the index is filled in. The channel editor shows a loop as a card holding its own rules or steps, which can be added, removed and reordered inside it.
+
 ## Delimited text
 
 CSV, tab-separated and pipe-separated extracts. The format is set once per channel:

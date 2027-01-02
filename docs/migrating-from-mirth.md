@@ -1,6 +1,6 @@
 # Migrating from Mirth Connect
 
-Switchboard can read Mirth Connect channel exports and turn them into channel files. The importer does the mechanical part of a migration (connectors, queues, rule builder rules, mapper and message builder steps) and tells you, element by element, what it could not do. It never saves anything on its own, and it never copies a password into a channel file.
+Switchboard can read Mirth Connect channel exports and turn them into channel files. The importer does the mechanical part of a migration (connectors, queues, rule builder rules, mapper and message builder steps, iterators) and tells you, element by element, what it could not do. It never saves anything on its own, and it never copies a password into a channel file.
 
 Plan on reviewing every imported channel before you turn it on. The importer is a head start, not a lift and shift.
 
@@ -153,6 +153,8 @@ Rule builder rules whose field is a plain HL7 reference (`msg['PID']['PID.3']['P
 
 Any other rule builder rule becomes the equivalent script rule. JavaScript rules are copied and rewritten (see below). When all operators are AND the filter mode is `all`, when all are OR it is `any`; a mixture is combined with AND and flagged. Disabled rules are left out.
 
+Iterator rules (Mirth 3.6 and later) become `forEach` rules on HL7 v2 channels: the target `msg['OBX']` becomes `OBX[i]`, `msg['PID']['PID.3']` becomes `PID-3[i]`, and a target inside another iterator, `msg['OBX'][i]['OBX.5']`, becomes `OBX[i]-5[j]` when the inner index variable is `j`: Mirth's index variable is the index name. "Intersect iterations" becomes `match: all`, otherwise any repeat passing is enough, as in Mirth. The child rules convert as above, with `msg['OBX'][i]['OBX.3']['OBX.3.1']` becoming `OBX[i]-3.1`; a child field written without the index after one of the iterator's prefix substitutions gets it, as Mirth's editor would have added it. Mirth counts iterations from 0 and Switchboard's HL7 paths from 1, so both address the same repeat; child scripts, which Mirth wrote for an index from 0, start with `i -= 1;` on their first line so `msg['OBX'][i]` (rewritten to `msg.get('OBX[' + (i + 1) + ']-5')`) still reads the right segment. An iterator over anything else (E4X lists such as `msg..OBX`, components, JSON or XML channels) is left out with a `manual` finding.
+
 ### Transformer steps
 
 | Mirth step | Switchboard step |
@@ -164,6 +166,7 @@ Any other rule builder rule becomes the equivalent script rule. JavaScript rules
 | Message builder reading a map value (`$('x')`) | `set` with `${x}` |
 | Message builder replacements | `replace` steps after it |
 | JavaScript | `script`, rewritten (see below) |
+| Iterator | `forEach` with the converted child steps, nested iterators included (see Filters for paths and indexes) |
 
 Step names and the enabled flag are kept. Response transformers convert the same way.
 
@@ -222,7 +225,7 @@ Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access k
 | SFTP host key checking | Set `hostKeyFingerprint`. Exports that disabled checking get `trustAnyHostKey: true` with a warning. |
 | HTTP listener authentication other than Basic (digest, JavaScript, OAuth 2.0, custom) | Flagged; set `apiKey`, a `passwordHash` or `bearerTokens`. |
 | Outbound templates, custom connector templates (anything other than the encoded message) | Flagged; build the content in a script step and assign it to `tmp`. |
-| XSLT, iterator and other step types, filters and transformers from before Mirth 3.5 | Flagged and left out. |
+| XSLT and other step types, iterators over anything but HL7 v2 segments and fields, filters and transformers from before Mirth 3.5 | Flagged and left out. |
 | JavaScript and custom attachment handlers, DICOM over TLS, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |
 
 ## A checklist for each channel

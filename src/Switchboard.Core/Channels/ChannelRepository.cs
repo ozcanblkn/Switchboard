@@ -442,11 +442,28 @@ public static partial class ChannelValidator
         return errors;
     }
 
-    private static void CheckFilter(FilterDefinition? filter, string at, DataType type, List<string> errors)
+    /// <param name="scope">Index names bound by the forEach rules around these, each mapped to a sample value so paths
+    /// that use them can be checked.</param>
+    private static void CheckFilter(FilterDefinition? filter, string at, DataType type, List<string> errors, IReadOnlyDictionary<string, int>? scope = null) =>
+        CheckRules(filter?.Rules ?? [], $"{at}.rules", type, errors, scope);
+
+    private static void CheckRules(IReadOnlyList<FilterRule> rules, string at, DataType type, List<string> errors, IReadOnlyDictionary<string, int>? scope)
     {
-        foreach (var (r, i) in (filter?.Rules ?? []).Select((r, i) => (r, i)))
+        foreach (var (r, i) in rules.Select((r, i) => (r, i)))
         {
-            var p = $"{at}.rules[{i}]";
+            var p = $"{at}[{i}]";
+            if (r.Op != FilterOperator.ForEach && (r.Rules is not null || r.Index is not null || r.Match is not null || r.Mode is not null))
+                errors.Add($"{p}: rules, index, match and mode belong to forEach rules.");
+            if (r.Op == FilterOperator.ForEach)
+            {
+                if (r.Script is not null || r.Value is not null || r.Values is not null) errors.Add($"{p}: a forEach rule has no value, values or script; put them on its inner rules.");
+                if (CheckForEach(r.Field, r.Index, p, type, errors, scope) is { } inner)
+                {
+                    if (r.Rules is not { Count: > 0 }) errors.Add($"{p}.rules: add at least one rule to check in each repeat.");
+                    else CheckRules(r.Rules, $"{p}.rules", type, errors, inner);
+                }
+                continue;
+            }
             if (r.Op == FilterOperator.Script || r.Script is not null)
             {
                 if (r.Script is null) errors.Add($"{p}: a script rule needs 'script'.");
@@ -454,7 +471,7 @@ public static partial class ChannelValidator
                 continue;
             }
             if (r.Field is null) errors.Add($"{p}.field is required.");
-            else CheckPath(r.Field, $"{p}.field", type, errors);
+            else CheckPath(Pipeline.Iteration.BindPath(r.Field, scope, type), $"{p}.field", type, errors);
             if (r.Op is FilterOperator.In or FilterOperator.NotIn && (r.Values is null || r.Values.Count == 0)) errors.Add($"{p}.values is required for '{r.Op}'.");
             if (r.Op is FilterOperator.Equals or FilterOperator.NotEquals or FilterOperator.Contains or FilterOperator.StartsWith or FilterOperator.Matches && r.Value is null)
                 errors.Add($"{p}.value is required for '{r.Op}'.");
@@ -462,26 +479,78 @@ public static partial class ChannelValidator
         }
     }
 
+    /// <summary>Checks a forEach's path and index name; returns the scope for its inner rules or steps, or null when the
+    /// iterator itself is broken and checking inside it would only repeat the error.</summary>
+    private static IReadOnlyDictionary<string, int>? CheckForEach(string? field, string? index, string p, DataType type, List<string> errors, IReadOnlyDictionary<string, int>? scope)
+    {
+        var name = index ?? Pipeline.Iteration.DefaultIndex;
+        var ok = true;
+        if (!Pipeline.Iteration.Supports(type))
+        {
+            errors.Add($"{p}: forEach works on hl7v2, json, dicom, xml and delimited content, not {type.ToString().ToLowerInvariant()}.");
+            return null;
+        }
+        if (!Pipeline.Iteration.IsIndexName(name))
+        {
+            errors.Add($"{p}.index '{name}': use a letter followed by up to 15 letters, digits or underscores.");
+            return null;
+        }
+        if (scope?.ContainsKey(name) == true)
+        {
+            errors.Add($"{p}.index '{name}' is already the index of an enclosing forEach; give the inner one another name, e.g. j.");
+            ok = false;
+        }
+        if (string.IsNullOrWhiteSpace(field))
+        {
+            errors.Add($"{p}.field is required: the repeating path, e.g. OBX[{name}].");
+            return null;
+        }
+        var bound = Pipeline.Iteration.BindPath(field, scope, type);
+        if (Pipeline.Iteration.Pattern(bound, name, type) is not { } pattern)
+        {
+            errors.Add($"{p}.field '{field}' must hold the index once where the repeat is, e.g. OBX[{name}], PID-3[{name}]{(type == DataType.Hl7v2 ? $", PID-5.{name}" : "")} or results[{name}].");
+            return null;
+        }
+        switch (type)
+        {
+            case DataType.Hl7v2 when !Hl7Path.IsPath(pattern.Replace("*", "1", StringComparison.Ordinal)):
+                errors.Add($"{p}.field '{field}' is not an HL7 path with the index in it (e.g. OBX[{name}], PID-3[{name}] or PID-5.{name}).");
+                ok = false;
+                break;
+            case DataType.Delimited when !pattern.Trim().StartsWith("row[*]", StringComparison.Ordinal):
+                errors.Add($"{p}.field '{field}': delimited content repeats by record only, e.g. row[{name}].");
+                ok = false;
+                break;
+            case DataType.Json or DataType.Dicom or DataType.Xml when pattern.Trim().StartsWith("[*]", StringComparison.Ordinal):
+                errors.Add($"{p}.field '{field}': name the array or node set before the index, e.g. results[{name}].");
+                ok = false;
+                break;
+        }
+        return ok ? Pipeline.Iteration.With(scope, name, 1) : null;
+    }
+
     /// <param name="destinations">The channel's destination names when these are source transformer steps, the only place
     /// a destinationSet step may go.</param>
-    private static void CheckSteps(IReadOnlyList<TransformStep> steps, string at, DataType type, List<string> errors, IReadOnlyCollection<string>? destinations = null)
+    private static void CheckSteps(IReadOnlyList<TransformStep> steps, string at, DataType type, List<string> errors, IReadOnlyCollection<string>? destinations = null, IReadOnlyDictionary<string, int>? scope = null)
     {
         foreach (var (s, i) in steps.Select((s, i) => (s, i)))
         {
             var p = $"{at}[{i}]";
+            void Path(string path, string key) => CheckPath(Pipeline.Iteration.BindPath(path, scope, type), $"{p}.{key}", type, errors);
             switch (s)
             {
-                case SetStep x: CheckPath(x.Field, $"{p}.field", type, errors); break;
+                case SetStep x: Path(x.Field, "field"); break;
                 case CopyStep x:
-                    CheckPath(x.From, $"{p}.from", type, errors);
-                    CheckPath(x.To, $"{p}.to", type, errors);
+                    Path(x.From, "from");
+                    Path(x.To, "to");
                     break;
                 case MapStep x:
-                    CheckPath(x.Field, $"{p}.field", type, errors);
+                    Path(x.Field, "field");
+                    if (x.Target is not null) Path(x.Target, "target");
                     if (x.Table is null && x.Lookup is null) errors.Add($"{p}: a map step needs 'table' or 'lookup'.");
                     break;
                 case ReplaceStep x:
-                    CheckPath(x.Field, $"{p}.field", type, errors);
+                    Path(x.Field, "field");
                     CheckRegex(x.Pattern, $"{p}.pattern", errors);
                     break;
                 case RemoveSegmentStep x:
@@ -489,7 +558,7 @@ public static partial class ChannelValidator
                     else if (x.Segment.Length != 3) errors.Add($"{p}.segment must be a three-character segment id.");
                     break;
                 case ToMapStep x:
-                    CheckPath(x.Field, $"{p}.field", type, errors);
+                    Path(x.Field, "field");
                     if (x.Map is not ("channel" or "response" or "globalChannel" or "global")) errors.Add($"{p}.map must be channel, response, globalChannel or global.");
                     break;
                 case ScriptStep x: CheckScript(x.Code, $"{p}.code", errors); break;
@@ -503,7 +572,14 @@ public static partial class ChannelValidator
                     if (x.Action == DestinationSetAction.RemoveAll && x.Destinations.Count > 0) errors.Add($"{p}.destinations does not apply to removeAll.");
                     foreach (var name in x.Destinations.Where(n => !destinations.Contains(n)))
                         errors.Add($"{p}.destinations: no destination named '{name}'.");
-                    CheckFilter(x.Filter, $"{p}.filter", type, errors);
+                    CheckFilter(x.Filter, $"{p}.filter", type, errors, scope);
+                    break;
+                case ForEachStep x:
+                    if (CheckForEach(x.Field, x.Index, p, type, errors, scope) is { } inner)
+                    {
+                        if (x.Steps.Count == 0) errors.Add($"{p}.steps: add at least one step to run for each repeat.");
+                        else CheckSteps(x.Steps, $"{p}.steps", type, errors, destinations, inner);
+                    }
                     break;
             }
         }
@@ -515,7 +591,7 @@ public static partial class ChannelValidator
         switch (type)
         {
             case DataType.Hl7v2 when !Hl7Path.IsPath(path):
-                errors.Add($"{at}: '{path}' is not an HL7 path (e.g. PID-5.1, OBX[2]-5).");
+                errors.Add($"{at}: '{path}' is not an HL7 path (e.g. PID-5.1, OBX[2]-5; inside a forEach, OBX[i]-5 with the iterator's index).");
                 break;
             case DataType.X12 when !Pipeline.X12Content.IsPath(path):
                 errors.Add($"{at}: '{path}' is not an X12 path (e.g. NM1[2]-03, CLM-05-1).");

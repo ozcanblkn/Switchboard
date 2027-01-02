@@ -508,6 +508,20 @@ a.stat:hover { background: var(--surface-2); text-decoration: none; }
 .step-tools { display: flex; gap: 2px; flex: none; }
 .step-body { padding: 6px 16px 16px 48px; border-top: 1px solid var(--border); padding-top: 14px; }
 .step-body .rules { margin-top: 8px; }
+/* a loop is a card holding its own rules or steps, indented so the nesting reads at a glance */
+.add-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.rule-loop { width: 100%; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2); }
+.rule-loop-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 8px 8px 10px; }
+.rule-loop-head .loop-path { flex: 1 1 160px; min-width: 120px; }
+.rule-loop-head .loop-index { width: 64px; }
+.rule-loop-head select { width: auto; }
+.rule-loop-head .step-tools { margin-left: auto; }
+.loop-word { color: var(--ink-2); white-space: nowrap; }
+.rule-loop-body { display: grid; gap: 8px; justify-items: start; padding: 10px 12px 12px 40px; border-top: 1px solid var(--border); }
+.rule-loop-body .sentence { margin-bottom: 0; }
+.rule-loop.invalid > .rule-loop-head input { border-color: var(--danger); }
+.rule-loop > .field-error { padding: 0 12px 8px 40px; }
+.loop-steps { display: grid; gap: 8px; margin-top: 12px; padding: 12px 0 0 16px; border-left: 2px solid var(--border); }
 
 /* destinations: a list on the left, the chosen one on the right */
 .dest-layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -750,6 +764,7 @@ td ul.errors { margin: 4px 0 0; padding-left: 16px; color: var(--danger); font-s
   .rule.script > * { grid-column: 2; }
   .rule.script > .rule-n { grid-column: 1; }
   .rule.meta-row { grid-template-columns: 1fr 1fr; }
+  .rule-loop-body { padding-left: 12px; }
   .filter-bar select { flex: 1 1 140px; max-width: none; }
   .filter-bar .btn { flex: 1 1 100%; }
   .messages-table .c-control { display: none; }

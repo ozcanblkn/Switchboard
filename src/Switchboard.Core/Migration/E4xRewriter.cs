@@ -60,6 +60,48 @@ public static partial class E4xRewriter
         return parts.All(p => p.Literal) ? string.Concat(parts.Select(p => p.Text)) : null;
     }
 
+    /// <summary>Like <see cref="ToPath(string)"/>, inside Mirth iterators: an index that is one of
+    /// <paramref name="indexVariables"/> becomes the same placeholder in the path, so
+    /// <c>msg['OBX'][i]['OBX.5']['OBX.5.1']</c> becomes <c>OBX[i]-5.1</c>. Mirth counts iterations from 0 and
+    /// Switchboard's HL7 indexes from 1, so both address the same repeat.</summary>
+    public static string? ToPath(string expression, IReadOnlyCollection<string> indexVariables)
+    {
+        if (indexVariables.Count == 0) return ToPath(expression);
+        var m = WholeReferenceRegex().Match(expression.Trim());
+        if (!m.Success || !m.Groups["field"].Success) return null;
+        return Bound(PathParts(m), indexVariables);
+    }
+
+    /// <summary>Converts the target of a Mirth iterator to a forEach path with <paramref name="variable"/> where the
+    /// repeat is: <c>msg['OBX']</c> becomes <c>OBX[i]</c>, <c>msg['PID']['PID.3']</c> becomes <c>PID-3[i]</c> and,
+    /// inside another iterator, <c>msg['OBX'][j]['OBX.5']</c> becomes <c>OBX[j]-5[i]</c>. Null for anything else,
+    /// components included, which E4X does not repeat.</summary>
+    public static string? ToIteratorTarget(string expression, string variable, IReadOnlyCollection<string> indexVariables)
+    {
+        // a whole segment list is not a field reference, which always names a field
+        if (SegmentListRegex().Match(expression.Trim()) is { Success: true } list) return $"{list.Groups["seg"].Value}[{variable}]";
+        var m = WholeReferenceRegex().Match(expression.Trim());
+        if (!m.Success || m.Groups["comp"].Success) return null;
+        if (m.Groups["field"].Success ? m.Groups["repIdx"].Success : m.Groups["segIdx"].Success) return null;
+        return Bound(PathParts(m), indexVariables) is { } path ? $"{path}[{variable}]" : null;
+    }
+
+    private static string? Bound(List<Part> parts, IReadOnlyCollection<string> indexVariables)
+    {
+        var sb = new StringBuilder();
+        for (var i = 0; i < parts.Count; i++)
+        {
+            if (parts[i].Literal) { sb.Append(parts[i].Text); continue; }
+            // AddIndex wrote "[", "(name + 1)", "]"; the placeholder replaces all three
+            var name = IndexVariableRegex().Match(parts[i].Text) is { Success: true } v ? v.Groups[1].Value : null;
+            if (name is null || !indexVariables.Contains(name)) return null;
+            sb.Length--;
+            sb.Append('[').Append(name).Append(']');
+            i++;
+        }
+        return sb.ToString();
+    }
+
     /// <summary>Parses a JavaScript string literal such as <c>'ADT'</c> or <c>"A01"</c>; null when the text is not one.</summary>
     public static string? StringLiteral(string expression)
     {
@@ -243,6 +285,12 @@ public static partial class E4xRewriter
 
     [GeneratedRegex(@"\bUUIDGenerator\s*\.\s*getUUID\s*\(\s*\)")]
     private static partial Regex UuidRegex();
+
+    [GeneratedRegex(@"^msg\s*(?:\[\s*(?<q>['""])(?<seg>[A-Z][A-Z0-9]{2})\k<q>\s*\]|\.\s*(?<seg>[A-Z][A-Z0-9]{2}))$")]
+    private static partial Regex SegmentListRegex();
+
+    [GeneratedRegex(@"^\((\w+) \+ 1\)$")]
+    private static partial Regex IndexVariableRegex();
 
     [GeneratedRegex(@"^(?<q>['""])(?<body>(?:\\.|(?!\k<q>).)*)\k<q>$")]
     private static partial Regex StringLiteralRegex();

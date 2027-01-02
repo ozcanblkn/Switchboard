@@ -846,6 +846,9 @@ public enum FilterMode { All, Any }
 
 /// <summary>One condition. <c>field</c> is an HL7 path (or a dotted JSON path, or a ${...} template);
 /// <c>script</c> is JavaScript returning a boolean.</summary>
+/// <remarks>With <c>op: forEach</c>, <c>field</c> is a repeating path with the index name where the repeat is
+/// (<c>OBX[i]</c>, <c>PID-3[i]</c>, <c>PID-5.i</c>, <c>results[i]</c>, <c>/order/item[i]</c>), and <see cref="Rules"/> are
+/// checked once per repeat with the index bound in their paths, templates and scripts.</remarks>
 public sealed record FilterRule
 {
     public string? Name { get; init; }
@@ -855,9 +858,23 @@ public sealed record FilterRule
     public IReadOnlyList<string>? Values { get; init; }
     public string? Script { get; init; }
     public bool Negate { get; init; }
+
+    /// <summary>For <c>forEach</c>: the index name the inner rules use; <c>i</c> when empty. A nested iterator needs a
+    /// name of its own.</summary>
+    public string? Index { get; init; }
+
+    /// <summary>For <c>forEach</c>: <c>any</c> (the default) passes when one repeat passes, <c>all</c> when every repeat
+    /// does. With no repeats at all, <c>all</c> passes and <c>any</c> fails.</summary>
+    public FilterMode? Match { get; init; }
+
+    /// <summary>For <c>forEach</c>: how the inner rules of one repeat combine; <c>all</c> when empty.</summary>
+    public FilterMode? Mode { get; init; }
+
+    /// <summary>For <c>forEach</c>: the rules checked in each repeat.</summary>
+    public IReadOnlyList<FilterRule>? Rules { get; init; }
 }
 
-public enum FilterOperator { Equals, NotEquals, In, NotIn, Contains, StartsWith, Matches, Exists, NotExists, Script }
+public enum FilterOperator { Equals, NotEquals, In, NotIn, Contains, StartsWith, Matches, Exists, NotExists, Script, ForEach }
 
 // ---------- transformer steps
 
@@ -870,6 +887,7 @@ public enum FilterOperator { Equals, NotEquals, In, NotIn, Contains, StartsWith,
 [JsonDerivedType(typeof(ToMapStep), "toMap")]
 [JsonDerivedType(typeof(ScriptStep), "script")]
 [JsonDerivedType(typeof(DestinationSetStep), "destinationSet")]
+[JsonDerivedType(typeof(ForEachStep), "forEach")]
 public abstract record TransformStep
 {
     public string? Name { get; init; }
@@ -942,6 +960,20 @@ public sealed record DestinationSetStep : TransformStep
     public DestinationSetAction Action { get; init; } = DestinationSetAction.Remove;
     public IReadOnlyList<string> Destinations { get; init; } = [];
     public FilterDefinition? Filter { get; init; }
+}
+
+/// <summary>Runs <see cref="Steps"/> once for each repeat of <see cref="Field"/>, a path with the index name where the
+/// repeat is (<c>OBX[i]</c>, <c>PID-3[i]</c>, <c>PID-5.i</c>, <c>results[i]</c>, <c>/order/item[i]</c>). The inner steps
+/// use the index in their paths (<c>OBX[i]-5</c>), in templates (<c>${i}</c>) and, in scripts, as a variable. The repeats
+/// are counted once, before the first inner step runs.</summary>
+public sealed record ForEachStep : TransformStep
+{
+    public required string Field { get; init; }
+
+    /// <summary>The index name; <c>i</c> when empty. A nested iterator needs a name of its own.</summary>
+    public string? Index { get; init; }
+
+    public IReadOnlyList<TransformStep> Steps { get; init; } = [];
 }
 
 public static class ChannelJson

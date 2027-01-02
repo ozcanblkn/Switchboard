@@ -297,7 +297,17 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
         }
         if (result.MirthApis.Count > 0)
             Manual(element, $"Uses {string.Join(", ", result.MirthApis)}, which Switchboard's sandbox does not provide. Replace {(result.MirthApis.Count == 1 ? "it" : "them")} with a connector, a step or a code template.");
-        return result.Code;
+        return InIterator(result.Code);
+    }
+
+    /// <summary>Inside a converted HL7 iterator the index is a variable counted the way Switchboard's HL7 paths count,
+    /// from 1, while Mirth scripts (and the rewritten <c>msg.get('OBX[' + (i + 1) + ']-5')</c>) expect it from 0. The
+    /// script starts by counting it from 0 again, on its first line so error line numbers stay the same.</summary>
+    private string InIterator(string code)
+    {
+        if (_dataType != DataType.Hl7v2) return code;
+        var used = IndexVariables.Where(v => Regex.IsMatch(code, @"(?<![\w$.])" + Regex.Escape(v) + @"(?![\w$])")).ToList();
+        return used.Count == 0 ? code : string.Concat(used.Select(v => $"{v} -= 1; ")) + "/* Mirth counted iterations from 0 */ " + code;
     }
 
     // a script that is only comments and "return" does nothing, whatever Mirth filled it with

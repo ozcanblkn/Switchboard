@@ -32,6 +32,14 @@ public abstract class MessageContent
 
     public virtual string? CorrelationId => null;
 
+    /// <summary>How many repeats the position marked <c>*</c> has: <c>OBX[*]</c>, <c>PID-3[*]</c>, <c>PID-5.*</c>,
+    /// <c>results[*]</c>, <c>/order/item[*]</c> or <c>row[*]</c>. Used by <c>forEach</c> rules and steps.</summary>
+    public virtual int CountRepeats(string pattern) =>
+        throw new InvalidOperationException($"forEach does not work on {DataType.ToString().ToLowerInvariant()} content.");
+
+    /// <summary>The number of the first repeat in this data type's paths.</summary>
+    public virtual int IndexBase => 1;
+
     /// <param name="delimited">Settings for delimited content; the other types ignore them.</param>
     public static MessageContent Parse(string text, DataType type, DelimitedSettings? delimited = null) => type switch
     {
@@ -64,6 +72,8 @@ public sealed class Hl7Content(Hl7Message message) : MessageContent
     public override string Summary => Message.MessageType;
 
     public override string? CorrelationId => Message.ControlId is { Length: > 0 } id ? id : null;
+
+    public override int CountRepeats(string pattern) => Message.CountRepeats(pattern);
 
     internal void Replace(Hl7Message message) => Message = message;
 }
@@ -106,6 +116,16 @@ public partial class JsonContent(JsonNode root) : MessageContent
     }
 
     public override MessageContent Clone() => new JsonContent(Root.DeepClone());
+
+    /// <summary>The length of the array before <c>[*]</c>; zero when there is no array there.</summary>
+    public override int CountRepeats(string pattern)
+    {
+        var star = pattern.IndexOf("[*]", StringComparison.Ordinal);
+        if (star <= 0) throw new FormatException($"'{pattern}': put the index on an array, e.g. results[i].");
+        return Find(pattern[..star]) is JsonArray array ? array.Count : 0;
+    }
+
+    public override int IndexBase => 0;
 
     public override string Serialize() => Root.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
 
@@ -181,6 +201,14 @@ public sealed class XmlContent(XDocument document) : MessageContent
     }
 
     public override MessageContent Clone() => new XmlContent(new XDocument(Document));
+
+    /// <summary>The number of nodes the XPath before <c>[*]</c> selects.</summary>
+    public override int CountRepeats(string pattern)
+    {
+        var star = pattern.IndexOf("[*]", StringComparison.Ordinal);
+        if (star <= 0) throw new FormatException($"'{pattern}': put the index on a node set, e.g. /order/item[i].");
+        return Document.XPathEvaluate(pattern[..star]) is IEnumerable<object> nodes ? nodes.Count() : 0;
+    }
 
     public override string Serialize() => Document.Declaration is null ? Document.ToString(SaveOptions.DisableFormatting) : Document.Declaration + Document.ToString(SaveOptions.DisableFormatting);
 

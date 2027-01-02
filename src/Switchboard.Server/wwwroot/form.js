@@ -405,6 +405,13 @@ const STEPS = {
       { key: 'destinations', label: 'Destinations', kind: 'destinations', hint: 'Skipped destinations are stored as filtered, with the reason. In a script: destinationSet.remove(\'name\') or destinationSet.removeAllExcept([\'a\', \'b\']).' },
     ],
   },
+  forEach: {
+    label: 'Loop over repeats', nested: true, template: { type: 'forEach', field: 'OBX[i]', steps: [] },
+    fields: [
+      { key: 'field', label: 'Repeating path', required: true, hint: 'Put the index where the repeat is: OBX[i], PID-3[i] or PID-5.i in HL7, results[i] in JSON, /order/item[i] in XML, row[i] for delimited records.' },
+      { key: 'index', label: 'Index name', placeholder: 'i', hint: 'The steps inside use it in paths (OBX[i]-5), in values (${i}) and as a variable in scripts. It counts from 1, or from 0 in JSON paths. A loop inside a loop needs another name.' },
+    ],
+  },
 };
 
 const OPERATORS = [['equals', 'equals'], ['notEquals', 'does not equal'], ['in', 'is one of'], ['notIn', 'is not one of'], ['contains', 'contains'],
@@ -587,54 +594,112 @@ function connectorPicker(types, current, onPick, label) {
 
 // ---------------------------------------------------------------- filter and steps
 
+// a repeating path per data type, with the index where the repeat is; data types missing here cannot iterate
+const LOOP_EXAMPLES = { hl7v2: 'OBX[i]', json: 'results[i]', dicom: 'series[i]', xml: '/order/item[i]', delimited: 'row[i]' };
+const LOOP_HINT = 'Put the index where the repeat is: OBX[i] (segments), PID-3[i] (repetitions) or PID-5.i (components) in HL7, results[i] in JSON, /order/item[i] in XML, row[i] for delimited records.';
+
+/** The first of i, j, k... that no enclosing loop uses, so nested loops get names of their own. */
+const freeIndex = (scope) => ['i', 'j', 'k', 'm', 'n'].find((n) => !scope.includes(n)) ?? `i${scope.length}`;
+
+const loopExample = (type, index) => (LOOP_EXAMPLES[type] ?? 'OBX[i]').replace('[i]', `[${index}]`);
+
+function modeSelect(value, label, onPick, words = ['all', 'any']) {
+  const select = h('select', { 'aria-label': label, onchange: () => onPick(select.value) },
+    h('option', { value: 'all', selected: (value ?? 'all') === 'all' || null }, words[0]), h('option', { value: 'any', selected: value === 'any' || null }, words[1]));
+  return select;
+}
+
+const moveTools = (n, what, list, i, commit) => h('span', { class: 'step-tools' },
+  h('button', { type: 'button', class: 'btn icon-btn ghost sm', 'aria-label': `Move ${what} ${n} up`, title: 'Move up', disabled: i === 0 || null, onclick: () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; commit(); } }, icon('up')),
+  h('button', { type: 'button', class: 'btn icon-btn ghost sm', 'aria-label': `Move ${what} ${n} down`, title: 'Move down', disabled: i === list.length - 1 || null, onclick: () => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; commit(); } }, icon('down')),
+  removeButton(`Remove ${what} ${n}`, () => { list.splice(i, 1); commit(); }));
+
+/** "Add rule" and, where the data type can iterate, "Add loop over repeats". */
+function addRuleButtons(type, scope, add) {
+  const index = freeIndex(scope);
+  return h('div', { class: 'add-row' },
+    h('button', { type: 'button', class: 'btn sm ghost add', onclick: () => add({ field: '', value: '' }) }, icon('plus'), 'Add rule'),
+    LOOP_EXAMPLES[type] ? h('button', { type: 'button', class: 'btn sm ghost add', onclick: () => add({ op: 'forEach', field: loopExample(type, index), ...(index === 'i' ? {} : { index }), rules: [] }) }, icon('plus'), 'Add loop over repeats') : null);
+}
+
 function filterEditor(owner, changed, dataType, base) {
-  const example = PATH_EXAMPLES[dataType ?? 'hl7v2'] || 'field';
+  const type = dataType ?? 'hl7v2';
   const box = h('div', { class: 'rules' });
   const draw = () => {
     const filter = owner.filter;
     const rules = filter?.rules ?? [];
     const ensure = () => (owner.filter ??= { rules: [] });
-    const rows = rules.map((rule, i) => {
-      const at = `${base}filter.rules[${i}]`;
-      const op = rule.op ?? 'equals';
-      const field = h('input', { type: 'text', value: rule.field ?? '', placeholder: example, 'aria-label': `Rule ${i + 1} field`, spellcheck: 'false', 'data-path': `${at}.field`, oninput: () => { set(rule, 'field', field.value); changed(); } });
-      const opSel = h('select', { 'aria-label': `Rule ${i + 1} condition`, onchange: () => {
-        set(rule, 'op', opSel.value === 'equals' ? undefined : opSel.value);
-        if (['in', 'notIn'].includes(opSel.value)) { rule.values = rule.values ?? (rule.value ? [rule.value] : []); delete rule.value; }
-        else if (rule.values) { rule.value = rule.values[0]; delete rule.values; }
-        changed(); draw();
-      } }, OPERATORS.map(([v, l]) => h('option', { value: v, selected: op === v || null }, l)));
-      let value = null;
-      if (op === 'script') {
-        value = codeArea(rule.script, (v) => { set(rule, 'script', v); changed(); }, 3, `Rule ${i + 1} script`);
-        value.dataset.path = `${at}.script`;
-      } else if (['in', 'notIn'].includes(op)) {
-        const input = h('input', { type: 'text', value: (rule.values ?? []).join(', '), placeholder: 'A01, A04, A08', 'aria-label': `Rule ${i + 1} values, comma-separated`, spellcheck: 'false', 'data-path': `${at}.values`,
-          oninput: () => { rule.values = input.value.split(',').map((s) => s.trim()).filter(Boolean); changed(); } });
-        value = input;
-      } else if (!['exists', 'notExists'].includes(op)) {
-        const input = h('input', { type: 'text', value: rule.value ?? '', placeholder: 'value', 'aria-label': `Rule ${i + 1} value`, spellcheck: 'false', 'data-path': `${at}.value`, oninput: () => { set(rule, 'value', input.value); changed(); } });
-        value = input;
-      }
-      return h('div', { class: 'rule' + (op === 'script' ? ' script' : ''), 'data-path': at },
-        h('span', { class: 'rule-n', 'aria-hidden': 'true' }, i + 1),
-        op === 'script' ? null : field, opSel, value ?? h('span'),
-        h('label', { class: 'check', title: 'Reverse the rule' }, h('input', { type: 'checkbox', checked: rule.negate || null, onchange: (e) => { set(rule, 'negate', e.target.checked || undefined); changed(); } }), 'not'),
-        removeButton(`Remove rule ${i + 1}`, () => {
-          ensure().rules.splice(i, 1);
-          if (!owner.filter.rules.length) delete owner.filter;
-          changed(); draw();
-        }));
-    });
-    const mode = h('select', { 'aria-label': 'Combine rules', onchange: () => { set(ensure(), 'mode', mode.value === 'all' ? undefined : mode.value); changed(); } },
-      h('option', { value: 'all', selected: (filter?.mode ?? 'all') === 'all' || null }, 'all'), h('option', { value: 'any', selected: filter?.mode === 'any' || null }, 'any'));
+    // every edit that changes the shape redraws the whole filter; an emptied filter is removed, not left as { rules: [] }
+    const commit = () => { if (owner.filter && !owner.filter.rules.length) delete owner.filter; changed(); draw(); };
+    const mode = modeSelect(filter?.mode, 'Combine rules', (v) => { set(ensure(), 'mode', v === 'all' ? undefined : v); changed(); });
     fill(box,
       rules.length ? h('p', { class: 'sentence' }, 'Accept the message when ', mode, ' of these rules match.') : h('p', { class: 'placeholder-text' }, 'No rules: every message is accepted.'),
-      rows.length ? h('div', { class: 'rule-list' }, rows) : null,
-      h('button', { type: 'button', class: 'btn sm ghost add', onclick: () => { ensure().rules.push({ field: '', value: '' }); changed(); draw(); } }, icon('plus'), 'Add rule'));
+      ruleList(rules, `${base}filter.rules`, type, changed, commit, []),
+      addRuleButtons(type, [], (rule) => { ensure().rules.push(rule); commit(); }));
   };
   draw();
   return box;
+}
+
+/** The rows of one rule list; a loop is a card holding its own list. scope: index names of the loops around it. */
+function ruleList(rules, at, type, changed, commit, scope) {
+  if (!rules.length) return null;
+  const example = PATH_EXAMPLES[type] || 'field';
+  return h('div', { class: 'rule-list' }, rules.map((rule, i) => {
+    const path = `${at}[${i}]`;
+    const n = scope.length ? `${scope.length + 1}.${i + 1}` : String(i + 1);
+    if (rule.op === 'forEach') return loopRule(rule, rules, i, path, n, type, changed, commit, scope);
+    const op = rule.op ?? 'equals';
+    const field = h('input', { type: 'text', value: rule.field ?? '', placeholder: example, 'aria-label': `Rule ${n} field`, spellcheck: 'false', 'data-path': `${path}.field`, oninput: () => { set(rule, 'field', field.value); changed(); } });
+    const opSel = h('select', { 'aria-label': `Rule ${n} condition`, onchange: () => {
+      set(rule, 'op', opSel.value === 'equals' ? undefined : opSel.value);
+      if (['in', 'notIn'].includes(opSel.value)) { rule.values = rule.values ?? (rule.value ? [rule.value] : []); delete rule.value; }
+      else if (rule.values) { rule.value = rule.values[0]; delete rule.values; }
+      commit();
+    } }, OPERATORS.map(([v, l]) => h('option', { value: v, selected: op === v || null }, l)));
+    let value = null;
+    if (op === 'script') {
+      value = codeArea(rule.script, (v) => { set(rule, 'script', v); changed(); }, 3, `Rule ${n} script`);
+      value.dataset.path = `${path}.script`;
+    } else if (['in', 'notIn'].includes(op)) {
+      const input = h('input', { type: 'text', value: (rule.values ?? []).join(', '), placeholder: 'A01, A04, A08', 'aria-label': `Rule ${n} values, comma-separated`, spellcheck: 'false', 'data-path': `${path}.values`,
+        oninput: () => { rule.values = input.value.split(',').map((s) => s.trim()).filter(Boolean); changed(); } });
+      value = input;
+    } else if (!['exists', 'notExists'].includes(op)) {
+      const input = h('input', { type: 'text', value: rule.value ?? '', placeholder: 'value', 'aria-label': `Rule ${n} value`, spellcheck: 'false', 'data-path': `${path}.value`, oninput: () => { set(rule, 'value', input.value); changed(); } });
+      value = input;
+    }
+    return h('div', { class: 'rule' + (op === 'script' ? ' script' : ''), 'data-path': path },
+      h('span', { class: 'rule-n', 'aria-hidden': 'true' }, i + 1),
+      op === 'script' ? null : field, opSel, value ?? h('span'),
+      h('label', { class: 'check', title: 'Reverse the rule' }, h('input', { type: 'checkbox', checked: rule.negate || null, onchange: (e) => { set(rule, 'negate', e.target.checked || undefined); changed(); } }), 'not'),
+      moveTools(n, 'rule', rules, i, commit));
+  }));
+}
+
+/** A forEach rule: the repeating path, the index name, whether any or every repeat must pass, and the inner rules. */
+function loopRule(rule, rules, i, path, n, type, changed, commit, scope) {
+  const index = rule.index || 'i';
+  const field = h('input', { type: 'text', class: 'loop-path', value: rule.field ?? '', placeholder: loopExample(type, index), 'aria-label': `Rule ${n}: repeating path`, spellcheck: 'false', 'data-path': `${path}.field`,
+    oninput: () => { set(rule, 'field', field.value); changed(); } });
+  const name = h('input', { type: 'text', class: 'loop-index', value: rule.index ?? '', placeholder: 'i', 'aria-label': `Rule ${n}: index name`, spellcheck: 'false', 'data-path': `${path}.index`,
+    oninput: () => { set(rule, 'index', name.value.trim()); changed(); }, onchange: () => commit() });
+  const match = modeSelect(rule.match === 'all' ? 'all' : 'any', `Rule ${n}: which repeats must pass`, (v) => { set(rule, 'match', v === 'all' ? 'all' : undefined); changed(); }, ['every repeat', 'any repeat']);
+  const inner = rule.rules ?? (rule.rules = []);
+  const innerScope = [...scope, index];
+  return h('div', { class: 'rule-loop', 'data-path': path },
+    h('div', { class: 'rule-loop-head' },
+      h('span', { class: 'rule-n', 'aria-hidden': 'true' }, i + 1),
+      h('span', { class: 'loop-word' }, 'For each'), field, h('span', { class: 'loop-word' }, 'as'), name,
+      h('span', { class: 'loop-word' }, 'pass when'), match, h('span', { class: 'loop-word' }, 'passes'),
+      h('label', { class: 'check', title: 'Reverse the rule' }, h('input', { type: 'checkbox', checked: rule.negate || null, onchange: (e) => { set(rule, 'negate', e.target.checked || undefined); changed(); } }), 'not'),
+      moveTools(n, 'rule', rules, i, commit)),
+    h('div', { class: 'rule-loop-body' },
+      scope.length ? null : h('p', { class: 'hint' }, LOOP_HINT),
+      inner.length ? h('p', { class: 'sentence' }, 'A repeat passes when ', modeSelect(rule.mode, `Rule ${n}: combine the inner rules`, (v) => { set(rule, 'mode', v === 'all' ? undefined : v); changed(); }),
+        ' of these rules match. Write ', h('code', {}, `[${index}]`), ' in paths and ', h('code', {}, `\${${index}}`), ' in values.') : h('p', { class: 'placeholder-text' }, 'No rules yet: add what each repeat is checked for.'),
+      ruleList(inner, `${path}.rules`, type, changed, commit, innerScope),
+      addRuleButtons(type, innerScope, (r) => { inner.push(r.op === 'forEach' ? r : { ...r, field: rule.field ?? '' }); commit(); })));
 }
 
 const clipText = (t, n = 60) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -650,6 +715,7 @@ function describeStep(step) {
     case 'toMap': return `Save ${step.field || '…'} as ${step.key || '…'} in ${step.map ?? 'channel'}Map`;
     case 'script': return clipText(step.code, 70) || 'Empty script';
     case 'destinationSet': return { remove: 'Skip the ticked destinations', removeAll: 'Send to no destination', removeAllExcept: 'Send only to the ticked destinations' }[step.action ?? 'remove'];
+    case 'forEach': { const n = (step.steps ?? []).length; return `For each ${step.field || '…'}${step.index ? ` as ${step.index}` : ''}: ${n} step${n === 1 ? '' : 's'}`; }
     default: return step.type;
   }
 }
@@ -661,7 +727,8 @@ function stepsEditor(owner, key, ctx, changed, emptyText, base, source = false) 
   const draw = () => {
     const steps = owner[key] ?? [];
     const commit = (list) => { if (list.length) owner[key] = list; else delete owner[key]; changed(); draw(); };
-    const types = Object.entries(STEPS).filter(([, s]) => source || !s.sourceOnly);
+    const loops = !!LOOP_EXAMPLES[ctx.model?.dataType ?? 'hl7v2'];
+    const types = Object.entries(STEPS).filter(([, s]) => (source || !s.sourceOnly) && (loops || !s.nested));
     const add = menu(h('button', { type: 'button', class: 'btn sm ghost add', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('plus'), 'Add step'),
       types.map(([t, s]) => ({ label: s.label, onclick: () => { const step = clone(s.template); expanded.add(step); commit([...steps, step]); } })), { align: 'start' });
     fill(box,
@@ -691,7 +758,9 @@ function stepsEditor(owner, key, ctx, changed, emptyText, base, source = false) 
               (() => { const id = newId(); return h('div', { class: 'field' }, h('label', { class: 'label', for: id }, 'Description'), h('input', { type: 'text', id, value: step.name ?? '', placeholder: 'Optional', oninput: (e) => { set(step, 'name', e.target.value); changed(); } })); })(),
               h('div', { class: 'field check-field wide' }, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: step.enabled !== false || null, onchange: (e) => { set(step, 'enabled', e.target.checked ? undefined : false); changed(); draw(); } }), 'Run this step'))),
             grid(step, spec.fields, ctx, changed, `${at}.`),
-            spec.withFilter ? [h('p', { class: 'hint' }, 'Only when the message matches these rules (no rules: always).'), filterEditor(step, changed, ctx.model?.dataType ?? 'hl7v2', `${at}.`)] : null) : null);
+            spec.withFilter ? [h('p', { class: 'hint' }, 'Only when the message matches these rules (no rules: always).'), filterEditor(step, changed, ctx.model?.dataType ?? 'hl7v2', `${at}.`)] : null,
+            spec.nested ? h('div', { class: 'loop-steps' }, h('p', { class: 'hint' }, 'Run for each repeat, in order. The repeats are counted once, before the first step.'),
+              stepsEditor(step, 'steps', ctx, changed, 'No steps yet: add what to do with each repeat.', `${at}.`, source)) : null) : null);
       })) : null,
       add);
   };
@@ -1045,12 +1114,12 @@ export function channelForm(container, model, ctx, onChange, { section: initial 
       let p = path, el = null;
       while (p && !(el = body.querySelector(`[data-path="${CSS.escape(p)}"]`))) p = parentPath(p) === p ? '' : parentPath(p);
       if (!el || (el.classList.contains('dest-item') && p !== path)) { if (el) el.classList.add('invalid'); loose.push(error); continue; }
-      const holder = el.closest('.field, .rule, .step, .kv-row') ?? el;
+      const holder = el.closest('.field, .rule, .rule-loop, .step, .kv-row') ?? el;
       holder.classList.add('invalid');
       holder.closest('details')?.setAttribute('open', '');
       const exact = p === path;
       const message = exact ? (/^is required/.test(text) ? 'This field is required.' : text.charAt(0).toUpperCase() + text.slice(1)) : error;
-      const target = holder.classList.contains('step') ? holder.querySelector('.step-head') : null;
+      const target = holder.classList.contains('step') ? holder.querySelector('.step-head') : holder.classList.contains('rule-loop') ? holder.querySelector('.rule-loop-head') : null;
       const node = h('p', { class: 'field-error' }, icon('warn'), h('span', {}, message));
       if (target) target.after(node); else holder.append(node);
     }

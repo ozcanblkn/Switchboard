@@ -117,6 +117,29 @@ public sealed class Hl7Message
         segment!.SetField(p.Field.Value, p.Repetition, p.Component, p.SubComponent, text);
     }
 
+    /// <summary>How many repeats the position marked <c>*</c> has: segments (<c>OBX[*]</c>), field repetitions
+    /// (<c>PID-3[*]</c>), components (<c>PID-5.*</c>) or sub-components (<c>PID-3.4.*</c>). An empty field has none.</summary>
+    public int CountRepeats(string pattern)
+    {
+        var m = Hl7Path.RepeatPattern().Match(pattern.Trim());
+        if (!m.Success || pattern.Count(c => c == '*') != 1)
+            throw new FormatException($"'{pattern}' does not mark one repeat. Expected forms like OBX[i], PID-3[i] or PID-5.i.");
+        static int N(System.Text.RegularExpressions.Group g) => g.Success ? int.Parse(g.Value, System.Globalization.CultureInfo.InvariantCulture) : 1;
+        static bool Star(System.Text.RegularExpressions.Group g) => g.Value == "*";
+        var name = m.Groups["seg"].Value.ToUpperInvariant();
+        if (Star(m.Groups["occ"])) return Count(name);
+        var segment = FindSegment(name, N(m.Groups["occ"]));
+        if (segment is null || !m.Groups["field"].Success) return 0;
+        var field = N(m.Groups["field"]);
+        if (name == "MSH" && field <= 2) return 1; // the delimiters never repeat
+        if (Star(m.Groups["rep"])) return Parts(segment.GetField(field, 1, null, null, whole: true), Delimiters.Repetition);
+        var rep = N(m.Groups["rep"]);
+        if (Star(m.Groups["comp"])) return Parts(segment.GetField(field, rep, null, null), Delimiters.Component);
+        return Parts(segment.GetField(field, rep, N(m.Groups["comp"]), null), Delimiters.SubComponent);
+    }
+
+    private static int Parts(string text, char separator) => text.Length == 0 ? 0 : text.Count(c => c == separator) + 1;
+
     public IEnumerable<Hl7Segment> GetSegments(string name) => _segments.Where(s => s.Name == name);
 
     public int Count(string segmentName) => _segments.Count(s => s.Name == segmentName);
@@ -181,11 +204,11 @@ public sealed class Hl7Segment
     /// <summary>Number of the last field present (MSH counts MSH-1 as a field, per the standard).</summary>
     public int FieldCount => _fields.Count - 1;
 
-    internal string GetField(int field, int repetition, int? component, int? subComponent)
+    internal string GetField(int field, int repetition, int? component, int? subComponent, bool whole = false)
     {
         if (field >= _fields.Count) return "";
         var text = _fields[field];
-        if (Name == "MSH" && field <= 2) return text;
+        if (whole || (Name == "MSH" && field <= 2)) return text;
         text = Pick(text, _d.Repetition, repetition);
         if (component is null) return text;
         text = Pick(text, _d.Component, component.Value);

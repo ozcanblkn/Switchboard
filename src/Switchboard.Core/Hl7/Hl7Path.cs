@@ -41,6 +41,10 @@ public sealed partial record Hl7Path(string Segment, int SegmentOccurrence, int?
 
     [GeneratedRegex(@"^(?<seg>[A-Za-z][A-Za-z0-9]{2})(?:\[(?<occ>\d+)\])?(?:-(?<field>\d+)(?:\[(?<rep>\d+)\])?(?:[.-](?<comp>\d+)(?:[.-](?<sub>\d+))?)?)?$")]
     private static partial Regex PathRegex();
+
+    /// <summary>A path where one index is <c>*</c>, as <see cref="Hl7Message.CountRepeats"/> reads it.</summary>
+    [GeneratedRegex(@"^(?<seg>[A-Za-z][A-Za-z0-9]{2})(?:\[(?<occ>\d+|\*)\])?(?:-(?<field>\d+)(?:\[(?<rep>\d+|\*)\])?(?:[.-](?<comp>\d+|\*)(?:[.-](?<sub>\d+|\*))?)?)?$")]
+    internal static partial Regex RepeatPattern();
 }
 
 /// <summary>HL7 v2 escape sequences (chapter 2.7): \F\ \S\ \T\ \R\ \E\ and \Xhh..\.</summary>

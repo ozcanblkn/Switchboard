@@ -81,6 +81,10 @@ public sealed partial class DelimitedContent : MessageContent
         _dirty = true;
     }
 
+    /// <summary>Only records repeat: <c>row[*]</c> counts them.</summary>
+    public override int CountRepeats(string pattern) =>
+        pattern.Trim().StartsWith("row[*]", StringComparison.Ordinal) ? Rows.Count : throw new FormatException($"'{pattern}': put the index on the record, e.g. row[i].name.");
+
     public override MessageContent Clone()
     {
         var copy = new DelimitedContent(_format, _original, Header is null ? null : [.. Header], [.. Rows.Select(r => new List<string>(r))], _trailingSeparator, _recordSeparatorOut);

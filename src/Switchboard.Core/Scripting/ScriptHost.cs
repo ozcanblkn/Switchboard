@@ -62,16 +62,24 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
     private const string WrapperEnd = "\n})()";
 
     /// <summary>Runs a filter rule script; it must return a boolean (truthy values count as true).</summary>
-    public bool EvaluateFilter(string code, MessageContext ctx, ScriptLog log) =>
-        Run(code, ctx, log, (engine, result) => TypeConverter.ToBoolean(result));
+    /// <param name="indexes">The indexes of the <c>forEach</c> rules around this one, defined as variables.</param>
+    public bool EvaluateFilter(string code, MessageContext ctx, ScriptLog log, IReadOnlyDictionary<string, int>? indexes = null) =>
+        Run(code, ctx, log, (engine, result) => TypeConverter.ToBoolean(result), Define(indexes));
 
     /// <summary>Runs a transformer step. The script changes <c>msg</c> in place, or assigns a new value to it.</summary>
-    public void Transform(string code, MessageContext ctx, ScriptLog log) =>
+    /// <param name="indexes">The indexes of the <c>forEach</c> steps around this one, defined as variables.</param>
+    public void Transform(string code, MessageContext ctx, ScriptLog log, IReadOnlyDictionary<string, int>? indexes = null) =>
         Run<object?>(code, ctx, log, (engine, _) =>
         {
             ReadBack(engine, ctx);
             return null;
-        });
+        }, Define(indexes));
+
+    private static Action<Engine>? Define(IReadOnlyDictionary<string, int>? indexes) =>
+        indexes is null || indexes.Count == 0 ? null : engine =>
+        {
+            foreach (var (name, value) in indexes) engine.SetValue(name, value);
+        };
 
     /// <summary>Runs a script destination; its return value becomes the stored response.</summary>
     public string? RunDestination(string code, MessageContext ctx, ScriptLog log) =>

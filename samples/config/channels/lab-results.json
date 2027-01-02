@@ -22,6 +22,19 @@
   },
   "transformer": [
     {
+      "type": "forEach",
+      "name": "Trim result values",
+      "field": "OBX[i]",
+      "steps": [
+        {
+          "type": "replace",
+          "field": "OBX[i]-5.1",
+          "pattern": "^\\s+|\\s+$",
+          "replacement": ""
+        }
+      ]
+    },
+    {
       "type": "script",
       "name": "Flag critical values",
       "code": "var critical = [];\nfor (var i = 1; i <= msg.count('OBX'); i++) {\n  var code = msg.get('OBX[' + i + ']-3.1'), value = msg.get('OBX[' + i + ']-5');\n  if (isCritical(code, value)) {\n    msg.set('OBX[' + i + ']-8', 'AA');\n    critical.push(msg.get('OBX[' + i + ']-3.2') + ' ' + value + ' ' + msg.get('OBX[' + i + ']-6'));\n  }\n}\nif (critical.length) channelMap.put('critical', critical.join('; '));"
