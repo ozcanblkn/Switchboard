@@ -344,6 +344,9 @@ public static partial class ChannelValidator
             if (string.IsNullOrWhiteSpace(d.Name)) errors.Add($"{at}.name is required.");
             else if (!names.Add(d.Name)) errors.Add($"{at}.name '{d.Name}' is used twice.");
             if (d.Queue.RetryIntervalSeconds < 1) errors.Add($"{at}.queue.retryIntervalSeconds must be at least 1.");
+            if (d.Queue.Rotate && d.Queue.Mode == QueueMode.Never) errors.Add($"{at}.queue.rotate has no effect when the destination never queues; remove it.");
+            else if (d.Queue.Rotate && (d.WaitForPrevious || c.Destinations.Skip(i + 1).FirstOrDefault()?.WaitForPrevious == true))
+                errors.Add($"{at}.queue.rotate cannot be used in a chain of destinations that wait for the one before: the chain depends on order.");
             if (d.TimeoutSeconds < 1) errors.Add($"{at}.timeoutSeconds must be at least 1.");
             if (d.WaitForPrevious && i == 0) errors.Add($"{at}.waitForPrevious: the first destination has no destination before it to wait for.");
             switch (d)

@@ -17,7 +17,7 @@ Switchboard is built for integration teams that run on .NET and want their inter
 - **Configuration is code.** Channels, code templates and lookup tables are text files in a folder you keep in git. There is no binary export, and no database you have to back up just to keep your interfaces.
 - **One process, one file to back up.** The message store is SQLite in WAL mode with full-text search. No external database, broker or JVM.
 - **Explain every decision.** A filtered message says which rule rejected it and why. A failed step says which step, which line of script, and what it saw.
-- **Safe defaults.** Messages are stored before they are acknowledged. Queues are strict FIFO per destination. Scripts run in a sandbox with time, memory and recursion limits, and have no file, network or CLR access.
+- **Safe defaults.** Messages are stored before they are acknowledged. Queues are strict FIFO per destination unless a destination opts into rotation. Scripts run in a sandbox with time, memory and recursion limits, and have no file, network or CLR access.
 
 ## Features
 
@@ -31,7 +31,7 @@ Switchboard is built for integration teams that run on .NET and want their inter
 | Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, `destinationSet` (send this message to only some destinations, optionally under filter rules) and `script` steps, run in order |
 | FHIR | HL7 v2 to FHIR R4 templates: Patient, Encounter, Observation and DiagnosticReport resources, and transaction bundles for ADT and ORU messages with conditional updates keyed on the patient identifier ([docs/fhir.md](docs/fhir.md)) |
 | Scripting | Sandboxed modern JavaScript (via [Jint](https://github.com/sebastienros/jint)) with HL7 path access, maps, code templates, lookups, logging, routing to other channels, ACK building |
-| Reliability | Store before acknowledge; per-destination queue modes `never`, `onFailure`, `always`; strict FIFO; retry interval and retry limit; AR/CR treated as permanent, AE/CE and network errors as transient; unprocessed messages recovered on restart; destination chains (`waitForPrevious`) that wait for a queued destination's reply; optional parallel processing per channel (`processingThreads`) with each destination queue still in order |
+| Reliability | Store before acknowledge; per-destination queue modes `never`, `onFailure`, `always`; strict FIFO, or rotation past a failing message where order does not matter; retry interval and retry limit; AR/CR treated as permanent, AE/CE and network errors as transient; unprocessed messages recovered on restart; destination chains (`waitForPrevious`) that wait for a queued destination's reply; optional parallel processing per channel (`processingThreads`) with each destination queue still in order |
 | Responses | Auto ACK on receipt or after processing (AA or AE with the reason), with per-channel codes (enhanced CA, CE, CR), fixed MSA-3 texts and MSH-15 accept acknowledgement handling; reply with a destination's response or the postprocessor's (`respondFrom`); response transformers read replies into maps or fail the delivery |
 | Channel scripts | Deploy and undeploy scripts, a preprocessor on the raw text, a postprocessor after all destinations; global deploy, undeploy, preprocessor and postprocessor scripts that run around every channel's; a server-wide configuration map (`configuration.json`) read with `$cfg('key')` in scripts and `${cfg:key}` in templates, edited in the console |
 | Alerts | Rules for errors, queue depth and inactivity (with active hours and days), per channel or tag, throttled; sent by e-mail, webhook or into a channel |
@@ -375,7 +375,7 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | `$c`, `$s`, `$r`, `$gc`, `$g`, `$()` | `channelMap`, `sourceMap`, `responseMap`, `globalChannelMap`, `globalMap`, `$()` |
 | Code template libraries | `templates/*.js`, one file per library (converted by the importer) |
 | Channel writer / reader, `router.routeMessage` | `channel` destination and source, `router.routeMessage` |
-| Queue on failure / always, retry count and interval | `queue.mode`, `maxRetries`, `retryIntervalSeconds` |
+| Queue on failure / always, retry count and interval, rotate | `queue.mode`, `maxRetries`, `retryIntervalSeconds`, `queue.rotate` |
 | Respond from | `respondFrom` |
 | Data types HL7 v2, JSON, XML, raw, delimited, EDI/X12; process batch | `dataType` (with `delimited` settings), `source.batch` |
 | Database reader / writer, File reader / writer (local, SMB, SFTP, FTP, S3), SMTP sender | `database` source and destination; `file` (UNC path for SMB), `sftp`, `ftp` and `s3` source and destination; `smtp` destination |

@@ -92,6 +92,8 @@ The queue worker retries the head of the queue at `retryIntervalSeconds`. A perm
 
 `always` puts every message through the queue, so a slow receiver never slows the source. `never` makes one attempt and records the outcome.
 
+Where order does not matter (results copied to an archive, notifications), `queue.rotate` lets later messages pass a failing one: the worker takes the entry due soonest rather than the oldest, so a message that failed waits for its retry while the rest go out. New messages still join the queue behind it, and a chain of `waitForPrevious` destinations cannot rotate.
+
 ### Destination chains
 
 Destinations always run in list order, and each one's filter and transformer see the replies of the destinations before it in `responseMap`. What `waitForPrevious: true` adds is what happens when the destination before it is queued (queue mode `always`, or a failed first attempt under `onFailure`):

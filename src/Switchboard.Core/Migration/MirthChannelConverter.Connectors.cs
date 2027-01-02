@@ -673,8 +673,8 @@ internal sealed partial class MirthChannelConverter
         var interval = Seconds(props, "retryIntervalMillis") ?? 10;
         if (Int(props, "threadCount") is > 1 and var threads)
             Info(element, $"Mirth sent with {threads} threads. Switchboard keeps one ordered queue per destination.");
-        if (Bool(props, "rotate"))
-            Info(element, "Mirth rotated failed messages to the back of the queue. Switchboard keeps strict order and retries the first message until it succeeds.");
+        // Mirth only rotates with the queue switched on
+        var rotate = Bool(props, "rotate") && enabled;
 
         if (!enabled)
         {
@@ -684,7 +684,7 @@ internal sealed partial class MirthChannelConverter
         }
         if (retries > 0)
             Info(element, $"Mirth retried {retries} times before queueing. Switchboard queues on the first failure and retries from the queue until the message is delivered.");
-        return new QueueSettings { Mode = sendFirst ? QueueMode.OnFailure : QueueMode.Always, RetryIntervalSeconds = interval };
+        return new QueueSettings { Mode = sendFirst ? QueueMode.OnFailure : QueueMode.Always, RetryIntervalSeconds = interval, Rotate = rotate };
     }
 
     private (DatabaseDriver? Driver, string ConnectionString) Connection(XElement? props, string suffix, string element)

@@ -129,6 +129,7 @@ Velocity variables in file names, URLs, headers and e-mail fields are translated
 | Queue on failure | `onFailure`, retrying until delivered |
 | Queue always | `always` |
 | Retry interval | `retryIntervalSeconds` (rounded up to whole seconds) |
+| Rotate queue | `queue.rotate` (only with the queue on, as in Mirth) |
 | Respond from None | `response: none` |
 | Auto-generate before processing, or respond before processing | `response: onReceive` |
 | Auto-generate after the source transformer or after destinations | `response: afterProcessing` |

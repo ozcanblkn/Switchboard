@@ -289,11 +289,11 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task<DestinationRecord?> NextQueuedAsync(string channelId, string destination, CancellationToken ct)
+    public async Task<DestinationRecord?> NextQueuedAsync(string channelId, string destination, bool rotate, CancellationToken ct)
     {
         await using var c = await OpenAsync(ct).ConfigureAwait(false);
         await using var cmd = c.CreateCommand();
-        cmd.CommandText = $"SELECT {DestinationColumns} FROM destinations WHERE channel_id = $c AND name = $n AND status = 'Queued' ORDER BY message_id LIMIT 1;";
+        cmd.CommandText = $"SELECT {DestinationColumns} FROM destinations WHERE channel_id = $c AND name = $n AND status = 'Queued' ORDER BY {(rotate ? "COALESCE(next_attempt_at, 0), message_id" : "message_id")} LIMIT 1;";
         cmd.Parameters.AddWithValue("$c", channelId);
         cmd.Parameters.AddWithValue("$n", destination);
         await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);

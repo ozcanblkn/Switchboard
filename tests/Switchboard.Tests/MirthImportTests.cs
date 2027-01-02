@@ -668,6 +668,18 @@ public sealed class MirthImportTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void Rotating_queues_keep_rotate_only_with_the_queue_on(bool queueEnabled, bool rotate)
+    {
+        var queue = $"<queueEnabled>{queueEnabled.ToString().ToLowerInvariant()}</queueEnabled><rotate>true</rotate><retryCount>0</retryCount>";
+        var channel = One(Channel("Rotating", "Channel Reader", "", ScriptDestination("Out", queue))).Definition!;
+
+        Assert.Equal(rotate, channel.Destinations.Single().Queue.Rotate);
+        Assert.Empty(ChannelValidator.Validate(channel, []));
+    }
+
+    [Theory]
     [InlineData("HL7V2", DataType.Hl7v2)]
     [InlineData("JSON", DataType.Json)]
     [InlineData("XML", DataType.Xml)]

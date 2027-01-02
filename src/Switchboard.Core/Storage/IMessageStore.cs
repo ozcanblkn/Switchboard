@@ -117,8 +117,9 @@ public interface IMessageStore
 
     Task SaveDestinationAsync(DestinationRecord destination, bool storeContent, CancellationToken ct);
 
-    /// <summary>The oldest queued entry for a destination (strict FIFO), if it is due.</summary>
-    Task<DestinationRecord?> NextQueuedAsync(string channelId, string destination, CancellationToken ct);
+    /// <summary>The oldest queued entry for a destination (strict FIFO). With <paramref name="rotate"/>, the entry due
+    /// soonest instead, so one that failed and waits for its retry lets the others past.</summary>
+    Task<DestinationRecord?> NextQueuedAsync(string channelId, string destination, bool rotate, CancellationToken ct);
 
     Task<int> QueueDepthAsync(string channelId, string destination, CancellationToken ct);
 

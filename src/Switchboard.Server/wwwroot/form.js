@@ -740,6 +740,7 @@ function destinations(model, ctx, changed, redraw, open) {
           { key: 'queue.mode', label: 'Queue', kind: 'select', options: [['onFailure', 'When sending fails'], ['always', 'Always (answer first, send after)'], ['never', 'Never (fail the message)']], placeholder: 'when sending fails' },
           { key: 'queue.retryIntervalSeconds', label: 'Retry every (s)', kind: 'number', placeholder: '10' },
           { key: 'queue.maxRetries', label: 'Give up after', kind: 'number', placeholder: 'never', hint: 'Empty retries until it works: nothing is dropped silently.' },
+          { key: 'queue.rotate', label: 'Let later messages pass a failing one', kind: 'bool', hint: 'A message waiting for its retry no longer holds the queue. Order is lost, so leave this off for ADT and orders.' },
           { key: 'timeoutSeconds', label: 'Timeout (s)', kind: 'number', placeholder: '30' },
           { key: 'outboundDataType', label: 'Send as', kind: 'select', options: DATA_TYPES, placeholder: 'same as channel' },
         ], ctx, changed),

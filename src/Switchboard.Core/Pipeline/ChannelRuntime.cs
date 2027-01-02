@@ -819,7 +819,8 @@ public sealed class DestinationRuntime : IAsyncDisposable
     }
 
     /// <summary>Delivers queued messages oldest first. The head of the queue blocks the rest until it is sent or
-    /// fails permanently: for ADT and orders, delivering A08 before the A01 it updates is worse than waiting.</summary>
+    /// fails permanently: for ADT and orders, delivering A08 before the A01 it updates is worse than waiting. With
+    /// <c>queue.rotate</c> the entry due soonest goes next, so a failing message waits for its retry behind the rest.</summary>
     private async Task RunQueueAsync(CancellationToken ct)
     {
         var retry = TimeSpan.FromSeconds(Math.Max(1, Definition.Queue.RetryIntervalSeconds));
@@ -830,7 +831,7 @@ public sealed class DestinationRuntime : IAsyncDisposable
                 DestinationRecord? head;
                 try
                 {
-                    head = await _svc.Store.NextQueuedAsync(ChannelId, Definition.Name, ct).ConfigureAwait(false);
+                    head = await _svc.Store.NextQueuedAsync(ChannelId, Definition.Name, Definition.Queue.Rotate, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

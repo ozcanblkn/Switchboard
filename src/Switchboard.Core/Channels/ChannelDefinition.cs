@@ -786,6 +786,10 @@ public sealed record QueueSettings
     public int RetryIntervalSeconds { get; init; } = 10;
     /// <summary>0 retries forever, which is the right default for clinical data: a message is never silently dropped.</summary>
     public int MaxRetries { get; init; } = 0;
+
+    /// <summary>A message that failed and waits for its retry lets the messages behind it go first, instead of holding
+    /// the queue. Delivery order is then no longer guaranteed, so leave it off for ADT and orders.</summary>
+    public bool Rotate { get; init; }
 }
 
 public enum QueueMode

@@ -139,7 +139,7 @@ public sealed class EncryptionTests : IDisposable
         Assert.Equal("Doe^Jane", detail.ChannelMap["patient"]);
         Assert.Equal("admitting Doe^Jane", detail.Log.Single().Text);
         Assert.Equal("MRN1", detail.Message.Metadata!["mrn"]);
-        var queued = (await store.NextQueuedAsync("adt", "emr", Ct))!;
+        var queued = (await store.NextQueuedAsync("adt", "emr", rotate: false, Ct))!;
         Assert.Contains("Doe^Jane", queued.Encoded);
         Assert.Equal("Doe^Jane", queued.ChannelMap!["patient"]);
     }
