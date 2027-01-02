@@ -64,7 +64,9 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 |---|---|
 | Name, description | `name`, `description`; the id is the name in lower case with dashes (`NORTH ADT Inbound` becomes `north-adt-inbound`), made unique within the export |
 | Disabled channel | `"enabled": false` |
-| Source data type HL7V2, JSON, XML, RAW | `dataType` `hl7v2`, `json`, `xml`, `raw`; other types become `raw` with a warning |
+| Source data type HL7V2, JSON, XML, RAW, DELIMITED, EDI/X12 | `dataType` `hl7v2`, `json`, `xml`, `raw`, `delimited`, `x12`; other types (NCPDP, DICOM, HL7 v3) become `raw` with a warning |
+| Delimited data type properties: column and record delimiters, quote token, column names, skipped header record | `delimited`: `columnSeparator`, `recordSeparator`, `quote`, `columnNames`, `header`. Fixed-width columns are flagged; a quote escape other than doubling gets a warning |
+| Process batch: HL7 v2 split on MSH, delimited split per record | `source.batch` with `split` `hl7` or `delimited` (file and SFTP readers keep their own HL7 splitting, `splitBatch`). JavaScript batch scripts and other delimited split modes are flagged: Mirth calls its script once per message with a reader, Switchboard calls `source.batch.code` once with the whole payload |
 | Destination outbound data type, when it differs | `outboundDataType` |
 | Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor`; scripts that only hold comments and `return` are dropped |
 | Custom metadata columns | `metadata`, reading the same map variable (`${mrn}`); the default SOURCE and TYPE columns are dropped because every message already carries its source and type |
@@ -188,7 +190,7 @@ Passwords for databases, SFTP, key passphrases and SMTP, and literal credentials
 | Outbound templates, custom connector templates (anything other than the encoded message) | Flagged; build the content in a script step and assign it to `tmp`. |
 | XSLT, iterator and other step types, filters and transformers from before Mirth 3.5 | Flagged and left out. |
 | Code template libraries, alerts, the configuration map | Reported once for the export. Copy functions into `templates/*.js`, write rules in `alerts.json`, and supply configuration values as environment variables. |
-| Attachments, encrypted storage, MLLP release 2, polling schedules other than an interval, batch processing on MLLP listeners | Flagged where they appear. |
+| Attachments, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |
 
 ## A checklist for each channel
 

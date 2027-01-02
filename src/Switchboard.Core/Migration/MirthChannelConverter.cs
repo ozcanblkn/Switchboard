@@ -25,6 +25,15 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
 
         // everything is converted even when the source cannot be, so the report shows the whole job
         var source = ConvertSource(sourceConnector);
+        var delimited = _dataType == DataType.Delimited ? DelimitedOf(sourceConnector.Element("transformer")?.Element("inboundProperties")) : null;
+        if (_dataType == DataType.X12) X12Of(sourceConnector.Element("transformer")?.Element("inboundProperties"));
+        if (source is not null && BatchOf(sourceConnector, source is FileSource or SftpSource) is { } batch)
+            source = source switch
+            {
+                FileSource file => file with { Batch = batch, SplitBatch = false },
+                SftpSource sftp => sftp with { Batch = batch, SplitBatch = false },
+                _ => source with { Batch = batch },
+            };
         var filter = ConvertFilter(sourceConnector.Element("filter"), "source");
         var transformer = ConvertSteps(sourceConnector.Element("transformer"), "source transformer");
         var destinationNames = DestinationNames();
@@ -49,6 +58,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             Description = Text(channel, "description") is { Length: > 0 } d ? d : null,
             Enabled = Enabled(),
             DataType = _dataType,
+            Delimited = delimited,
             Source = source,
             Filter = filter,
             Transformer = transformer,
@@ -288,6 +298,8 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             case "JSON": return DataType.Json;
             case "XML": return DataType.Xml;
             case "RAW": return DataType.Raw;
+            case "DELIMITED": return DataType.Delimited;
+            case "EDI/X12" or "X12": return DataType.X12;
             default:
                 Warn(element, $"Switchboard has no {mirth} data type; raw is used. Parse the text in a script step.");
                 return DataType.Raw;

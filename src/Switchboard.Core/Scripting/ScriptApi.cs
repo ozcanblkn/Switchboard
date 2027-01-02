@@ -187,3 +187,54 @@ public sealed class LookupTables
         _tables = tables;
     }
 }
+
+/// <summary><c>msg</c> for delimited channels: <c>msg.get('row[2].name')</c>, <c>msg.count()</c>, <c>msg.toJson()</c>.</summary>
+public sealed class DelimitedScript(DelimitedContent content, Jint.Engine engine)
+{
+    internal DelimitedContent Content { get; } = content;
+
+    public string Get(string path) => Content.Get(path);
+
+    public DelimitedScript Set(string path, object? value)
+    {
+        Content.Set(path, Convert.ToString(value, CultureInfo.InvariantCulture));
+        return this;
+    }
+
+    public bool Exists(string path) => Content.Get(path).Length > 0;
+
+    /// <summary>Number of records, not counting the header row.</summary>
+    public int Count() => Content.Rows.Count;
+
+    public string[] Columns() => [.. Content.ColumnNames];
+
+    /// <summary>The records as JavaScript objects keyed by column name (arrays when the columns have no names).</summary>
+    public Jint.Native.JsValue ToJson() => new Jint.Native.Json.JsonParser(engine).Parse(Content.ToJson().ToJsonString());
+
+    public override string ToString() => Content.Serialize();
+}
+
+/// <summary><c>msg</c> for X12 channels: <c>msg.get('NM1[2]-03')</c>, <c>msg.set('CLM-05-1', '11')</c>.</summary>
+public sealed class X12Script(X12Content content)
+{
+    internal X12Content Content { get; } = content;
+
+    public string Get(string path) => Content.Get(path);
+
+    public X12Script Set(string path, object? value)
+    {
+        Content.Set(path, Convert.ToString(value, CultureInfo.InvariantCulture));
+        return this;
+    }
+
+    public bool Exists(string path) => Content.Exists(path);
+
+    public int Count(string segment) => Content.Count(segment);
+
+    /// <summary>The segments with this id as text, without their terminators.</summary>
+    public string[] Segments(string id) => [.. Content.Segments.Where(s => s.Id == id).Select(Content.Text)];
+
+    public string[] SegmentNames() => [.. Content.Segments.Select(s => s.Id)];
+
+    public override string ToString() => Content.Serialize();
+}

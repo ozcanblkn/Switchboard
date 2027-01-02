@@ -24,8 +24,9 @@ Switchboard is built for integration teams that run on .NET and want their inter
 | Area | What you get |
 |---|---|
 | Sources | MLLP listener (with idle timeout, connection limit, frame size limit), HTTP endpoint with optional API key, file reader (polling, minimum file age, move or delete, HL7 batch splitting), SFTP reader (host key pinning, password or key), database reader (SQL Server, PostgreSQL, SQLite: polling query, row as message or JSON, mark-as-read statement), channel reader, JavaScript poller |
+| Batch processing | Any source can split one payload into several messages: HL7 batches, JSON arrays (optionally at a path), delimited records with the header repeated, X12 transaction sets in their envelope, or a JavaScript splitter; parts are stored and processed in order and share a searchable `batchId` ([docs/data-types.md](docs/data-types.md)) |
 | Destinations | MLLP sender (persistent connection, ACK checking), HTTP (any method, headers, templated URL), file writer (templated names, atomic writes, path traversal guard), SFTP upload (atomic rename), database writer (parameterised statements), e-mail (templated subject and body, message attachment), channel writer, JavaScript |
-| Data types | HL7 v2, JSON, XML and raw text, per channel and per destination output |
+| Data types | HL7 v2, JSON, XML, raw text, delimited text (CSV, tab or pipe separated, quoting, header row, conversion to JSON) and X12 (delimiters from ISA, segment and element paths such as `NM1[2]-03`), per channel and per destination output |
 | Filters | Declarative rules (`equals`, `in`, `contains`, `matches`, `exists` and more, with `all`/`any`) or a script; every rejection carries a human-readable reason |
 | Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, and `script` steps, run in order |
 | FHIR | HL7 v2 to FHIR R4 templates: Patient, Encounter, Observation and DiagnosticReport resources, and transaction bundles for ADT and ORU messages with conditional updates keyed on the patient identifier ([docs/fhir.md](docs/fhir.md)) |
@@ -149,6 +150,8 @@ Comments and trailing commas are allowed in channel files. A file that does not 
 
 `PID-5.1` is the first component of field 5. `OBX[2]-5` is field 5 of the second OBX segment. `PID-3[2].1` is the first component of the second repetition. `PID-5-1` is accepted as well. Setting a component escapes the value; setting a whole field takes it as raw HL7.
 
+JSON channels use dotted paths (`patient.ids[0].value`), XML channels XPath, delimited channels a record and a column (`row[2].name`, `row[2].3`) and X12 channels a segment, element and component (`NM1[2]-03`, `CLM-05-1`). [docs/data-types.md](docs/data-types.md) covers each data type and batch splitting.
+
 ### Templates in values
 
 Any string value in a step, a file name, a URL or a header can use `${...}`: an HL7 path (`${PID-3.1}`), a map entry (`${mrn}` or `${channelMap.mrn}`), `${messageId}`, `${channelId}`, `${uuid}`, `${date:yyyyMMdd}`, `${receivedAt:o}` or `${env:FHIR_TOKEN}`.
@@ -159,7 +162,7 @@ Scripts are plain JavaScript. What they can use:
 
 | Name | What it is |
 |---|---|
-| `msg` | The message. For HL7: `msg.get('PID-5.1')`, `msg.set('PID-8', 'F')`, `msg.exists(path)`, `msg.count('OBX')`, `msg.segments('OBX')`, `msg.addSegment(text, after)`, `msg.removeSegment('NTE')`. For JSON: a plain object. For XML: `get`/`set` by XPath |
+| `msg` | The message. For HL7: `msg.get('PID-5.1')`, `msg.set('PID-8', 'F')`, `msg.exists(path)`, `msg.count('OBX')`, `msg.segments('OBX')`, `msg.addSegment(text, after)`, `msg.removeSegment('NTE')`. For JSON: a plain object. For XML: `get`/`set` by XPath. For delimited text: `msg.get('row[2].name')`, `set`, `count()`, `columns()`, `toJson()`. For X12: `msg.get('NM1[2]-03')`, `set`, `count('CLM')`, `segments('NM1')` |
 | `tmp` | Assign it to send something other than `msg` from a destination transformer (for example a FHIR resource) |
 | `channelMap`, `sourceMap`, `responseMap`, `globalChannelMap`, `globalMap` | `get`, `put`, `containsKey`, `remove`, `keys` |
 | `$('key')` | Looks a key up in the response, channel, source, global channel and global maps, in that order |
@@ -335,6 +338,7 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | Channel writer / reader, `router.routeMessage` | `channel` destination and source, `router.routeMessage` |
 | Queue on failure / always, retry count and interval | `queue.mode`, `maxRetries`, `retryIntervalSeconds` |
 | Respond from | `respondFrom` |
+| Data types HL7 v2, JSON, XML, raw, delimited, EDI/X12; process batch | `dataType` (with `delimited` settings), `source.batch` |
 | Database reader / writer, File (SFTP), SMTP sender | `database` source and destination, `sftp` source and destination, `smtp` destination |
 | Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor` |
 | Response transformer | `responseTransformer` per destination |
@@ -350,13 +354,13 @@ Moving a channel over is mostly mechanical, and the importer does that part. Giv
 dotnet Switchboard.Server.dll import-mirth north-export.xml --out config/channels --disable
 ```
 
-or choose **Import from Mirth** on the Channels page to preview and save channels from the console. It converts connectors, queues, responses, rule builder rules, mapper and message builder steps and channel scripts, rewrites the common E4X patterns (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`), keeps passwords out of the files, and lists everything it could not convert, element by element. The real work left is in E4X-heavy scripts. See [docs/migrating-from-mirth.md](docs/migrating-from-mirth.md).
+or choose **Import from Mirth** on the Channels page to preview and save channels from the console. It converts connectors, queues, responses, data types (delimited and X12 included) and batch processing, rule builder rules, mapper and message builder steps and channel scripts, rewrites the common E4X patterns (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`), keeps passwords out of the files, and lists everything it could not convert, element by element. The real work left is in E4X-heavy scripts. See [docs/migrating-from-mirth.md](docs/migrating-from-mirth.md).
 
 ## What it does not do (yet)
 
 Be clear about the gaps before you plan a migration:
 
-- No DICOM, X12, web service (SOAP), JMS or FTP (plain, non-SSH) connectors.
+- No DICOM, web service (SOAP), JMS or FTP (plain, non-SSH) connectors. X12 is read and written as a data type but not validated against implementation guides, and NCPDP and HL7 v3 are not parsed (handle them as raw text).
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
 - The Mirth importer leaves uncommon E4X, code templates, alerts and unsupported connectors to you; it lists each of them.
 - No LDAP or SAML sign-in; connect a directory through an OpenID Connect provider instead.

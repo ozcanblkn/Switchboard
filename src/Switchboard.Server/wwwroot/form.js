@@ -5,7 +5,13 @@ import { h, fill } from './dom.js';
 
 const ENCODINGS = ['utf-8', 'iso-8859-1', 'iso-8859-9', 'windows-1252', 'windows-1254', 'us-ascii'];
 const DRIVERS = [['sqlServer', 'SQL Server'], ['postgres', 'PostgreSQL'], ['sqlite', 'SQLite']];
-const DATA_TYPES = [['hl7v2', 'HL7 v2'], ['json', 'JSON'], ['xml', 'XML'], ['raw', 'Raw text']];
+const DATA_TYPES = [['hl7v2', 'HL7 v2'], ['json', 'JSON'], ['xml', 'XML'], ['raw', 'Raw text'], ['delimited', 'Delimited (CSV)'], ['x12', 'X12 (EDI)']];
+
+// an example path per data type, for placeholders and notes
+const PATH_EXAMPLES = { hl7v2: 'MSH-9.1', json: 'patient.ward', xml: '/order/patient/@mrn', delimited: 'row[1].ward', x12: 'NM1[2]-03', raw: '' };
+
+const BATCH_SPLITS = [['hl7', 'HL7 batch: one message per MSH'], ['jsonArray', 'JSON array: one message per element'], ['delimited', 'Delimited: one message per record'],
+  ['x12', 'X12: one message per transaction set'], ['script', 'Script: returns an array of strings']];
 
 const sftpFields = [
   { key: 'connection.host', label: 'Host', required: true },
@@ -48,7 +54,7 @@ export const SOURCES = {
       { key: 'minAgeSeconds', label: 'Skip files younger than (s)', kind: 'number', placeholder: '2' },
       { key: 'moveTo', label: 'Move read files to', hint: 'Empty deletes them after reading.' },
       { key: 'errorDirectory', label: 'Move unreadable files to' },
-      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true },
+      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true, hint: 'Ignored when a batch split is chosen below.' },
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
     ],
   },
@@ -60,7 +66,7 @@ export const SOURCES = {
       { key: 'pattern', label: 'File pattern', placeholder: '*.hl7' },
       { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '10' },
       { key: 'moveTo', label: 'Move read files to', hint: 'Empty deletes them after reading.' },
-      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true },
+      { key: 'splitBatch', label: 'Split HL7 batch files into messages', kind: 'bool', default: true, hint: 'Ignored when a batch split is chosen below.' },
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' }],
   },
   database: {
@@ -279,7 +285,8 @@ function kvEditor(obj, spec, changed) {
 
 // ---------------------------------------------------------------- filter and steps
 
-function filterEditor(owner, changed, isHl7) {
+function filterEditor(owner, changed, dataType) {
+  const example = PATH_EXAMPLES[dataType ?? 'hl7v2'] || 'field';
   const box = h('div', { class: 'rules' });
   const draw = () => {
     const filter = owner.filter;
@@ -287,7 +294,7 @@ function filterEditor(owner, changed, isHl7) {
     const ensure = () => (owner.filter ??= { rules: [] });
     const rows = rules.map((rule, i) => {
       const op = rule.op ?? 'equals';
-      const field = h('input', { type: 'text', value: rule.field ?? '', placeholder: isHl7 ? 'MSH-9.1' : 'patient.ward', 'aria-label': 'Field', spellcheck: 'false', oninput: () => { set(rule, 'field', field.value); changed(); } });
+      const field = h('input', { type: 'text', value: rule.field ?? '', placeholder: example, 'aria-label': 'Field', spellcheck: 'false', oninput: () => { set(rule, 'field', field.value); changed(); } });
       const opSel = h('select', { 'aria-label': 'Condition', onchange: () => {
         set(rule, 'op', opSel.value === 'equals' ? undefined : opSel.value);
         if (['in', 'notIn'].includes(opSel.value)) { rule.values = rule.values ?? (rule.value ? [rule.value] : []); delete rule.value; }
@@ -356,20 +363,65 @@ function stepsEditor(owner, key, ctx, changed, emptyText) {
 
 const SECTIONS = [['general', 'General'], ['source', 'Source'], ['filter', 'Filter and transformer'], ['destinations', 'Destinations'], ['scripts', 'Scripts'], ['storage', 'Metadata and storage']];
 
-function general(model, ctx, changed) {
+/** A comma-separated text input for a list of strings; an empty list removes the key. */
+function listField(obj, key, label, placeholder, hint, changed) {
+  const input = h('input', { type: 'text', value: (get(obj, key) ?? []).join(', '), placeholder, spellcheck: 'false',
+    oninput: () => { const items = input.value.split(',').map((t) => t.trim()).filter(Boolean); set(obj, key, items.length ? items : undefined); changed(); } });
+  return h('div', { class: 'field' }, h('span', { class: 'label' }, label), input, hint ? h('span', { class: 'hint' }, hint) : null);
+}
+
+function delimitedSettings(model, ctx, changed) {
+  const settings = model.delimited ?? {};
+  const commit = () => { if (Object.keys(settings).length) model.delimited = settings; else delete model.delimited; changed(); };
+  return [
+    h('h4', {}, 'Delimited format'),
+    h('p', { class: 'form-note' }, 'Type \\t for a tab and \\n or \\r\\n for line breaks. Address values as row[2].name or row[2].3; a bare column name reads the first record.'),
+    fields(settings, [
+      { key: 'columnSeparator', label: 'Column separator', placeholder: ',' },
+      { key: 'recordSeparator', label: 'Record separator', placeholder: '\\n', hint: 'With \\n, CRLF line endings are read too.' },
+      { key: 'quote', label: 'Quote character', placeholder: '"', hint: 'A quote inside a value is written twice.' },
+      { key: 'header', label: 'The first record holds the column names', kind: 'bool' },
+    ], ctx, commit),
+    h('div', { class: 'form-grid' }, listField(settings, 'columnNames', 'Column names', 'mrn, name, ward', 'Use these names instead of, or without, a header row.', commit)),
+  ];
+}
+
+function general(model, ctx, changed, redraw) {
+  const type = model.dataType ?? 'hl7v2';
   return [
     fields(model, [
       { key: 'id', label: 'Id', required: true, readonly: !ctx.isNew, hint: ctx.isNew ? 'Lower-case letters, digits and dashes. It becomes the file name.' : 'The file name. Clone the channel to change it.' },
       { key: 'name', label: 'Name', required: true },
       { key: 'description', label: 'Description', wide: true },
-      { key: 'dataType', label: 'Message format', kind: 'select', options: DATA_TYPES, placeholder: 'HL7 v2' },
-      { key: 'enabled', label: 'Start when deployed', kind: 'bool', default: true },
     ], ctx, changed),
-    (() => {
-      const input = h('input', { type: 'text', value: (model.tags ?? []).join(', '), placeholder: 'adt, lab', spellcheck: 'false',
-        oninput: () => { const tags = input.value.split(',').map((t) => t.trim()).filter(Boolean); set(model, 'tags', tags.length ? tags : undefined); changed(); } });
-      return h('div', { class: 'form-grid' }, h('div', { class: 'field' }, h('span', { class: 'label' }, 'Tags'), input, h('span', { class: 'hint' }, 'Alert rules can target tags.')));
-    })(),
+    fields(model, [
+      { key: 'dataType', label: 'Message format', kind: 'select', options: DATA_TYPES, placeholder: 'HL7 v2',
+        hint: type === 'x12' ? 'Delimiters are read from the ISA segment. Paths look like NM1[2]-03 or CLM-05-1.' : undefined },
+      { key: 'enabled', label: 'Start when deployed', kind: 'bool', default: true },
+    ], ctx, () => { changed(); if ((model.dataType ?? 'hl7v2') !== type) redraw(); }),
+    h('div', { class: 'form-grid' }, listField(model, 'tags', 'Tags', 'adt, lab', 'Alert rules can target tags.', changed)),
+    type === 'delimited' ? delimitedSettings(model, ctx, changed) : null,
+  ];
+}
+
+function batchSettings(src, changed, redraw) {
+  const batch = src.batch;
+  const select = h('select', { id: 'f-batch', onchange: () => {
+    if (!select.value) delete src.batch;
+    else src.batch = { split: select.value, ...(select.value === 'script' ? { code: "return message.split('\\n\\n');" } : {}) };
+    changed(); redraw();
+  } }, h('option', { value: '' }, 'No splitting: one payload is one message'),
+  BATCH_SPLITS.map(([v, l]) => h('option', { value: v, selected: batch?.split === v || null }, l)));
+  const extra = batch?.split === 'jsonArray'
+    ? [{ key: 'batch.path', label: 'Path to the array', placeholder: 'the document itself', hint: 'Dotted, e.g. entries or bundle.items. An array of strings splits into the strings.' }]
+    : batch?.split === 'script'
+      ? [{ key: 'batch.code', label: 'Splitter script', kind: 'code', required: true, hint: 'message holds the payload. Return an array of strings; objects are sent as JSON.' }]
+      : [];
+  return [
+    h('h4', {}, 'Batch'),
+    h('p', { class: 'form-note' }, 'Split one received payload into several messages. Each part is stored and processed on its own, in order, with a shared batchId you can search for. Delimited splitting uses the format set under General and repeats the header row in every part.'),
+    h('div', { class: 'form-grid' }, h('div', { class: 'field' }, h('label', { for: 'f-batch', class: 'label' }, 'Split'), select)),
+    extra.length ? fields(src, extra, {}, changed) : null,
   ];
 }
 
@@ -381,7 +433,7 @@ function source(model, ctx, changed, redraw) {
     h('div', { class: 'type-cards', role: 'radiogroup', 'aria-label': 'Source type' }, Object.entries(SOURCES).map(([t, s]) =>
       h('button', { type: 'button', role: 'radio', 'aria-checked': String(src.type === t), class: 'type-card', onclick: () => {
         if (src.type === t) return;
-        model.source = retype(src, s.template, ['response', 'respondFrom']);
+        model.source = retype(src, s.template, ['response', 'respondFrom', 'batch']);
         changed(); redraw();
       } }, h('strong', {}, s.label), h('span', {}, s.blurb)))),
     src.type === 'channel' ? h('p', { class: 'form-note' }, 'Point a channel destination in another channel at ', h('code', {}, model.id), ' to send messages here.') : fields(src, spec.fields, ctx, changed),
@@ -390,15 +442,21 @@ function source(model, ctx, changed, redraw) {
       { key: 'response', label: 'Answer the sender', kind: 'select', options: [['afterProcessing', 'After processing'], ['onReceive', 'As soon as it is stored'], ['none', 'Never']], placeholder: 'after processing' },
       { key: 'respondFrom', label: 'Reply with', kind: 'select', options: responders.slice(1), placeholder: 'automatic ACK', hint: 'Forward a destination\'s reply, e.g. the ACK of the receiving system.' },
     ], ctx, changed),
+    batchSettings(src, changed, redraw),
   ];
 }
 
+const PATH_NOTES = {
+  hl7v2: 'HL7 paths such as PID-5.1 or OBX[2]-5', json: 'dotted JSON paths such as patient.ids[0].value', xml: 'XPath such as /order/patient/@mrn',
+  delimited: 'a record and a column such as row[2].name or row[2].3', x12: 'a segment, element and component such as NM1[2]-03 or CLM-05-1', raw: 'any name: raw text is read and written whole',
+};
+
 function filterSection(model, ctx, changed) {
-  const hl7 = (model.dataType ?? 'hl7v2') === 'hl7v2';
+  const type = model.dataType ?? 'hl7v2';
   return [
     h('h4', {}, 'Filter'), h('p', { class: 'form-note' }, 'Filtered messages are stored with the reason and go nowhere.'),
-    filterEditor(model, changed, hl7),
-    h('h4', {}, 'Transformer'), h('p', { class: 'form-note' }, 'Steps run in order. Fields use HL7 paths (PID-5.1, OBX[2]-5) or dotted JSON paths.'),
+    filterEditor(model, changed, type),
+    h('h4', {}, 'Transformer'), h('p', { class: 'form-note' }, `Steps run in order. Fields use ${PATH_NOTES[type] ?? PATH_NOTES.hl7v2}.`),
     stepsEditor(model, 'transformer', ctx, changed, 'No steps: the message passes through unchanged.'),
   ];
 }
@@ -429,7 +487,7 @@ function destinations(model, ctx, changed, redraw, open) {
           { key: 'timeoutSeconds', label: 'Timeout (s)', kind: 'number', placeholder: '30' },
           { key: 'outboundDataType', label: 'Send as', kind: 'select', options: DATA_TYPES, placeholder: 'same as channel' },
         ], ctx, changed),
-        h('h4', {}, 'Filter'), filterEditor(d, changed, (d.outboundDataType ?? model.dataType ?? 'hl7v2') === 'hl7v2'),
+        h('h4', {}, 'Filter'), filterEditor(d, changed, model.dataType ?? 'hl7v2'),
         h('h4', {}, 'Transformer'), stepsEditor(d, 'transformer', ctx, changed, 'Sends the channel\'s transformed message as it is.'),
         h('h4', {}, 'Response transformer'), h('p', { class: 'form-note' }, 'Runs on the reply (ACK, HTTP body). Save values to the response map, or throw to fail the delivery.'),
         stepsEditor(d, 'responseTransformer', ctx, changed, 'The reply is stored as received.')));
@@ -496,7 +554,7 @@ export function channelForm(container, model, ctx, onChange, initial = 'general'
     fill(nav, SECTIONS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(key === section), onclick: () => { section = key; redraw(); } },
       label, key === 'destinations' ? h('span', { class: 'n' }, (model.destinations ?? []).length) : null)));
     const content = {
-      general: () => general(model, ctx, changed),
+      general: () => general(model, ctx, changed, redraw),
       source: () => source(model, ctx, changed, redraw),
       filter: () => filterSection(model, ctx, changed),
       destinations: () => destinations(model, ctx, changed, redraw, open),

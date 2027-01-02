@@ -136,7 +136,7 @@ Invalid fields, paths or XPaths stop the server at startup with a message that n
   inside masked. Supported: `$.a.b`, `$['a']`, `$.a[0]`, `$.a[*]`, `$.*` and recursive `$..name`. The defaults cover
   FHIR resources.
 - **XML.** Text and attributes of nodes selected by `XPaths` become `***`. Namespaced documents need `local-name()`.
-- **Anything else** (raw text, CSV, a plain `OK` response, content that fails to parse) cannot be masked field by field
+- **Anything else** (raw text, delimited text such as CSV, X12, a plain `OK` response, content that fails to parse) cannot be masked field by field
   and is replaced entirely with `***`. Masking fails closed.
 - **Maps, script log and errors.** Every value masked in the message's content is also replaced where it appears as a
   whole word in the source and channel maps, the script log and error text, so `channelMap.patient = 'Doe^Jane'` or a

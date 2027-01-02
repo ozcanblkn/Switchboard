@@ -15,8 +15,11 @@ public sealed record ChannelDefinition
     public bool Enabled { get; init; } = true;
     public IReadOnlyList<string> Tags { get; init; } = [];
 
-    /// <summary>How inbound content is parsed: hl7v2, json, xml or raw.</summary>
+    /// <summary>How inbound content is parsed: hl7v2, json, xml, raw, delimited or x12.</summary>
     public DataType DataType { get; init; } = DataType.Hl7v2;
+
+    /// <summary>Separators, quoting and column names for delimited content; defaults to comma-separated without a header.</summary>
+    public DelimitedSettings? Delimited { get; init; }
 
     public required SourceDefinition Source { get; init; }
     public FilterDefinition? Filter { get; init; }
@@ -44,7 +47,29 @@ public sealed record ChannelDefinition
     public StorageSettings Storage { get; init; } = new();
 }
 
-public enum DataType { Hl7v2, Json, Xml, Raw }
+public enum DataType { Hl7v2, Json, Xml, Raw, Delimited, X12 }
+
+/// <summary>
+/// Delimited text such as CSV or pipe-separated extracts. <c>\t</c>, <c>\n</c> and <c>\r</c> written as two characters
+/// are read as tab, line feed and carriage return, so separators can be typed into a form. A quote inside a quoted
+/// value is escaped by doubling it.
+/// </summary>
+public sealed record DelimitedSettings
+{
+    public string ColumnSeparator { get; init; } = ",";
+
+    /// <summary>Between records. With a line feed, CRLF line endings are read too and written back as they came.</summary>
+    public string RecordSeparator { get; init; } = "\n";
+
+    /// <summary>Encloses values that contain a separator; empty turns quoting off.</summary>
+    public string Quote { get; init; } = "\"";
+
+    /// <summary>The first record holds the column names.</summary>
+    public bool Header { get; init; }
+
+    /// <summary>Column names to use instead of (or without) a header row.</summary>
+    public IReadOnlyList<string> ColumnNames { get; init; } = [];
+}
 
 /// <summary>A custom column: <c>field</c> is an HL7 path, JSON or XML path, map key, or a ${...} template.</summary>
 public sealed record MetadataColumn
@@ -84,6 +109,36 @@ public abstract record SourceDefinition
 
     /// <summary>Destination whose response is returned to the sender instead of a generated ACK.</summary>
     public string? RespondFrom { get; init; }
+
+    /// <summary>Splits one received payload into several messages before anything is stored.</summary>
+    public BatchSettings? Batch { get; init; }
+}
+
+public enum BatchSplit
+{
+    /// <summary>One message per MSH; FHS, BHS, BTS and FTS envelope segments are dropped.</summary>
+    Hl7,
+    /// <summary>One message per element of a JSON array: the document itself, or the array at <see cref="BatchSettings.Path"/>.</summary>
+    JsonArray,
+    /// <summary>One message per record, read with the channel's delimited settings; a header row is repeated in every message.</summary>
+    Delimited,
+    /// <summary>One message per transaction set (ST to SE), each inside a copy of its ISA and GS envelope.</summary>
+    X12,
+    /// <summary>A script gets the payload as <c>message</c> and returns an array of strings.</summary>
+    Script,
+}
+
+/// <summary>Each part is stored and processed as a message of its own, in order, with the same <c>batchId</c> in its
+/// metadata and sourceMap, its position in <c>batchIndex</c> (from 0) and the number of parts in <c>batchSize</c>.</summary>
+public sealed record BatchSettings
+{
+    public required BatchSplit Split { get; init; }
+
+    /// <summary>For <c>jsonArray</c>: dotted path to the array, e.g. <c>entries</c> or <c>bundle.items</c>. Empty splits the document itself.</summary>
+    public string? Path { get; init; }
+
+    /// <summary>For <c>script</c>: JavaScript that returns the parts.</summary>
+    public string? Code { get; init; }
 }
 
 public enum ResponseMode
@@ -126,7 +181,8 @@ public sealed record FileSource : SourceDefinition
     /// <summary>Where read files go; null deletes them.</summary>
     public string? MoveTo { get; init; }
     public string? ErrorDirectory { get; init; }
-    /// <summary>Split a file holding several HL7 messages (batch, FHS/BHS or back-to-back MSH) into one message each.</summary>
+    /// <summary>Split a file holding several HL7 messages (batch, FHS/BHS or back-to-back MSH) into one message each.
+    /// Ignored when the source has a <see cref="SourceDefinition.Batch"/> setting, which then does the splitting.</summary>
     public bool SplitBatch { get; init; } = true;
     public string Encoding { get; init; } = "utf-8";
 }
@@ -183,6 +239,7 @@ public sealed record SftpSource : SourceDefinition
     public int MinAgeSeconds { get; init; } = 2;
     /// <summary>Remote directory read files are moved to; null deletes them.</summary>
     public string? MoveTo { get; init; }
+    /// <summary>As for the file reader; ignored when <see cref="SourceDefinition.Batch"/> is set.</summary>
     public bool SplitBatch { get; init; } = true;
     public string Encoding { get; init; } = "utf-8";
 }

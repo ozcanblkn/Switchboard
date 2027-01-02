@@ -59,8 +59,6 @@ internal sealed partial class MirthChannelConverter
         };
         if (Text(listener, "host")?.Contains("${", StringComparison.Ordinal) == true)
             Warn(element, $"The listener address {Text(listener, "host")} is a Mirth variable; Switchboard listens on 0.0.0.0.");
-        if (Bool(props?.Element("sourceConnectorProperties"), "processBatch"))
-            Info(element, "Mirth split batches on this listener. Switchboard's MLLP listener treats each frame as one message.");
         return source;
     }
 

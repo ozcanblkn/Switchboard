@@ -160,6 +160,8 @@ public static partial class ChannelValidator
         }
         else if (c.Source.RespondFrom is { } rf && c.Destinations.All(d => d.Name != rf))
             errors.Add($"source.respondFrom: no destination named '{rf}'.");
+        if (c.Source.Batch is { } batch) CheckBatch(batch, errors);
+        if (c.Delimited is { } delimited) CheckDelimited(delimited, errors);
         if (c.DeployScript is { Length: > 0 }) CheckScript(c.DeployScript, "deployScript", errors);
         if (c.UndeployScript is { Length: > 0 }) CheckScript(c.UndeployScript, "undeployScript", errors);
         if (c.Preprocessor is { Length: > 0 }) CheckScript(c.Preprocessor, "preprocessor", errors);
@@ -286,8 +288,51 @@ public static partial class ChannelValidator
 
     private static void CheckPath(string path, string at, DataType type, List<string> errors)
     {
-        if (type != DataType.Hl7v2 || path.Contains("${", StringComparison.Ordinal)) return;
-        if (!Hl7Path.IsPath(path)) errors.Add($"{at}: '{path}' is not an HL7 path (e.g. PID-5.1, OBX[2]-5).");
+        if (path.Contains("${", StringComparison.Ordinal)) return;
+        switch (type)
+        {
+            case DataType.Hl7v2 when !Hl7Path.IsPath(path):
+                errors.Add($"{at}: '{path}' is not an HL7 path (e.g. PID-5.1, OBX[2]-5).");
+                break;
+            case DataType.X12 when !Pipeline.X12Content.IsPath(path):
+                errors.Add($"{at}: '{path}' is not an X12 path (e.g. NM1[2]-03, CLM-05-1).");
+                break;
+            case DataType.Delimited when !Pipeline.DelimitedContent.IsPath(path):
+                errors.Add($"{at}: '{path}' is not a delimited path (e.g. row[2].name, row[1].3, name).");
+                break;
+        }
+    }
+
+    private static void CheckBatch(BatchSettings batch, List<string> errors)
+    {
+        switch (batch.Split)
+        {
+            case BatchSplit.Script:
+                if (string.IsNullOrWhiteSpace(batch.Code)) errors.Add("source.batch.code is required for a script splitter.");
+                else CheckScript(batch.Code, "source.batch.code", errors);
+                break;
+            case BatchSplit.JsonArray when batch.Path is { Length: > 0 } path && !JsonPathRegex().IsMatch(path.Trim()):
+                errors.Add($"source.batch.path: '{path}' is not a dotted JSON path (e.g. entries or bundle.items[0].list).");
+                break;
+        }
+        if (batch.Split != BatchSplit.JsonArray && batch.Path is not null) errors.Add("source.batch.path only applies to the jsonArray splitter.");
+        if (batch.Split != BatchSplit.Script && batch.Code is not null) errors.Add("source.batch.code only applies to the script splitter.");
+    }
+
+    private static void CheckDelimited(DelimitedSettings d, List<string> errors)
+    {
+        var column = Pipeline.DelimitedFormat.Unescape(d.ColumnSeparator);
+        var record = Pipeline.DelimitedFormat.Unescape(d.RecordSeparator);
+        var quote = Pipeline.DelimitedFormat.Unescape(d.Quote);
+        if (column.Length == 0) errors.Add("delimited.columnSeparator is required.");
+        if (record.Length == 0) errors.Add("delimited.recordSeparator is required.");
+        if (column.Length > 0 && column == record) errors.Add("delimited: the column and record separators must differ.");
+        if (quote.Length > 0 && (column.Contains(quote, StringComparison.Ordinal) || record.Contains(quote, StringComparison.Ordinal)))
+            errors.Add("delimited.quote must not be part of a separator.");
+        if (d.ColumnNames.Any(string.IsNullOrWhiteSpace)) errors.Add("delimited.columnNames: every name needs at least one character.");
+        else if (d.ColumnNames.Distinct(StringComparer.Ordinal).Count() != d.ColumnNames.Count) errors.Add("delimited.columnNames: a name is used twice.");
+        if (d.ColumnNames.Any(n => n.Contains('.') || n.Contains('[') || n.Contains(']')))
+            errors.Add("delimited.columnNames: names cannot contain '.', '[' or ']', which paths use.");
     }
 
     private static void CheckSftp(SftpConnection c, string at, List<string> errors)
@@ -337,6 +382,9 @@ public static partial class ChannelValidator
 
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9_]{0,31}$")]
     private static partial Regex MetadataNameRegex();
+
+    [GeneratedRegex(@"^\$?\.?[^.\[\]]+(?:\[\d+\])?(?:\.[^.\[\]]+(?:\[\d+\])?)*$")]
+    private static partial Regex JsonPathRegex();
 
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]{0,63}$")]
     private static partial Regex ParameterRegex();

@@ -11,8 +11,9 @@ namespace Switchboard.Pipeline;
 
 /// <summary>
 /// A message in its parsed form, with one addressing scheme per data type so filters, transformer steps and
-/// templates work the same way everywhere: HL7 paths (<c>PID-5.1</c>), dotted JSON paths (<c>patient.ids[0].value</c>)
-/// and XPath for XML (<c>/order/patient/@mrn</c>).
+/// templates work the same way everywhere: HL7 paths (<c>PID-5.1</c>), dotted JSON paths (<c>patient.ids[0].value</c>),
+/// XPath for XML (<c>/order/patient/@mrn</c>), records and columns for delimited text (<c>row[2].name</c>) and
+/// segments and elements for X12 (<c>NM1[2]-03</c>).
 /// </summary>
 public abstract class MessageContent
 {
@@ -31,11 +32,14 @@ public abstract class MessageContent
 
     public virtual string? CorrelationId => null;
 
-    public static MessageContent Parse(string text, DataType type) => type switch
+    /// <param name="delimited">Settings for delimited content; the other types ignore them.</param>
+    public static MessageContent Parse(string text, DataType type, DelimitedSettings? delimited = null) => type switch
     {
         DataType.Hl7v2 => new Hl7Content(Hl7Message.Parse(text)),
         DataType.Json => new JsonContent(JsonNode.Parse(text) ?? throw new FormatException("JSON document is empty.")),
         DataType.Xml => new XmlContent(XDocument.Parse(text, LoadOptions.PreserveWhitespace)),
+        DataType.Delimited => DelimitedContent.Parse(text, delimited),
+        DataType.X12 => X12Content.Parse(text),
         _ => new RawContent(text),
     };
 
@@ -105,6 +109,9 @@ public sealed partial class JsonContent(JsonNode root) : MessageContent
     public override string Serialize() => Root.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
 
     private JsonNode? Navigate(string path, bool create) => Navigate(Tokenize(path), create);
+
+    /// <summary>The node at a dotted path, or the root for an empty path; null when nothing is there.</summary>
+    internal JsonNode? Find(string path) => path.Trim().Length == 0 ? Root : Navigate(path, create: false);
 
     private JsonNode? Navigate(List<(string Name, int? Index)> segments, bool create)
     {

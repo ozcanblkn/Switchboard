@@ -74,6 +74,10 @@ sequenceDiagram
 
 A message's status is derived from its destinations, with this precedence: **error** over **queued** over **sent** over **filtered**. A message whose channel filter rejects it is **filtered** with no destinations. A message that cannot be parsed is **error** and the sender gets `AR`.
 
+### Batches
+
+A source with a `batch` setting splits the payload before anything is stored. Each part then goes through the lifecycle above as a message of its own, one after the other on the same task, so parts keep their order in every destination queue; they share a `batchId` in their metadata and sourceMap. The sender gets one response: the first failed part's, or else the last part's. A payload that cannot be split is stored whole as one errored message. See [data-types.md](data-types.md).
+
 ### Recovery
 
 With `response: onReceive`, a message is acknowledged as soon as it is stored. If the process stops before processing finishes, the message stays in the **received** state. On the next start, each channel loads its unprocessed messages and runs them before accepting new ones.
@@ -118,7 +122,7 @@ With `storage.storeContent: false`, only metadata is kept: times, status, type, 
 
 `EngineHost` loads `config/` at startup and watches it. A change is debounced (750 ms) and the folder is reloaded. A channel is redeployed only if its definition changed; unchanged channels keep running and keep their connections. Files that fail to parse or validate are reported and skipped, and a running channel with a broken edit keeps its last good definition.
 
-Validation runs before anything is deployed: ids, duplicate ports and HTTP paths across channels, script syntax, regular expressions, HL7 paths, encodings, `respondFrom` targets, and channel destinations that point at a channel with a channel source.
+Validation runs before anything is deployed: ids, duplicate ports and HTTP paths across channels, script syntax, regular expressions, HL7, X12 and delimited paths, delimited settings, batch settings, encodings, `respondFrom` targets, and channel destinations that point at a channel with a channel source.
 
 Saving from the console writes the same files (to a temporary file, then renamed), so the folder stays the source of truth.
 

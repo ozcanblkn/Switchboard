@@ -13,7 +13,13 @@ namespace Switchboard.Pipeline;
 
 public enum ChannelState { Stopped, Starting, Started, Paused, Stopping, Failed }
 
-public sealed record ProcessResult(long MessageId, MessageStatus Status, string? Response, string? Error);
+public sealed record ProcessResult(long MessageId, MessageStatus Status, string? Response, string? Error)
+{
+    /// <summary>Set when the source split the payload: the id every part shares, and the parts' message ids in order.</summary>
+    public string? BatchId { get; init; }
+
+    public IReadOnlyList<long>? BatchMessageIds { get; init; }
+}
 
 /// <summary>Services a channel runtime needs; one instance per engine.</summary>
 public sealed record RuntimeServices(IMessageStore Store, StepRunner Steps, ScriptHost Scripts, ConnectorFactory Connectors,
@@ -170,6 +176,61 @@ public sealed class ChannelRuntime : IAsyncDisposable
         if (State is not (ChannelState.Started or ChannelState.Paused or ChannelState.Starting))
             throw new ChannelUnavailableException($"Channel '{Definition.Id}' is {State.ToString().ToLowerInvariant()}.");
 
+        // a reprocessed message is one part already; splitting it again would turn an array element into its fields
+        if (Definition.Source.Batch is { } batch && !inbound.SourceMap.ContainsKey("reprocessedFrom") && !inbound.SourceMap.ContainsKey(BatchSplitter.BatchIdKey))
+            return await ReceiveBatchAsync(inbound, batch, ct).ConfigureAwait(false);
+        return await ReceiveOneAsync(inbound, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Splits the payload and receives each part as a message of its own, one after the other, so parts keep their
+    /// order in every destination queue. The sender gets one response: the first failed part's, or else the last
+    /// part's. A payload that cannot be split is stored whole as one failed message, so nothing is lost silently.
+    /// </summary>
+    private async Task<ProcessResult> ReceiveBatchAsync(InboundMessage inbound, BatchSettings batch, CancellationToken ct)
+    {
+        IReadOnlyList<string> parts;
+        try
+        {
+            parts = BatchSplitter.Split(inbound.Content, batch, Definition.Delimited,
+                (code, text) => _svc.Scripts.RunSplitter(code, Definition, NewMaps(inbound.SourceMap), text, new ScriptLog()));
+        }
+        catch (Exception ex) when (ex is FormatException or ScriptException)
+        {
+            return await RejectBatchAsync(inbound, $"Could not split the batch: {ex.Message}", ct).ConfigureAwait(false);
+        }
+        if (parts.Count == 0) return await RejectBatchAsync(inbound, "The batch holds no messages.", ct).ConfigureAwait(false);
+
+        var batchId = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        var results = new List<ProcessResult>(parts.Count);
+        foreach (var (part, i) in parts.Select((p, i) => (p, i)))
+        {
+            var sourceMap = new Dictionary<string, object?>(inbound.SourceMap)
+            {
+                [BatchSplitter.BatchIdKey] = batchId,
+                [BatchSplitter.BatchIndexKey] = i,
+                [BatchSplitter.BatchSizeKey] = parts.Count,
+            };
+            results.Add(await ReceiveOneAsync(inbound with { Content = part, SourceMap = sourceMap }, ct).ConfigureAwait(false));
+        }
+        var reported = results.FirstOrDefault(r => r.Status == MessageStatus.Error) ?? results[^1];
+        return reported with { BatchId = batchId, BatchMessageIds = [.. results.Select(r => r.MessageId)] };
+    }
+
+    private async Task<ProcessResult> RejectBatchAsync(InboundMessage inbound, string error, CancellationToken ct)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var id = await _svc.Store.InsertAsync(new NewMessage(Definition.Id, _svc.Time.GetUtcNow(), inbound.Content, inbound.SourceMap, true), ct).ConfigureAwait(false);
+        SwitchboardTelemetry.Received.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
+        var response = Definition.Source.Response == ResponseMode.None ? null
+            : Definition.DataType == DataType.Hl7v2 ? Acknowledgement.CreateForUnparseable(AckCode.Reject, error) : error;
+        await CompleteAsync(id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response }, started, Definition.Storage.StoreContent, ct).ConfigureAwait(false);
+        SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
+        return new ProcessResult(id, MessageStatus.Error, response, error);
+    }
+
+    private async Task<ProcessResult> ReceiveOneAsync(InboundMessage inbound, CancellationToken ct)
+    {
         using var span = SwitchboardTelemetry.StartReceive(Definition, inbound);
         try
         {
@@ -265,7 +326,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             {
                 var error = $"Preprocessor: {ex.Message}";
                 var response = Definition.Source.Response == ResponseMode.None ? null : AutoAck(pending.Raw, AckCode.Error, error);
-                await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response, Log = log.Entries }, started, storeContent, ct).ConfigureAwait(false);
+                await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response, Log = log.Entries }, started, storeContent, ct, pending.SourceMap).ConfigureAwait(false);
                 SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
                 return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
             }
@@ -274,13 +335,13 @@ public sealed class ChannelRuntime : IAsyncDisposable
         MessageContent content;
         try
         {
-            content = MessageContent.Parse(raw, Definition.DataType);
+            content = MessageContent.Parse(raw, Definition.DataType, Definition.Delimited);
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
         {
             var error = $"Could not parse as {Definition.DataType}: {ex.Message}";
             var response = Definition.DataType == DataType.Hl7v2 ? Acknowledgement.CreateForUnparseable(AckCode.Reject, error) : error;
-            await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response }, started, storeContent, ct).ConfigureAwait(false);
+            await CompleteAsync(pending.Id, new SourceResult { Status = MessageStatus.Error, Error = error, Response = response }, started, storeContent, ct, pending.SourceMap).ConfigureAwait(false);
             SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
             return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
         }
@@ -302,7 +363,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             SwitchboardTelemetry.FailStage(stage, ex.Message);
             var response = Respond(content, AckCode.Error, ex.Message, null);
             await CompleteAsync(pending.Id, baseResult with { Status = MessageStatus.Error, Error = ex.Message, Response = response, ChannelMap = maps.ChannelMap, Log = log.Entries },
-                started, storeContent, ct).ConfigureAwait(false);
+                started, storeContent, ct, pending.SourceMap).ConfigureAwait(false);
             SwitchboardTelemetry.Errored.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
             return new ProcessResult(pending.Id, MessageStatus.Error, response, ex.Message);
         }
@@ -317,7 +378,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             SwitchboardTelemetry.Filtered.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
             var response = Respond(content, AckCode.Accept, null, null);
             await CompleteAsync(pending.Id, baseResult with { Status = MessageStatus.Filtered, FilterReason = filter.Reason, Response = response, ChannelMap = maps.ChannelMap, Log = log.Entries },
-                started, storeContent, ct).ConfigureAwait(false);
+                started, storeContent, ct, pending.SourceMap).ConfigureAwait(false);
             return new ProcessResult(pending.Id, MessageStatus.Filtered, response, null);
         }
 
@@ -363,7 +424,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
             Error = postError,
             ChannelMap = maps.ChannelMap,
             Log = log.Entries,
-        }, started, storeContent, ct).ConfigureAwait(false);
+        }, started, storeContent, ct, pending.SourceMap).ConfigureAwait(false);
         return new ProcessResult(pending.Id, overall, reply, firstError?.Error);
     }
 
@@ -380,8 +441,19 @@ public sealed class ChannelRuntime : IAsyncDisposable
         return values;
     }
 
-    private Task CompleteAsync(long id, SourceResult result, long started, bool storeContent, CancellationToken ct) =>
-        _svc.Store.CompleteSourceAsync(id, result with { ProcessingMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds }, storeContent, ct);
+    /// <param name="sourceMap">Its batch id, when the message is a part of a split batch, goes into the metadata so the
+    /// parts can be found together with meta.batchId.</param>
+    private Task CompleteAsync(long id, SourceResult result, long started, bool storeContent, CancellationToken ct, IReadOnlyDictionary<string, object?>? sourceMap = null)
+    {
+        // a message recovered after a restart has its sourceMap read back from the store, where values are JSON
+        if (sourceMap?.GetValueOrDefault(BatchSplitter.BatchIdKey) is { } value && Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) is { Length: > 0 } batchId)
+        {
+            var metadata = new Dictionary<string, string>(result.Metadata ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+            metadata.TryAdd(BatchSplitter.BatchIdKey, batchId);
+            result = result with { Metadata = metadata };
+        }
+        return _svc.Store.CompleteSourceAsync(id, result with { ProcessingMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds }, storeContent, ct);
+    }
 
     /// <summary>The response for the sender: a destination's response when <c>respondFrom</c> is set, otherwise an ACK
     /// for HL7, or a short status line for other data types.</summary>
@@ -577,7 +649,7 @@ public sealed class DestinationRuntime : IAsyncDisposable
         MessageContent content;
         try
         {
-            content = MessageContent.Parse(head.Encoded ?? "", OutboundType);
+            content = MessageContent.Parse(head.Encoded ?? "", OutboundType, _channel.Definition.Delimited);
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
         {
@@ -677,7 +749,7 @@ public sealed class DestinationRuntime : IAsyncDisposable
         MessageContent content;
         try
         {
-            content = MessageContent.Parse(result.Response, OutboundType);
+            content = MessageContent.Parse(result.Response, OutboundType, _channel.Definition.Delimited);
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
         {

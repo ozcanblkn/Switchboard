@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Switchboard.Channels;
 using Switchboard.Pipeline;
@@ -107,7 +106,7 @@ public sealed class HttpDestinationConnector(HttpDestination settings, HttpClien
 
 /// <summary>Polls a directory. A file is read only once it has not changed for <see cref="FileSource.MinAgeSeconds"/>,
 /// so a sender still writing it is never read half-way. Files are processed oldest first.</summary>
-public sealed partial class FileSourceConnector(FileSource settings, ILogger logger) : ISourceConnector
+public sealed class FileSourceConnector(FileSource settings, ILogger logger) : ISourceConnector
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
     private CancellationTokenSource? _cts;
@@ -153,7 +152,7 @@ public sealed partial class FileSourceConnector(FileSource settings, ILogger log
             try
             {
                 var text = await File.ReadAllTextAsync(file.FullName, _encoding, ct).ConfigureAwait(false);
-                var messages = settings.SplitBatch ? SplitHl7(text) : [text];
+                var messages = settings.SplitBatch && settings.Batch is null ? BatchSplitter.SplitHl7(text) : [text];
                 foreach (var (message, i) in messages.Select((m, i) => (m, i)))
                 {
                     var sourceMap = new Dictionary<string, object?>
@@ -194,27 +193,6 @@ public sealed partial class FileSourceConnector(FileSource settings, ILogger log
         if (File.Exists(target)) target = Path.Combine(moveTo, $"{Path.GetFileNameWithoutExtension(file.Name)}.{DateTime.UtcNow:yyyyMMddHHmmssfff}{file.Extension}");
         file.MoveTo(target);
     }
-
-    /// <summary>Splits on each MSH; FHS/BHS/BTS/FTS batch envelopes are dropped. Non-HL7 text comes back whole.</summary>
-    public static IReadOnlyList<string> SplitHl7(string text)
-    {
-        var normalized = text.Replace("\r\n", "\r").Replace('\n', '\r');
-        var starts = MshRegex().Matches(normalized).Select(m => m.Index).ToList();
-        if (starts.Count <= 1) return [text];
-        var parts = new List<string>(starts.Count);
-        for (var i = 0; i < starts.Count; i++)
-        {
-            var end = i + 1 < starts.Count ? starts[i + 1] : normalized.Length;
-            var lines = normalized[starts[i]..end].Split('\r', StringSplitOptions.RemoveEmptyEntries)
-                .Where(l => !l.StartsWith("BTS", StringComparison.Ordinal) && !l.StartsWith("FTS", StringComparison.Ordinal)
-                         && !l.StartsWith("BHS", StringComparison.Ordinal) && !l.StartsWith("FHS", StringComparison.Ordinal));
-            parts.Add(string.Join('\r', lines) + "\r");
-        }
-        return parts;
-    }
-
-    [GeneratedRegex(@"(?<=^|\r)MSH")]
-    private static partial Regex MshRegex();
 
     private static async Task<bool> WaitAsync(PeriodicTimer timer, CancellationToken ct)
     {

@@ -159,7 +159,7 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
         MessageContent content;
         try
         {
-            content = MessageContent.Parse(message, channel.DataType);
+            content = MessageContent.Parse(message, channel.DataType, channel.Delimited);
         }
         catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException or System.Xml.XmlException)
         {

@@ -91,6 +91,16 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
             result.IsUndefined() || result.IsNull() ? ToText(engine, engine.GetValue("message")) : ToText(engine, result),
             engine => engine.SetValue("message", raw));
 
+    /// <summary>Runs a source's batch splitter on the received text, held in <c>message</c>. It returns an array of
+    /// strings (objects are sent as JSON); a single string is one message, and empty parts are dropped.</summary>
+    public IReadOnlyList<string> RunSplitter(string code, ChannelDefinition channel, MessageMaps maps, string raw, ScriptLog log) =>
+        Run(code, new MessageContext(channel, 0, new RawContent(raw), maps), log, (engine, result) => result switch
+        {
+            _ when result.IsUndefined() || result.IsNull() => throw new ScriptException("The splitter returned nothing; return an array of strings."),
+            JsArray array => [.. array.Select(v => ToText(engine, v)).Where(s => s.Length > 0)],
+            _ => ToText(engine, result) is { Length: > 0 } s ? [s] : (IReadOnlyList<string>)[],
+        }, engine => engine.SetValue("message", raw));
+
     /// <summary>Runs a channel postprocessor after all destinations; returns its return value, if any.</summary>
     public string? RunPostprocessor(string code, MessageContext ctx, ScriptLog log) =>
         Run(code, ctx, log, (engine, result) => result.IsUndefined() || result.IsNull() ? null : ToText(engine, result));
@@ -204,6 +214,12 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
             case RawContent raw:
                 engine.SetValue("msg", raw.Text);
                 break;
+            case DelimitedContent delimited:
+                engine.SetValue("msg", new DelimitedScript(delimited, engine));
+                break;
+            case X12Content x12:
+                engine.SetValue("msg", new X12Script(x12));
+                break;
         }
         return engine;
     }
@@ -231,6 +247,14 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
             case RawContent raw:
                 raw.Text = ToText(engine, msg);
                 break;
+            case DelimitedContent:
+                if (msg.IsString()) ctx.Content = DelimitedContent.Parse(msg.AsString(), ctx.Channel.Delimited);
+                else if (msg.ToObject() is DelimitedScript d && !ReferenceEquals(d.Content, ctx.Content)) ctx.Content = d.Content;
+                break;
+            case X12Content:
+                if (msg.IsString()) ctx.Content = X12Content.Parse(msg.AsString());
+                else if (msg.ToObject() is X12Script x && !ReferenceEquals(x.Content, ctx.Content)) ctx.Content = x.Content;
+                break;
         }
     }
 
@@ -238,7 +262,7 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
     {
         _ when value.IsString() => value.AsString(),
         _ when value.IsNull() || value.IsUndefined() => "",
-        JsObject when value.ToObject() is not (Hl7Script or XmlScript) => engine.Evaluate("JSON.stringify").Call(value).AsString(),
+        JsObject when value.ToObject() is not (Hl7Script or XmlScript or DelimitedScript or X12Script) => engine.Evaluate("JSON.stringify").Call(value).AsString(),
         _ => value.ToObject()?.ToString() ?? "",
     };
 }

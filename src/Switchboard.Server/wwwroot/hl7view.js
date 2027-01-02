@@ -72,12 +72,26 @@ function attachTips(pre) {
 }
 function hide() { tip?.remove(); }
 
-/** Pretty-prints JSON when it parses, otherwise returns the text unchanged. */
+/** The segment terminator of an X12 interchange (the character after ISA-16), or null when the text is not X12. */
+function x12Terminator(text) {
+  const t = text.trimStart();
+  if (!t.startsWith('ISA') || t.length < 4) return null;
+  const sep = t[3];
+  let at = 3;
+  for (let n = 1; n < 16; n++) { at = t.indexOf(sep, at + 1); if (at < 0) return null; }
+  return t[at + 2] ?? null;
+}
+
+/** Pretty-prints JSON when it parses and puts X12 segments on their own lines; anything else is returned unchanged. */
 export function pretty(text) {
   if (typeof text !== 'string') return '';
   const t = text.trim();
   if (t.startsWith('{') || t.startsWith('[')) {
     try { return JSON.stringify(JSON.parse(t), null, 2); } catch { /* not JSON */ }
+  }
+  const terminator = x12Terminator(text);
+  if (terminator && terminator !== '\n' && terminator !== '\r') {
+    return text.split(terminator).map((s) => s.replace(/^[\r\n]+|[\r\n]+$/g, '')).filter(Boolean).map((s) => s + terminator).join('\n');
   }
   return text.replace(/\r(?!\n)/g, '\n');
 }

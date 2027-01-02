@@ -485,13 +485,81 @@ public sealed class MirthImportTests
     [InlineData("JSON", DataType.Json)]
     [InlineData("XML", DataType.Xml)]
     [InlineData("RAW", DataType.Raw)]
-    [InlineData("DELIMITED", DataType.Raw)]
+    [InlineData("DELIMITED", DataType.Delimited)]
+    [InlineData("EDI/X12", DataType.X12)]
+    [InlineData("NCPDP", DataType.Raw)]
     public void Data_types_map_to_the_channel_data_type(string mirth, DataType expected)
     {
         var channel = One(Channel("Types", "Channel Reader", "", ScriptDestination("Out"), dataType: mirth));
 
         Assert.Equal(expected, channel.Definition!.DataType);
-        Assert.Equal(mirth == "DELIMITED", channel.Findings.Any(f => f.Level == FindingLevel.Warning && f.Message.Contains("DELIMITED", StringComparison.Ordinal)));
+        Assert.Equal(mirth == "NCPDP", channel.Findings.Any(f => f.Level == FindingLevel.Warning && f.Message.Contains("NCPDP", StringComparison.Ordinal)));
+    }
+
+    private static string BatchChannel(string transport, string properties, string dataType, string inboundProperties) => $"""
+        <channel version="4.4.0">
+          <id>{Guid.NewGuid()}</id>
+          <name>Batch</name>
+          <sourceConnector version="4.4.0">
+            <metaDataId>0</metaDataId>
+            <properties>{properties}</properties>
+            <transformer><elements/><inboundDataType>{dataType}</inboundDataType><outboundDataType>{dataType}</outboundDataType>
+              <inboundProperties>{inboundProperties}</inboundProperties></transformer>
+            <filter/>
+            <transportName>{transport}</transportName>
+          </sourceConnector>
+          <destinationConnectors>{ScriptDestination("Out")}</destinationConnectors>
+        </channel>
+        """;
+
+    private const string ProcessBatch = "<sourceConnectorProperties><processBatch>true</processBatch></sourceConnectorProperties>";
+
+    [Fact]
+    public void Delimited_data_type_properties_become_delimited_settings_and_record_batches()
+    {
+        const string inbound = """
+            <serializationProperties>
+              <columnDelimiter>\t</columnDelimiter><recordDelimiter>\n</recordDelimiter><columnWidths/>
+              <quoteToken>&quot;</quoteToken><escapeWithDoubleQuote>true</escapeWithDoubleQuote><quoteEscapeToken>\</quoteEscapeToken>
+              <columnNames>mrn,name,ward</columnNames><numberedRows>false</numberedRows><ignoreCR>true</ignoreCR>
+            </serializationProperties>
+            <batchProperties><splitType>Record</splitType><batchSkipRecords>1</batchSkipRecords><batchScript/></batchProperties>
+            """;
+        var channel = One(BatchChannel("Channel Reader", ProcessBatch, "DELIMITED", inbound));
+
+        var d = channel.Definition!;
+        Assert.Equal(DataType.Delimited, d.DataType);
+        Assert.Equal(("\\t", "\\n", "\"", true), (d.Delimited!.ColumnSeparator, d.Delimited.RecordSeparator, d.Delimited.Quote, d.Delimited.Header));
+        Assert.Equal(["mrn", "name", "ward"], d.Delimited.ColumnNames);
+        Assert.Equal(BatchSplit.Delimited, d.Source.Batch!.Split);
+        Assert.Empty(ChannelValidator.Validate(d, []));
+
+        // the settings read a tab-separated file the way Mirth did
+        var content = Pipeline.DelimitedContent.Parse("MRN\tNAME\tWARD\nMRN1\tDoe\tICU\n", d.Delimited);
+        Assert.Equal("ICU", content.Get("row[1].ward"));
+    }
+
+    [Fact]
+    public void Fixed_width_delimited_data_and_script_batches_are_left_to_the_user()
+    {
+        const string inbound = """
+            <serializationProperties><columnWidths>10,20</columnWidths></serializationProperties>
+            <batchProperties><splitType>JavaScript</splitType><batchScript>return reader.readLine();</batchScript></batchProperties>
+            """;
+        var channel = One(BatchChannel("Channel Reader", ProcessBatch, "DELIMITED", inbound));
+
+        Assert.Null(channel.Definition!.Delimited);
+        Assert.Null(channel.Definition.Source.Batch);
+        Finding(channel, FindingLevel.Manual, "delimited data type", "fixed-width");
+        Finding(channel, FindingLevel.Manual, "source (Channel Reader)", "JavaScript batch script");
+    }
+
+    [Fact]
+    public void Hl7_batch_processing_on_a_listener_becomes_an_hl7_batch_split()
+    {
+        var channel = One(BatchChannel("TCP Listener", Listener().Replace("<sourceConnectorProperties>", "<sourceConnectorProperties><processBatch>true</processBatch>", StringComparison.Ordinal),
+            "HL7V2", "<batchProperties><splitType>MSH_Segment</splitType></batchProperties>"));
+        Assert.Equal(BatchSplit.Hl7, Assert.IsType<MllpSource>(channel.Definition!.Source).Batch!.Split);
     }
 
     [Fact]

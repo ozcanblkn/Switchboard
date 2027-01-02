@@ -117,7 +117,7 @@ public sealed class SftpSourceConnector(SftpSource settings, ILogger logger) : I
         {
             ct.ThrowIfCancellationRequested();
             var text = client.ReadAllText(file.FullName, _encoding);
-            var messages = settings.SplitBatch ? FileSourceConnector.SplitHl7(text) : [text];
+            var messages = settings.SplitBatch && settings.Batch is null ? BatchSplitter.SplitHl7(text) : [text];
             try
             {
                 foreach (var (message, i) in messages.Select((m, i) => (m, i)))
