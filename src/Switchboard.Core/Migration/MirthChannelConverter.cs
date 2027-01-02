@@ -206,8 +206,13 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             var contentDays = Int(pruning, "pruneContentDays");
             storage = storage with { RetainDays = metadataDays ?? 0 };
             if (metadataDays is null) Info("storage", "Mirth kept this channel's messages indefinitely, so storage.retainDays is 0.");
-            if (contentDays is { } c && c < (metadataDays ?? int.MaxValue))
-                Info("storage", $"Mirth pruned content after {c} days and metadata after {(metadataDays is { } m ? $"{m} days" : "never")}. Switchboard prunes both together.");
+            if (contentDays is { } c && c > 0 && c < (metadataDays ?? int.MaxValue) && storage.StoreContent)
+                storage = storage with { RetainContentDays = c };
+            // Mirth skips failed messages when pruning unless told otherwise
+            if (string.Equals(Text(pruning, "pruneErroredMessages"), "false", StringComparison.OrdinalIgnoreCase) && storage.RetainDays > 0)
+                storage = storage with { KeepErrors = true };
+            if (string.Equals(Text(pruning, "archiveEnabled"), "true", StringComparison.OrdinalIgnoreCase))
+                Info("storage", "Mirth archived this channel's messages before pruning them. Switchboard has no archiver; back up data/messages.db or export messages before they reach storage.retainDays.");
         }
         return storage;
     }

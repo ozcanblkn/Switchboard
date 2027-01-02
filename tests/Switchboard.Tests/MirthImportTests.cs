@@ -202,7 +202,9 @@ public sealed class MirthImportTests
         Assert.Equal(("mrn", "${mrn}"), (column.Name, column.Field));
         Assert.Equal(45, AdtDefinition.Storage.RetainDays);
         Assert.True(AdtDefinition.Storage.StoreContent);
-        Finding(AdtChannel, FindingLevel.Info, "storage", "content after 15 days");
+        Assert.Equal(15, AdtDefinition.Storage.RetainContentDays);
+        Assert.True(AdtDefinition.Storage.KeepErrors);
+        Finding(AdtChannel, FindingLevel.Info, "storage", "archived this channel's messages");
     }
 
     [Fact]

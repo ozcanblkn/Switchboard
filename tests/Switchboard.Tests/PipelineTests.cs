@@ -299,7 +299,7 @@ public class PipelineTests
         await t.SendAsync("p", Samples.Adt(controlId: "OLD"));
         var queued = await t.SendAsync("p", Samples.Adt(controlId: "KEEP"));
         Assert.Equal(MessageStatus.Queued, queued.Status);
-        var pruned = await t.Store.PruneAsync("p", DateTimeOffset.UtcNow.AddMinutes(1), CancellationToken.None);
+        var pruned = await t.Store.PruneAsync("p", DateTimeOffset.UtcNow.AddMinutes(1), keepErrors: false, CancellationToken.None);
         Assert.Equal(1, pruned);
         Assert.NotNull(await t.Store.GetAsync(queued.MessageId, CancellationToken.None));
     }

@@ -145,6 +145,13 @@ public sealed record StorageSettings
     /// <summary>Messages older than this are pruned. 0 keeps them forever.</summary>
     public int RetainDays { get; init; } = 30;
 
+    /// <summary>Content (raw, transformed, responses, maps, logs) of messages older than this is cleared while their
+    /// metadata stays searchable until <see cref="RetainDays"/>. 0 keeps content as long as the message.</summary>
+    public int RetainContentDays { get; init; }
+
+    /// <summary>Failed messages are kept whole, past both retention periods, until someone reprocesses or removes them.</summary>
+    public bool KeepErrors { get; init; }
+
     /// <summary>When false only metadata (status, type, control id, timings) is kept, not the content.
     /// Useful for high-volume channels carrying data you are not allowed to retain.</summary>
     public bool StoreContent { get; init; } = true;

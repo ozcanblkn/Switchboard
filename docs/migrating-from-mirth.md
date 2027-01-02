@@ -77,7 +77,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | Destination outbound data type, when it differs | `outboundDataType` |
 | Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor`; scripts that only hold comments and `return` are dropped |
 | Custom metadata columns | `metadata`, reading the same map variable (`${mrn}`); the default SOURCE and TYPE columns are dropped because every message already carries its source and type |
-| Pruning (metadata days) and storage mode metadata or disabled | `storage.retainDays`, `storage.storeContent: false` |
+| Pruning (metadata and content days, pruning errored messages) and storage mode metadata or disabled | `storage.retainDays`, `storage.retainContentDays`, `storage.keepErrors` (set when Mirth did not prune errored messages), `storage.storeContent: false`. Archiving before pruning is reported. |
 | Attachment handler Regex (pattern and media type), Entire Message | `attachments` with `type: regex`; Entire Message becomes a pattern that matches the whole message. Only the first of several patterns is converted, and replacement text is dropped, each with a warning. JavaScript and custom handlers are flagged. A DICOM handler on a dicom channel is dropped with an info finding: dicom channels always keep the object as an attachment. |
 | Source max processing threads above 1 | `processingThreads` (at most 64) |
 | Destination "reattach attachments" turned off | `reattach: false` on the destination |

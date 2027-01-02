@@ -197,6 +197,17 @@ public sealed class Pruner(ChannelEngine engine, IOptions<SwitchboardOptions> op
         : storage.RetainDays > 0 ? now.AddDays(-storage.RetainDays)
         : null;
 
+    /// <summary>The moment before which a channel's message content is cleared, or null when content lives as long as
+    /// the message. A demo deletes whole messages sooner anyway.</summary>
+    public static DateTimeOffset? ContentCutoff(StorageSettings storage, DemoOptions demo, DateTimeOffset now) =>
+        !demo.Enabled && storage.RetainContentDays > 0 ? now.AddDays(-storage.RetainContentDays) : null;
+
+    /// <summary>The moment before which engine events are deleted, or null to keep them.</summary>
+    public static DateTimeOffset? EventCutoff(SwitchboardOptions settings, DateTimeOffset now) =>
+        settings.Demo.Enabled ? now - ResetAge(settings.Demo)
+        : settings.EventRetainDays > 0 ? now.AddDays(-settings.EventRetainDays)
+        : null;
+
     private static TimeSpan ResetAge(DemoOptions demo) => TimeSpan.FromHours(Math.Max(1, demo.ResetHours));
 
     public static TimeSpan Interval(SwitchboardOptions settings) => TimeSpan.FromMinutes(Math.Max(1,
@@ -213,19 +224,33 @@ public sealed class Pruner(ChannelEngine engine, IOptions<SwitchboardOptions> op
                 var now = DateTimeOffset.UtcNow;
                 foreach (var c in engine.Channels)
                 {
-                    if (Cutoff(c.Definition.Storage, demo, now) is not { } cutoff) continue;
-                    var removed = await engine.Store.PruneAsync(c.Definition.Id, cutoff, ct).ConfigureAwait(false);
-                    if (removed > 0)
+                    var contentCutoff = ContentCutoff(c.Definition.Storage, demo, now);
+                    if (contentCutoff is { } clearBefore)
                     {
-                        log.LogInformation("Pruned {Count} messages from {Channel}", removed, c.Definition.Id);
-                        var age = demo.Enabled ? $"{ResetAge(demo).TotalHours:0} hours" : $"{c.Definition.Storage.RetainDays} days";
-                        await engine.Store.AddEventAsync("info", c.Definition.Id, $"Pruned {removed} messages older than {age}", ct).ConfigureAwait(false);
+                        var cleared = await engine.Store.PruneContentAsync(c.Definition.Id, clearBefore, c.Definition.Storage.KeepErrors && !demo.Enabled, ct).ConfigureAwait(false);
+                        if (cleared > 0)
+                        {
+                            log.LogInformation("Cleared the content of {Count} messages in {Channel}", cleared, c.Definition.Id);
+                            await engine.Store.AddEventAsync("info", c.Definition.Id, $"Cleared the content of {cleared} messages older than {c.Definition.Storage.RetainContentDays} days", ct).ConfigureAwait(false);
+                        }
                     }
-                    if (engine.Attachments is { } attachments)
+                    var cutoff = Cutoff(c.Definition.Storage, demo, now);
+                    if (cutoff is { } deleteBefore)
+                    {
+                        var removed = await engine.Store.PruneAsync(c.Definition.Id, deleteBefore, c.Definition.Storage.KeepErrors && !demo.Enabled, ct).ConfigureAwait(false);
+                        if (removed > 0)
+                        {
+                            log.LogInformation("Pruned {Count} messages from {Channel}", removed, c.Definition.Id);
+                            var age = demo.Enabled ? $"{ResetAge(demo).TotalHours:0} hours" : $"{c.Definition.Storage.RetainDays} days";
+                            await engine.Store.AddEventAsync("info", c.Definition.Id, $"Pruned {removed} messages older than {age}", ct).ConfigureAwait(false);
+                        }
+                    }
+                    if (engine.Attachments is { } attachments && (contentCutoff ?? cutoff) is { } attachmentsBefore)
                     {
                         try
                         {
-                            var folders = await attachments.PruneAsync(c.Definition.Id, cutoff, engine.Store.ExistsAsync, ct).ConfigureAwait(false);
+                            // attachments are content: they go with it, and a deleted message has none
+                            var folders = await attachments.PruneAsync(c.Definition.Id, attachmentsBefore, engine.Store.HasContentAsync, ct).ConfigureAwait(false);
                             if (folders > 0) log.LogInformation("Deleted the attachments of {Count} pruned messages from {Channel}", folders, c.Definition.Id);
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -234,8 +259,8 @@ public sealed class Pruner(ChannelEngine engine, IOptions<SwitchboardOptions> op
                         }
                     }
                 }
-                if (demo.Enabled)
-                    await engine.Store.PruneEventsAsync(now - ResetAge(demo), ct).ConfigureAwait(false);
+                if (EventCutoff(options.Value, now) is { } eventCutoff)
+                    await engine.Store.PruneEventsAsync(eventCutoff, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)

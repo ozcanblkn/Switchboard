@@ -537,7 +537,7 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
 
     /// <summary>Deletes old messages in batches, so pruning never holds the write lock for long.
     /// Messages with a destination still queued are never pruned.</summary>
-    public async Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, CancellationToken ct)
+    public async Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, bool keepErrors, CancellationToken ct)
     {
         var total = 0;
         while (true)
@@ -550,15 +550,67 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
                         SELECT id FROM messages m
                         WHERE m.channel_id = $c AND m.received_at < $t
                           AND NOT EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND d.status = 'Queued')
+                          AND ($k = 0 OR (m.status <> 'Error' AND NOT EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND d.status = 'Error')))
                         LIMIT 2000);
                     """;
                 cmd.Parameters.AddWithValue("$c", channelId);
                 cmd.Parameters.AddWithValue("$t", olderThan.ToUnixTimeMilliseconds());
+                cmd.Parameters.AddWithValue("$k", keepErrors ? 1 : 0);
                 return await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }, ct).ConfigureAwait(false);
             total += deleted;
             if (deleted < 2000) return total;
         }
+    }
+
+    public async Task<int> PruneContentAsync(string channelId, DateTimeOffset olderThan, bool keepErrors, CancellationToken ct)
+    {
+        var total = 0;
+        while (true)
+        {
+            var cleared = await WriteAsync(async c =>
+            {
+                await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(ct).ConfigureAwait(false);
+                await using var cmd = c.CreateCommand();
+                cmd.Transaction = tx;
+                // the FTS triggers drop the search text along with the content
+                cmd.CommandText = """
+                    CREATE TEMP TABLE IF NOT EXISTS prune_ids (id INTEGER PRIMARY KEY);
+                    DELETE FROM prune_ids;
+                    INSERT INTO prune_ids (id)
+                        SELECT id FROM messages m
+                        WHERE m.channel_id = $c AND m.received_at < $t
+                          AND (m.raw IS NOT NULL OR m.transformed IS NOT NULL OR m.response IS NOT NULL OR m.source_map IS NOT NULL
+                               OR m.channel_map IS NOT NULL OR m.log IS NOT NULL
+                               OR EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND (d.encoded IS NOT NULL OR d.response IS NOT NULL)))
+                          AND NOT EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND d.status = 'Queued')
+                          AND ($k = 0 OR (m.status <> 'Error' AND NOT EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND d.status = 'Error')))
+                        LIMIT 2000;
+                    UPDATE messages SET raw = NULL, transformed = NULL, response = NULL, source_map = NULL, channel_map = NULL, log = NULL
+                        WHERE id IN (SELECT id FROM prune_ids);
+                    UPDATE destinations SET encoded = NULL, response = NULL, channel_map = NULL
+                        WHERE message_id IN (SELECT id FROM prune_ids);
+                    SELECT COUNT(*) FROM prune_ids;
+                    """;
+                cmd.Parameters.AddWithValue("$c", channelId);
+                cmd.Parameters.AddWithValue("$t", olderThan.ToUnixTimeMilliseconds());
+                cmd.Parameters.AddWithValue("$k", keepErrors ? 1 : 0);
+                var count = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+                await tx.CommitAsync(ct).ConfigureAwait(false);
+                return count;
+            }, ct).ConfigureAwait(false);
+            total += cleared;
+            if (cleared < 2000) return total;
+        }
+    }
+
+    public async Task<bool> HasContentAsync(long messageId, CancellationToken ct)
+    {
+        await using var c = await OpenAsync(ct).ConfigureAwait(false);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM messages WHERE id = $id AND (raw IS NOT NULL OR transformed IS NOT NULL);";
+        cmd.Parameters.AddWithValue("$id", messageId);
+        return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
     }
 
     public async Task<bool> ExistsAsync(long messageId, CancellationToken ct)

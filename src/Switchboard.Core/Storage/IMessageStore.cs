@@ -139,10 +139,20 @@ public interface IMessageStore
     /// <summary>Per channel: messages that failed on the source side or deliveries that failed, since a point in time.</summary>
     Task<IReadOnlyList<ErrorSummary>> ErrorsSinceAsync(DateTimeOffset since, CancellationToken ct);
 
-    Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, CancellationToken ct);
+    /// <summary>Deletes a channel's messages older than a point in time, except those with queued destinations and,
+    /// with <paramref name="keepErrors"/>, those that failed. Returns how many were deleted.</summary>
+    Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, bool keepErrors, CancellationToken ct);
+
+    /// <summary>Clears the content of a channel's messages older than a point in time (raw, transformed, responses,
+    /// maps, logs, encoded payloads) and keeps their metadata. Messages with queued destinations are left alone.
+    /// With <paramref name="keepErrors"/> failed messages keep their content too. Returns how many messages lost content.</summary>
+    Task<int> PruneContentAsync(string channelId, DateTimeOffset olderThan, bool keepErrors, CancellationToken ct);
 
     /// <summary>False once a message has been pruned, so files kept beside the store can follow it.</summary>
     Task<bool> ExistsAsync(long messageId, CancellationToken ct);
+
+    /// <summary>False once a message is gone or its content was cleared, so attachments can follow the content.</summary>
+    Task<bool> HasContentAsync(long messageId, CancellationToken ct);
 
     /// <summary>Deletes engine events older than a point in time.</summary>
     Task<int> PruneEventsAsync(DateTimeOffset olderThan, CancellationToken ct);

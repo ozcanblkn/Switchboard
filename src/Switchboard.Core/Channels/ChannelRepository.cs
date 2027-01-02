@@ -307,6 +307,12 @@ public static partial class ChannelValidator
         }
 
         if (c.ProcessingThreads is { } threads && threads is < 1 or > 64) errors.Add("processingThreads must be between 1 and 64.");
+        if (c.Storage.RetainDays < 0) errors.Add("storage.retainDays cannot be negative.");
+        if (c.Storage.RetainContentDays < 0) errors.Add("storage.retainContentDays cannot be negative.");
+        else if (c.Storage.RetainContentDays > 0 && c.Storage.RetainDays > 0 && c.Storage.RetainContentDays >= c.Storage.RetainDays)
+            errors.Add($"storage.retainContentDays ({c.Storage.RetainContentDays}) must be less than storage.retainDays ({c.Storage.RetainDays}); messages are deleted whole after retainDays.");
+        else if (c.Storage.RetainContentDays > 0 && !c.Storage.StoreContent)
+            errors.Add("storage.retainContentDays has no effect when storage.storeContent is false; remove it.");
         if (c.DataType == DataType.Dicom)
         {
             if (c.Attachments is not null) errors.Add("attachments: dicom channels always keep the object as an attachment; remove this setting.");

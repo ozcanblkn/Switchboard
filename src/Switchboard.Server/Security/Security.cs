@@ -32,6 +32,9 @@ public sealed class SwitchboardOptions
 
     public int PruneIntervalMinutes { get; set; } = 60;
 
+    /// <summary>Engine events (deploys, pruning, connection errors) older than this are deleted. 0 keeps them.</summary>
+    public int EventRetainDays { get; set; }
+
     /// <summary>Reload channels when files in the config directory change (git pull, config management).</summary>
     public bool WatchConfig { get; set; } = true;
 

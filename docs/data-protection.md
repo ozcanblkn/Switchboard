@@ -90,7 +90,7 @@ lock per batch), though a quiet moment is kinder to throughput.
 
 New content is sealed with the new key; old rows stay readable with the previous one. Run `reencrypt` to move them to
 the new key, after which the old key can be removed. Alternatively keep it until retention has pruned every row it
-sealed (`storage.retainDays`).
+sealed (`storage.retainDays`, or `storage.retainContentDays`, which clears content earlier and keeps only metadata).
 
 **Turning it off.** Remove `Key` but list it under `PreviousKeys`, then run `reencrypt`: every value is decrypted, and
 the rewritten rows go back into the full-text index.

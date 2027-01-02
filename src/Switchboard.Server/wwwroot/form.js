@@ -808,7 +808,9 @@ function storage(model, ctx, changed, redraw) {
     h('h4', {}, 'Storage'),
     fields(model, [
       { key: 'storage.retainDays', label: 'Keep messages for (days)', kind: 'number', placeholder: '30', hint: '0 keeps them forever.' },
+      { key: 'storage.retainContentDays', label: 'Keep content for (days)', kind: 'number', placeholder: '0', hint: 'Clears the message text, responses and maps sooner while status and metadata stay searchable. 0 keeps content as long as the message; must be less than the days above.' },
       { key: 'storage.storeContent', label: 'Store message content', kind: 'bool', default: true, hint: 'Off keeps only status and metadata, for channels carrying data you may not retain.' },
+      { key: 'storage.keepErrors', label: 'Keep failed messages', kind: 'bool', hint: 'Failed messages are not pruned or cleared until they are reprocessed or removed.' },
     ], ctx, changed),
     attachmentSettings(model, ctx, changed, redraw),
   ];

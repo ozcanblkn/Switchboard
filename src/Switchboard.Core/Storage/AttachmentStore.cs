@@ -75,8 +75,9 @@ public sealed class AttachmentStore(string root, ContentCipher? cipher = null)
         return found.Count;
     }
 
-    /// <summary>Deletes the folders of messages received before <paramref name="olderThan"/> that the message store
-    /// no longer has. Asking the store keeps the two in step: it skips messages that are still queued.</summary>
+    /// <summary>Deletes the folders of messages received before <paramref name="olderThan"/> for which
+    /// <paramref name="exists"/> is false (the message, or its content, is gone). Asking the store keeps the two in
+    /// step: it skips messages that are still queued.</summary>
     public async Task<int> PruneAsync(string channelId, DateTimeOffset olderThan, Func<long, CancellationToken, Task<bool>> exists, CancellationToken ct)
     {
         var channelDir = Path.Combine(Root, channelId);
