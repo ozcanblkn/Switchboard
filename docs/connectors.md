@@ -1,4 +1,4 @@
-# File transfer, DICOM and document connectors
+# File transfer, HTTP, DICOM and document connectors
 
 Switchboard reads and writes files in four places: local or shared folders (`file`), SSH servers (`sftp`), FTP and FTPS servers (`ftp`) and Amazon S3 or S3-compatible object stores (`s3`). All four behave the same way, so a channel can move between them by changing the connection block.
 
@@ -146,8 +146,34 @@ PDF output is plain text laid out on pages: each line of the content (each HL7 s
 
 HTML output wraps the message, or a text template, in a `<pre>` block of a small page. With `htmlTemplate` the template is the page: every placeholder value, `${message}` included, is HTML-escaped, so message content cannot add markup or scripts. A template that holds a whole document (`<html>...`) is written as it is; anything else goes inside the page's body. PDF and text output turn an HTML template into text: paragraphs, headings and rows become lines, table cells are separated by tabs, list items get a dash, `<pre>` keeps its spacing, and styling, images and borders are dropped.
 
+## HTTP sender
+
+An `http` destination sends the outbound message as the request body (nothing for `GET` and `DELETE`). A 2xx answer is a delivery and its body is stored as the response; 408, 429, 5xx and network errors are retried from the queue, and other 4xx answers fail the message, since sending the same request again would get the same answer.
+
+```jsonc
+{ "type": "http", "name": "registry", "method": "POST", "url": "https://registry.north.example/api/patients",
+  "contentType": "application/json",
+  "queryParameters": { "mrn": "${PID-3.1}", "source": "north" },
+  "authentication": "digest", "username": "feed", "password": "${env:REGISTRY_PASSWORD}",
+  "proxy": "http://proxy.north.example:3128", "proxyUsername": "gateway", "proxyPassword": "${env:PROXY_PASSWORD}" }
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `url`, `method` | required, `POST` | A template; values from the message are URL-escaped. |
+| `contentType` | `application/hl7-v2` | Parameters such as `charset` are allowed; a text body gets `charset=utf-8` when none is given. |
+| `headers` | none | Header values are templates. |
+| `queryParameters` | none | Added after any query already in the URL; values are rendered, then escaped. |
+| `authentication` | `none` | `basic` sends the user and password with every request; `digest` waits for the server's challenge and answers it, and never offers the credentials to any other scheme. |
+| `username`, `password` | none | Required with `basic` and `digest`; keep the password in `${env:NAME}`. |
+| `proxy` | the process settings | An `http://` proxy for this destination. Without it the usual `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` variables apply. Credentials go in `proxyUsername` and `proxyPassword`, not in the URL; they are sent when the proxy asks for them. |
+| `binary` | `false` | The outbound message is base64 and is sent decoded, as bytes, with `contentType`: a PDF or an image taken out of an HL7 message, for example. A message that is not base64 fails without a retry. |
+| `timeoutSeconds` | 30 | No answer in time is retried. |
+
+Multipart form uploads are not built for you; put the multipart body together in a transformer when a server needs one.
+
 ## From Mirth Connect
 
-The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes, the DICOM Listener and Sender, and the Document Writer; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
+The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes, the HTTP Sender, the DICOM Listener and Sender, and the Document Writer; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
 
 The SOAP web service source and destination, and the HTTP source's response settings, are described in [web-services.md](web-services.md).

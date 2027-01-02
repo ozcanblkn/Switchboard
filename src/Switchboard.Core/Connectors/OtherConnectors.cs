@@ -66,15 +66,46 @@ public sealed class HttpSourceConnector(string channelId, WebSource settings, Ht
 
 public sealed class HttpDestinationConnector(HttpDestination settings, HttpClient http) : IDestinationConnector
 {
+    private readonly Lock _lock = new();
+    private HttpClient? _own;
+
     // written to logs, so a password in the URL must not leak
     public string Endpoint => $"HTTP {settings.Method} {SecretRedactor.RedactUrl(settings.Url)}";
 
     public async Task<SendResult> SendAsync(OutboundMessage message, CancellationToken ct)
     {
-        var url = Template.Render(settings.Url, message.Context, Uri.EscapeDataString);
+        var url = WithQuery(Template.Render(settings.Url, message.Context, Uri.EscapeDataString), settings.QueryParameters, message.Context);
         using var request = new HttpRequestMessage(new HttpMethod(settings.Method), url);
         if (settings.Method is not ("GET" or "DELETE"))
-            request.Content = new StringContent(message.Content, Encoding.UTF8, settings.ContentType);
+        {
+            if (settings.Binary)
+            {
+                byte[] bytes;
+                try
+                {
+                    bytes = Convert.FromBase64String(message.Content.Trim());
+                }
+                catch (FormatException)
+                {
+                    return SendResult.Permanent("The destination sends binary content, but the message is not base64.");
+                }
+                request.Content = new ByteArrayContent(bytes);
+                request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(settings.ContentType);
+            }
+            else
+            {
+                // parsed rather than passed as a media type, so a content type with parameters is accepted
+                var type = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(settings.ContentType);
+                type.CharSet ??= "utf-8";
+                request.Content = new StringContent(message.Content, Encoding.UTF8);
+                request.Content.Headers.ContentType = type;
+            }
+        }
+        if (settings.Authentication == HttpAuthentication.Basic)
+        {
+            var pair = $"{Template.ResolveEnvironment(settings.Username ?? "")}:{Template.ResolveEnvironment(settings.Password ?? "")}";
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(pair)));
+        }
         foreach (var (name, value) in settings.Headers)
             request.Headers.TryAddWithoutValidation(name, Template.Render(value, message.Context));
 
@@ -82,7 +113,7 @@ public sealed class HttpDestinationConnector(HttpDestination settings, HttpClien
         timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
         try
         {
-            using var response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            using var response = await Client().SendAsync(request, timeout.Token).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
             if (response.IsSuccessStatusCode) return SendResult.Ok(body);
             var error = $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}";
@@ -101,7 +132,55 @@ public sealed class HttpDestinationConnector(HttpDestination settings, HttpClien
         }
     }
 
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    internal static string WithQuery(string url, IReadOnlyDictionary<string, string> parameters, MessageContext context)
+    {
+        if (parameters.Count == 0) return url;
+        var query = new StringBuilder();
+        foreach (var (name, template) in parameters)
+        {
+            if (query.Length > 0) query.Append('&');
+            query.Append(Uri.EscapeDataString(name)).Append('=').Append(Uri.EscapeDataString(Template.Render(template, context)));
+        }
+        var fragment = url.IndexOf('#', StringComparison.Ordinal);
+        var (head, tail) = fragment < 0 ? (url, "") : (url[..fragment], url[fragment..]);
+        var separator = !head.Contains('?', StringComparison.Ordinal) ? "?" : head.EndsWith('?') || head.EndsWith('&') ? "" : "&";
+        return head + separator + query + tail;
+    }
+
+    // the shared client serves the common case; digest and a proxy need a handler of their own
+    private HttpClient Client()
+    {
+        if (settings.Authentication != HttpAuthentication.Digest && string.IsNullOrEmpty(settings.Proxy)) return http;
+        lock (_lock)
+        {
+            if (_own is not null) return _own;
+            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) };
+            if (settings.Authentication == HttpAuthentication.Digest)
+                handler.Credentials = new DigestOnly(new NetworkCredential(Template.ResolveEnvironment(settings.Username ?? ""), Template.ResolveEnvironment(settings.Password ?? "")));
+            if (!string.IsNullOrEmpty(settings.Proxy))
+            {
+                var proxy = new WebProxy(new Uri(Template.ResolveEnvironment(settings.Proxy)));
+                if (!string.IsNullOrEmpty(settings.ProxyUsername))
+                    proxy.Credentials = new NetworkCredential(Template.ResolveEnvironment(settings.ProxyUsername), Template.ResolveEnvironment(settings.ProxyPassword ?? ""));
+                handler.Proxy = proxy;
+                handler.UseProxy = true;
+            }
+            return _own = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        }
+    }
+
+    /// <summary>Offers the credentials to a digest challenge only, so a server asking for Basic or NTLM never gets them.</summary>
+    private sealed class DigestOnly(NetworkCredential credential) : ICredentials
+    {
+        public NetworkCredential? GetCredential(Uri uri, string authType) =>
+            string.Equals(authType, "Digest", StringComparison.OrdinalIgnoreCase) ? credential : null;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _own?.Dispose();
+        return ValueTask.CompletedTask;
+    }
 }
 
 // ---------- files

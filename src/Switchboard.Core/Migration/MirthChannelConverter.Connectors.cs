@@ -394,11 +394,37 @@ internal sealed partial class MirthChannelConverter
     {
         var url = Template(Text(props, "host") ?? "", element);
         MessageTemplate(Text(props, "content"), element);
+        var authentication = HttpAuthentication.None;
         if (Bool(props, "useAuthentication"))
-            Manual(element, $"The sender used {Text(props, "authenticationType") ?? "HTTP"} authentication. Add an Authorization header with the credentials from ${{env:NAME}}.");
-        if (Bool(props, "useProxyServer")) Warn(element, "The sender used a proxy server. Configure the proxy for the Switchboard process (HTTPS_PROXY).");
-        if (props?.Element("parameters")?.HasElements == true)
-            Warn(element, "Query parameters were not converted. Add them to the URL.");
+        {
+            authentication = Text(props, "authenticationType") switch
+            {
+                "Digest" => HttpAuthentication.Digest,
+                _ => HttpAuthentication.Basic,
+            };
+            if (authentication == HttpAuthentication.Basic && !Bool(props, "usePreemptiveAuthentication"))
+                Info(element, "Mirth waited for the server to ask for Basic credentials; Switchboard sends them with every request.");
+        }
+        string? proxy = null;
+        if (Bool(props, "useProxyServer"))
+        {
+            var address = Text(props, "proxyAddress");
+            if (string.IsNullOrWhiteSpace(address)) Warn(element, "The sender used a proxy server without an address. Set proxy, or configure the proxy for the Switchboard process (HTTPS_PROXY).");
+            else proxy = $"http://{address.Trim()}{(Text(props, "proxyPort") is { Length: > 0 } port ? ":" + port.Trim() : "")}";
+        }
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in props?.Element("parameters")?.Elements("entry") ?? [])
+        {
+            var key = entry.Elements("string").FirstOrDefault()?.Value;
+            var values = entry.Element("list") is { } list ? list.Elements("string").Select(s => s.Value).ToList() : entry.Elements("string").Skip(1).Select(s => s.Value).Take(1).ToList();
+            if (string.IsNullOrEmpty(key) || values.Count == 0) continue;
+            if (values.Count > 1) Warn(element, $"The query parameter '{key}' had {values.Count} values; only the first was kept. Add the others to the URL.");
+            parameters[key] = Template(values[0], element);
+        }
+        if (Bool(props, "useParametersVariable"))
+            Warn(element, "Mirth took the query parameters from a map variable. Switchboard sends the parameters listed on the destination; add them there.");
+        if (Bool(props, "multipart")) Manual(element, "The sender posted multipart/form-data. Switchboard sends the message as the request body; build the multipart body in a transformer if the server needs it.");
+        var binary = Bool(props, "dataTypeBinary");
         return new HttpDestination
         {
             Name = name,
@@ -406,6 +432,12 @@ internal sealed partial class MirthChannelConverter
             Method = (Text(props, "method") ?? "post").ToUpperInvariant(),
             ContentType = Text(props, "contentType") is { Length: > 0 } ct ? ct : "application/hl7-v2",
             Headers = RequestHeaders(props, element, suffix),
+            QueryParameters = parameters,
+            Authentication = authentication,
+            Username = authentication == HttpAuthentication.None ? null : Text(props, "username"),
+            Password = authentication == HttpAuthentication.None ? null : Secret(Text(props, "password"), suffix, element),
+            Proxy = proxy,
+            Binary = binary,
             TimeoutSeconds = Seconds(props, "socketTimeout") ?? 30,
         };
     }

@@ -525,7 +525,7 @@ public sealed class MirthImportTests
 
     // ---------------------------------------------------------------- inline channels
 
-    private static string Channel(string name, string transport, string properties, string destinations = "", string filter = "",
+    internal static string Channel(string name, string transport, string properties, string destinations = "", string filter = "",
         string transformer = "", string extra = "", string dataType = "HL7V2") => $"""
         <channel version="4.4.0">
           <id>{Guid.NewGuid()}</id>
@@ -558,7 +558,7 @@ public sealed class MirthImportTests
         </connector>
         """;
 
-    private static ImportedChannel One(string xml) => MirthImporter.Import(xml).Channels.Single();
+    internal static ImportedChannel One(string xml) => MirthImporter.Import(xml).Channels.Single();
 
     [Theory]
     [InlineData("None", true, ResponseMode.None, null)]

@@ -104,7 +104,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | Mirth | Switchboard |
 |---|---|
 | TCP Sender, MLLP mode | `mllp`: host, port, keep connection open, ignore response (as `requireAck: false`), response timeout, encoding |
-| HTTP Sender | `http`: URL, method, headers, content type, socket timeout |
+| HTTP Sender | `http`: URL, method, headers, query parameters (a parameter with several values keeps the first, with a warning), content type, binary data type as `binary`, Basic or Digest authentication (the password moves to an environment variable), proxy address and port as `proxy`, socket timeout. Multipart requests and parameters or headers taken from a map variable are flagged |
 | Web Service Sender | `soap`: envelope as `body` (`${message.encodedData}` becomes `${messageXml}` inside CDATA or in an XML channel, `${message}` elsewhere), location URI (or the WSDL URL without `?wsdl`), SOAP version from the envelope, SOAPAction, headers, Basic authentication, socket timeout; MTOM attachments are flagged |
 | File Writer, local | `file`: directory, file name pattern, append, encoding |
 | File Writer, SFTP | `sftp` |

@@ -328,6 +328,7 @@ public static partial class ChannelValidator
                 case HttpDestination h:
                     if (!Uri.TryCreate(h.Url.Replace("${", "x", StringComparison.Ordinal).Replace("}", "", StringComparison.Ordinal), UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))
                         errors.Add($"{at}.url must be an absolute http(s) URL.");
+                    CheckHttpDestination(h, at, errors);
                     break;
                 case SoapDestination soap:
                     CheckSoap(soap, at, errors);
@@ -575,6 +576,26 @@ public static partial class ChannelValidator
             errors.Add($"{at}: certificateFingerprint and trustAnyCertificate only apply with explicit or implicit TLS.");
         if (c.CertificateFingerprint is { } fp && Connectors.Ftp.Normalise(fp).Length != 64)
             errors.Add($"{at}.certificateFingerprint must be a SHA-256 hash: 64 hex digits, colons allowed.");
+    }
+
+    private static void CheckHttpDestination(HttpDestination d, string at, List<string> errors)
+    {
+        if (d.Authentication != HttpAuthentication.None)
+        {
+            if (string.IsNullOrWhiteSpace(d.Username)) errors.Add($"{at}.username is required with {d.Authentication.ToString().ToLowerInvariant()} authentication.");
+            else if (d.Authentication == HttpAuthentication.Basic && d.Username.Contains(':', StringComparison.Ordinal))
+                errors.Add($"{at}.username cannot contain ':' (Basic authentication separates user and password with it).");
+            if (string.IsNullOrEmpty(d.Password)) errors.Add($"{at}.password is required with {d.Authentication.ToString().ToLowerInvariant()} authentication.");
+        }
+        if (d.Authentication == HttpAuthentication.Basic && d.Headers.Keys.Any(k => k.Equals("Authorization", StringComparison.OrdinalIgnoreCase)))
+            errors.Add($"{at}: remove the Authorization header or the Basic authentication; both set it.");
+        if (d.Proxy is { Length: > 0 } proxy && !proxy.StartsWith("${env:", StringComparison.Ordinal)
+            && !(Uri.TryCreate(proxy, UriKind.Absolute, out var p) && p.Scheme is "http" or "https" && string.IsNullOrEmpty(p.UserInfo)))
+            errors.Add($"{at}.proxy must be an http(s) URL such as http://proxy.north.example:3128, without credentials (use proxyUsername and proxyPassword).");
+        if (!string.IsNullOrEmpty(d.ProxyUsername) && string.IsNullOrEmpty(d.Proxy)) errors.Add($"{at}.proxyUsername needs a proxy.");
+        if (d.QueryParameters.Keys.Any(string.IsNullOrWhiteSpace)) errors.Add($"{at}.queryParameters: a parameter needs a name.");
+        if (d.Binary && d.Method is "GET" or "DELETE") errors.Add($"{at}.binary: a {d.Method} request has no body to send.");
+        if (!System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(d.ContentType, out _)) errors.Add($"{at}.contentType '{d.ContentType}' is not a media type.");
     }
 
     private static void CheckSoap(SoapDestination d, string at, List<string> errors)

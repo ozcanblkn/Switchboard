@@ -497,7 +497,27 @@ public sealed record HttpDestination : DestinationDefinition
     public string Method { get; init; } = "POST";
     public string ContentType { get; init; } = "application/hl7-v2";
     public IReadOnlyDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Added to the URL's query string after the ones already in it; values are rendered, then escaped.</summary>
+    public IReadOnlyDictionary<string, string> QueryParameters { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Basic sends the credentials with every request; digest answers the server's challenge.</summary>
+    public HttpAuthentication Authentication { get; init; } = HttpAuthentication.None;
+    public string? Username { get; init; }
+    /// <summary>Usually <c>${env:NAME}</c>.</summary>
+    public string? Password { get; init; }
+
+    /// <summary>An HTTP proxy for this destination only, such as <c>http://proxy.north.example:3128</c>; otherwise the
+    /// process-wide proxy settings (HTTPS_PROXY) apply.</summary>
+    public string? Proxy { get; init; }
+    public string? ProxyUsername { get; init; }
+    public string? ProxyPassword { get; init; }
+
+    /// <summary>The outbound message is base64 and is sent decoded, as bytes: a PDF or an image taken from the message.</summary>
+    public bool Binary { get; init; }
 }
+
+public enum HttpAuthentication { None, Basic, Digest }
 
 public enum SoapVersion { Soap11, Soap12 }
 
