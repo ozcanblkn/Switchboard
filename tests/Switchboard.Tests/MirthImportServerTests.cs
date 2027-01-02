@@ -39,7 +39,8 @@ public sealed class MirthImportServerTests
 
         Assert.Equal("dicom", Channel(preview, "imaging-gateway").GetProperty("definition").GetProperty("source").GetProperty("type").GetString());
         Assert.Contains("hostKeyFingerprint", Channel(preview, "sftp-pickup").GetProperty("errors")[0].GetString(), StringComparison.Ordinal);
-        Assert.Equal(3, preview.GetProperty("findings").GetArrayLength());
+        Assert.Equal("north-helpers", preview.GetProperty("templates")[0].GetProperty("name").GetString());
+        Assert.Equal("lab-errors", preview.GetProperty("alerts")[0].GetProperty("id").GetString());
 
         Assert.Empty(Directory.GetFiles(app.ChannelsDirectory));
     }
@@ -89,6 +90,32 @@ public sealed class MirthImportServerTests
         Assert.Equal("x", entries["other"]);
     }
 
+
+    [Fact]
+    public async Task Code_templates_and_alert_rules_are_saved_with_their_channels()
+    {
+        using var app = new SwitchboardApp();
+        var client = await app.LoginAsync();
+        var preview = await PreviewAsync(client, "mirth-server-export.xml");
+        var channels = new[] { "lab-results-router", "lab-archive" }.Select(id => Channel(preview, id).GetProperty("definition")).ToArray();
+        // e-mail needs SMTP settings this test server does not have, so keep the channel action only
+        var alerts = JsonSerializer.Deserialize<JsonElement>(preview.GetProperty("alerts").GetRawText().Replace(
+            """{"type":"email","to":"lab-oncall@north.example.org"},""", "", StringComparison.Ordinal));
+
+        var refused = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels, disable = true, alerts = preview.GetProperty("alerts") });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Contains("Switchboard:Smtp:Host", await refused.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        var res = await client.PostAsJsonAsync("/api/import/mirth/save", new { channels, disable = true, templates = preview.GetProperty("templates"), alerts });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("north-helpers", body.GetProperty("templates")[0].GetString());
+        Assert.Equal(1, body.GetProperty("alerts").GetInt32());
+        Assert.Contains("function formatMrn", await File.ReadAllTextAsync(Path.Combine(app.Root, "config", "templates", "north-helpers.js")), StringComparison.Ordinal);
+        var rules = (await client.GetFromJsonAsync<JsonElement>("/api/alerts")).GetProperty("rules");
+        Assert.Equal("lab-errors", rules[0].GetProperty("id").GetString());
+    }
     [Fact]
     public async Task Preview_with_disable_validates_the_channels_as_the_save_will_store_them()
     {
@@ -197,7 +224,8 @@ public sealed class MirthImportServerTests
             Assert.All(Directory.GetFiles(output, "*.json"), f => Assert.False(Switchboard.Channels.ChannelJson.Deserialize(File.ReadAllText(f)).Enabled));
             Assert.Contains("7 of 7 channels converted", stdout.ToString(), StringComparison.Ordinal);
             Assert.Contains($"Wrote 7 channel files to {Path.GetFullPath(output)}.", stdout.ToString(), StringComparison.Ordinal);
-            Assert.Contains("Wrote server/configuration.json;", stdout.ToString(), StringComparison.Ordinal);
+            Assert.Contains("Wrote server/configuration.json, server/templates/north-helpers.js, server/alerts.json;", stdout.ToString(), StringComparison.Ordinal);
+            Assert.Contains("\"id\": \"lab-errors\"", File.ReadAllText(Path.Combine(output, "server", "alerts.json")));
             Assert.Contains("\"labHost\": \"lis.north.example\"", File.ReadAllText(Path.Combine(output, "server", "configuration.json")));
 
             // existing files are kept unless --force

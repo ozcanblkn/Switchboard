@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http.Features;
+using Switchboard.Alerts;
 using Switchboard.Channels;
 using Switchboard.Migration;
 using Switchboard.Server.Hosting;
@@ -15,8 +16,12 @@ namespace Switchboard.Server.Api;
 /// <param name="Configuration">Configuration map entries from a server export to add to configuration.json. Keys that exist
 /// already keep their value unless <paramref name="Overwrite"/> is set.</param>
 /// <param name="GlobalScripts">Global scripts from a server export. An existing script is replaced only with <paramref name="Overwrite"/>.</param>
+/// <param name="Templates">Code template libraries. An existing template file is replaced only with <paramref name="Overwrite"/>.</param>
+/// <param name="Alerts">Alert rules to add to alerts.json. A rule whose id exists already is replaced only with
+/// <paramref name="Overwrite"/>.</param>
 public sealed record MirthSaveRequest(IReadOnlyList<JsonElement> Channels, bool Overwrite = false, bool Disable = false,
-    IReadOnlyList<Scripting.ConfigurationEntry>? Configuration = null, Scripting.GlobalScriptSet? GlobalScripts = null);
+    IReadOnlyList<Scripting.ConfigurationEntry>? Configuration = null, Scripting.GlobalScriptSet? GlobalScripts = null,
+    IReadOnlyList<ImportedTemplate>? Templates = null, IReadOnlyList<AlertRule>? Alerts = null);
 
 /// <summary>Importing Mirth Connect exports: a preview that converts without saving, and a save of the channels the
 /// operator picked. Both are admin only, like every other change to the configuration.</summary>
@@ -69,12 +74,14 @@ public static class ImportEndpoints
                 findings = result.Findings,
                 configuration = result.Configuration,
                 globalScripts = result.GlobalScripts,
+                templates = result.Templates,
+                alerts = result.Alerts,
             });
         });
 
-        api.MapPost("/mirth/save", async (MirthSaveRequest req, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
+        api.MapPost("/mirth/save", async (MirthSaveRequest req, ChannelRepository repo, EngineHost host, AlertMonitor monitor, CancellationToken ct) =>
         {
-            var hasServerSettings = req.Configuration is { Count: > 0 } || req.GlobalScripts is not null;
+            var hasServerSettings = req.Configuration is { Count: > 0 } || req.GlobalScripts is not null || req.Templates is { Count: > 0 } || req.Alerts is { Count: > 0 };
             if (req.Channels is not { Count: > 0 } && !hasServerSettings)
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["channels"] = ["Select at least one channel to save."] });
             var incoming = new List<ChannelDefinition>();
@@ -118,6 +125,33 @@ public static class ImportEndpoints
                 return Results.Problem($"configuration.json cannot be read; nothing was saved. Fix the file and save again: {ex.Message}", statusCode: 409);
             }
 
+            var templates = req.Templates ?? [];
+            var templateProblems = templates.Select(t => !ChannelValidator.IsValidId(t.Name) ? $"'{t.Name}' is not a template name: use lower-case letters, digits and dashes."
+                    : Scripting.ScriptHost.Validate(t.Code) is { } e && !e.Contains("Illegal return", StringComparison.Ordinal) ? $"templates/{t.Name}.js: {e}" : null)
+                .OfType<string>().ToList();
+            if (templateProblems.Count > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["templates"] = [.. templateProblems] });
+
+            AlertFile? alerts = null;
+            var alertCount = 0;
+            if (req.Alerts is { Count: > 0 } incomingRules)
+            {
+                AlertFile current;
+                try
+                {
+                    current = repo.LoadAlertsText() is { } text ? AlertJson.Deserialize(text) : new AlertFile();
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    return Results.Problem($"alerts.json cannot be read; nothing was saved. Fix the file and save again: {ex.Message}", statusCode: 409);
+                }
+                var added = incomingRules.Where(r => req.Overwrite || current.Alerts.All(a => a.Id != r.Id)).ToList();
+                alertCount = added.Count;
+                alerts = new AlertFile { Alerts = [.. current.Alerts.Where(a => added.All(r => r.Id != a.Id)), .. added] };
+                var channelIds = existing.Select(c => c.Id).Concat(incoming.Select(c => c.Id)).Distinct(StringComparer.Ordinal);
+                if (AlertJson.Validate(alerts, channelIds, monitor.Mail.Host is not null) is { Count: > 0 } alertProblems)
+                    return Results.ValidationProblem(new Dictionary<string, string[]> { ["alerts"] = [.. alertProblems] });
+            }
+
             foreach (var channel in incoming) repo.Save(channel);
             var addedKeys = configuration.Where(e => req.Overwrite || currentConfiguration.All(c => c.Key != e.Key)).ToList();
             if (addedKeys.Count > 0)
@@ -125,8 +159,19 @@ public static class ImportEndpoints
             var existingScripts = repo.LoadGlobalScripts();
             var writtenScripts = scripts.Where(s => req.Overwrite || !existingScripts.ContainsKey(s.Name)).ToList();
             foreach (var (name, code) in writtenScripts) repo.SaveGlobalScript(name, code!);
+            var existingTemplates = repo.LoadTemplates();
+            var writtenTemplates = templates.Where(t => req.Overwrite || !existingTemplates.ContainsKey(t.Name)).ToList();
+            foreach (var template in writtenTemplates) repo.SaveTemplate(template.Name, template.Code);
+            if (alerts is not null) repo.SaveAlerts(AlertJson.Serialize(alerts));
             await host.SyncAsync(ct);
-            return Results.Ok(new { saved = incoming.Select(c => c.Id), configuration = addedKeys.Count, globalScripts = writtenScripts.Select(s => s.Name) });
+            return Results.Ok(new
+            {
+                saved = incoming.Select(c => c.Id),
+                configuration = addedKeys.Count,
+                globalScripts = writtenScripts.Select(s => s.Name),
+                templates = writtenTemplates.Select(t => t.Name),
+                alerts = alertCount,
+            });
         });
     }
 }

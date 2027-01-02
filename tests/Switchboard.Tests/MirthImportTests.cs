@@ -220,9 +220,41 @@ public sealed class MirthImportTests
     {
         Assert.Equal(["lab-results-router", "lab-archive", "outbox-poller", "inbound-files", "sftp-pickup", "census-poller", "imaging-gateway"],
             Server.Value.Channels.Select(c => c.Id));
-        Assert.Equal(["code templates", "alerts", "configuration map"], Server.Value.Findings.Select(f => f.Element));
+        Assert.Contains(Server.Value.Findings, f => f.Element == "configuration map" && f.Level == FindingLevel.Info);
         Assert.Equal("lis.north.example", Assert.Single(Server.Value.Configuration, e => e.Key == "labHost").Value);
-        Assert.Equal([FindingLevel.Manual, FindingLevel.Manual, FindingLevel.Info], Server.Value.Findings.Select(f => f.Level));
+    }
+
+    [Fact]
+    public void Code_template_libraries_become_template_files_with_e4x_rewritten()
+    {
+        var template = Assert.Single(Server.Value.Templates);
+        Assert.Equal("north-helpers", template.Name);
+        Assert.Contains("function formatMrn(mrn) { return 'N' + mrn; }", template.Code, StringComparison.Ordinal);
+        Assert.Contains("return msg.get('PID-5.1');", template.Code, StringComparison.Ordinal);
+        Assert.DoesNotContain("logger.info", template.Code, StringComparison.Ordinal);
+        Assert.Null(Switchboard.Scripting.ScriptHost.Validate(template.Code));
+
+        var findings = Server.Value.Findings;
+        Assert.Contains(findings, f => f.Element == "code template library 'North helpers'" && f.Message.Contains("2 templates went to templates/north-helpers.js", StringComparison.Ordinal));
+        Assert.Contains(findings, f => f.Element == "code templates" && f.Message.Contains("1 code snippet was left out", StringComparison.Ordinal));
+        Assert.DoesNotContain(findings, f => f.Level == FindingLevel.Manual && f.Element.StartsWith("code template", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Error_alerts_become_rules_and_what_does_not_map_is_reported()
+    {
+        var rule = Assert.Single(Server.Value.Alerts);
+        Assert.Equal(("lab-errors", "Lab errors", Switchboard.Alerts.AlertCondition.Error), (rule.Id, rule.Name, rule.Condition));
+        Assert.Equal(["lab-results-router"], rule.Channels);
+        Assert.Equal([new Switchboard.Alerts.EmailAction("lab-oncall@north.example.org"), new Switchboard.Alerts.ChannelAction("lab-archive")], rule.Actions);
+
+        var findings = Server.Value.Findings;
+        Assert.Contains(findings, f => f.Element == "alert 'Lab errors'" && f.Level == FindingLevel.Warning && f.Message.Contains("DESTINATION_CONNECTOR", StringComparison.Ordinal));
+        Assert.Contains(findings, f => f.Element == "alert 'Lab errors'" && f.Level == FindingLevel.Manual && f.Message.Contains("2c1d0a00-1111-4111-8111-0000000000ee", StringComparison.Ordinal));
+        Assert.Contains(findings, f => f.Element == "alert 'Lab errors'" && f.Level == FindingLevel.Manual && f.Message.Contains("Mirth user nightshift", StringComparison.Ordinal));
+        Assert.Contains(findings, f => f.Element == "alert 'Lab errors'" && f.Message.Contains("custom subject", StringComparison.Ordinal));
+        Assert.Contains(findings, f => f.Element == "alert 'Throughput'" && f.Level == FindingLevel.Manual && f.Message.Contains("com.example.CustomTrigger", StringComparison.Ordinal));
+        Assert.Empty(Switchboard.Alerts.AlertJson.Validate(new Switchboard.Alerts.AlertFile { Alerts = Server.Value.Alerts }, Server.Value.Channels.Select(c => c.Id), smtpConfigured: true));
     }
 
     [Fact]

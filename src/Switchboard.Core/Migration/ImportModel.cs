@@ -39,7 +39,16 @@ public sealed record MirthImportResult
 
     /// <summary>The global scripts of a server export that do something, for <c>global/*.js</c>; null otherwise.</summary>
     public Scripting.GlobalScriptSet? GlobalScripts { get; init; }
+
+    /// <summary>Code template libraries, one file each for <c>templates/</c>.</summary>
+    public IReadOnlyList<ImportedTemplate> Templates { get; init; } = [];
+
+    /// <summary>Alerts converted to rules for <c>alerts.json</c>.</summary>
+    public IReadOnlyList<Alerts.AlertRule> Alerts { get; init; } = [];
 }
+
+/// <summary>A file for <c>templates/</c>: <see cref="Name"/> is a valid template name, without the extension.</summary>
+public sealed record ImportedTemplate(string Name, string Code);
 
 /// <summary>The file is not XML, or holds no channel.</summary>
 public sealed class MirthImportException(string message, Exception? inner = null) : Exception(message, inner);

@@ -373,7 +373,7 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | Rule builder, mapper, message builder steps | Filter rules, `set` / `copy` / `map` / `toMap` steps |
 | JavaScript steps (Rhino, E4X for HL7) | JavaScript steps (Jint, path API for HL7: `msg.get('PID-5.1')`) |
 | `$c`, `$s`, `$r`, `$gc`, `$g`, `$()` | `channelMap`, `sourceMap`, `responseMap`, `globalChannelMap`, `globalMap`, `$()` |
-| Code template libraries | `templates/*.js` |
+| Code template libraries | `templates/*.js`, one file per library (converted by the importer) |
 | Channel writer / reader, `router.routeMessage` | `channel` destination and source, `router.routeMessage` |
 | Queue on failure / always, retry count and interval | `queue.mode`, `maxRetries`, `retryIntervalSeconds` |
 | Respond from | `respondFrom` |
@@ -387,7 +387,7 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | Wait for previous destination, max processing threads | `waitForPrevious`, `processingThreads` |
 | Response transformer | `responseTransformer` per destination |
 | Custom metadata columns | `metadata`, searchable as `meta.name=value` |
-| Alerts (error, with e-mail or channel actions) | `alerts.json`: error, queue depth and inactivity rules; e-mail, webhook or channel actions |
+| Alerts (error, with e-mail or channel actions) | `alerts.json`: error, queue depth and inactivity rules; e-mail, webhook or channel actions. The importer converts error alerts |
 | Channel export / import, clone | Export and import of a channel or the whole configuration, clone |
 | Initial state, channel dependencies | `initialState`, `dependsOn` |
 | Dashboard, message browser, reprocess, remove | Console: channels with throughput charts, messages with full-text, metadata, error, delivery, content type and size search, export, single and bulk reprocess to selected destinations with or without overwriting, remove results |
@@ -400,7 +400,7 @@ Moving a channel over is mostly mechanical, and the importer does that part. Giv
 dotnet Switchboard.Server.dll import-mirth north-export.xml --out config/channels --disable
 ```
 
-or choose **Import from Mirth** on the Channels page to preview and save channels from the console. It converts connectors, queues, responses, data types (delimited and X12 included) and batch processing, rule builder rules, mapper and message builder steps and channel scripts, rewrites the common E4X patterns (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`), keeps passwords out of the files, and lists everything it could not convert, element by element. The real work left is in E4X-heavy scripts. See [docs/migrating-from-mirth.md](docs/migrating-from-mirth.md).
+or choose **Import from Mirth** on the Channels page to preview and save channels from the console. It converts connectors, queues, responses, data types (delimited and X12 included) and batch processing, rule builder rules, mapper and message builder steps, channel scripts, code template libraries and error alerts, rewrites the common E4X patterns (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`), keeps passwords out of the files, and lists everything it could not convert, element by element. The real work left is in E4X-heavy scripts. See [docs/migrating-from-mirth.md](docs/migrating-from-mirth.md).
 
 ## What it does not do (yet)
 
@@ -408,7 +408,7 @@ Be clear about the gaps before you plan a migration:
 
 - No JMS or WebDAV connectors, and no DICOM over TLS, storage commitment, query/retrieve (C-FIND, C-MOVE) or worklist. The document writer uses the PDF standard fonts, so text outside Western European scripts is replaced; there is no RTF output. WS-Security in the SOAP destination is a UsernameToken with a text password: no signatures, encryption or MTOM attachments. X12 is read and written as a data type but not validated against implementation guides, and NCPDP and HL7 v3 are not parsed (handle them as raw text).
 - No clustering. One engine process per set of channels; scale by splitting channels across instances.
-- The Mirth importer leaves uncommon E4X, code templates, alerts, JavaScript and custom attachment handlers and unsupported connectors to you; it lists each of them.
+- The Mirth importer leaves uncommon E4X, JavaScript and custom attachment handlers, non-error alert triggers and unsupported connectors to you; it lists each of them.
 - No SAML sign-in, and LDAP server certificates are checked only against the operating system's trust store (no pinning).
 - Encryption at rest covers message content and attachments, not metadata columns (see [docs/data-protection.md](docs/data-protection.md)).
 

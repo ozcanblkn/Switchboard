@@ -33,7 +33,7 @@ export function mirthImportDialog({ api, toast, onSaved }) {
   const overwrite = h('input', { type: 'checkbox' });
   const overwriteLabel = h('label', { class: 'check hidden' }, overwrite, 'Replace channels that already exist');
   const save = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Save selected channels');
-  // the configuration map and global scripts of a server export, saved with the channels unless unticked
+  // the configuration map, global scripts, code templates and alerts of an export, saved with the channels unless unticked
   const serverBox = h('input', { type: 'checkbox', checked: true, onchange: () => update() });
   const serverLabel = h('label', { class: 'check hidden' }, serverBox, h('span'));
   let server = null;
@@ -49,12 +49,16 @@ export function mirthImportDialog({ api, toast, onSaved }) {
 
   const show = (result) => {
     const scripts = Object.entries(result.globalScripts ?? {}).filter(([, code]) => code).map(([name]) => name);
-    server = result.configuration?.length || scripts.length ? { configuration: result.configuration ?? [], globalScripts: result.globalScripts ?? null } : null;
+    const templates = result.templates ?? [], alerts = result.alerts ?? [];
+    server = result.configuration?.length || scripts.length || templates.length || alerts.length
+      ? { configuration: result.configuration ?? [], globalScripts: result.globalScripts ?? null, templates, alerts } : null;
     serverLabel.classList.toggle('hidden', !server);
     if (server) {
       const parts = [result.configuration.length ? entries(result.configuration.length) : null,
-        scripts.length ? `the global ${scripts.join(', ')} script${scripts.length === 1 ? '' : 's'}` : null].filter(Boolean);
-      serverLabel.lastChild.textContent = `Also save ${parts.join(' and ')} (existing entries and scripts are kept unless replaced)`;
+        scripts.length ? `the global ${scripts.join(', ')} script${scripts.length === 1 ? '' : 's'}` : null,
+        templates.length ? `${templates.length} code template librar${templates.length === 1 ? 'y' : 'ies'}` : null,
+        alerts.length ? plural(alerts.length, 'alert rule') : null].filter(Boolean);
+      serverLabel.lastChild.textContent = `Also save ${parts.join(', ')} (existing entries, scripts, templates and rules are kept unless replaced)`;
     }
     rows = result.channels.map((channel) => {
       const saveable = channel.definition && channel.errors.length === 0;
@@ -131,7 +135,7 @@ export function mirthImportDialog({ api, toast, onSaved }) {
     try {
       const extra = server && serverBox.checked ? server : {};
       const r = await api('/api/import/mirth/save', { method: 'POST', body: JSON.stringify({ channels, overwrite: overwrite.checked, disable: disable.checked, ...extra }) });
-      toast(`Saved ${plural(r.saved.length, 'channel')}${disable.checked ? ', disabled' : ''}${r.configuration ? `, ${entries(r.configuration)}` : ''}${r.globalScripts?.length ? `, global ${r.globalScripts.join(', ')}` : ''}`);
+      toast(`Saved ${plural(r.saved.length, 'channel')}${disable.checked ? ', disabled' : ''}${r.configuration ? `, ${entries(r.configuration)}` : ''}${r.globalScripts?.length ? `, global ${r.globalScripts.join(', ')}` : ''}${r.templates?.length ? `, templates ${r.templates.join(', ')}` : ''}${r.alerts ? `, ${plural(r.alerts, 'alert rule')}` : ''}`);
       dlg.close();
       onSaved();
     } catch (e) {

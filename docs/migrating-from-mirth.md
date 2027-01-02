@@ -26,7 +26,7 @@ dotnet Switchboard.Server.dll import-mirth north-export.xml --out config/channel
 | `--disable` | Write every channel with `"enabled": false`. |
 | `--force` | Replace files that already exist in the directory. Without it they are skipped and listed. |
 
-A server export also yields `server/configuration.json` (the configuration map) and `server/global/*.js` (the global scripts that do something) in the output directory, laid out as in the config folder; copy them next to `channels/`.
+A server export also yields `server/configuration.json` (the configuration map), `server/global/*.js` (the global scripts that do something), `server/templates/*.js` (code template libraries) and `server/alerts.json` (converted alerts) in the output directory, laid out as in the config folder; copy them next to `channels/`, merging `alerts.json` into yours if you have one.
 
 The command prints the report below and exits with 0 when the export could be read, 1 when it could not, and 2 for wrong arguments. Channels are validated against each other and against the files already in the output directory, so a port clash with an earlier import shows up as an `invalid` line.
 
@@ -49,7 +49,7 @@ Imaging Gateway  ->  imaging-gateway.json
 
 `POST /api/import/mirth/save` with `{ "channels": [definition, ...], "overwrite": false, "disable": true }` saves the definitions. The request is all or nothing: if any channel fails validation the answer is 400 with the errors per channel id, and existing ids give 409 unless `overwrite` is set. Both endpoints need the admin role.
 
-For a server export the preview also returns `configuration` (entries with `key`, `value`, `secret` and `description`) and `globalScripts` (`deploy`, `undeploy`, `preprocessor`, `postprocessor`). Pass them back in the save request to store them; the console offers this as a tick box. Keys already in `configuration.json` and global scripts that already exist are kept unless `overwrite` is set.
+For a server export the preview also returns `configuration` (entries with `key`, `value`, `secret` and `description`), `globalScripts` (`deploy`, `undeploy`, `preprocessor`, `postprocessor`), `templates` (`name` and `code` for each library) and `alerts` (rules as they go into `alerts.json`). Pass them back in the save request to store them; the console offers this as a tick box. Keys already in `configuration.json`, global scripts and template files that already exist, and alert rules with an id already in `alerts.json` are kept unless `overwrite` is set. Templates must parse and the merged alert rules must validate (e-mail actions need `Switchboard:Smtp`), or nothing is saved.
 
 ## Reading the findings
 
@@ -197,10 +197,12 @@ The user name is added. Known URL properties (encryption, application name, time
 
 ### Server settings
 
-A server export carries the configuration map and the global scripts.
+A server export carries the configuration map, the global scripts, code template libraries, alerts and channel dependencies. Channel and group exports can carry code template libraries too.
 
 - **Configuration map.** Each entry becomes an entry of `configuration.json` with its comment as the description. Values of keys that name a credential (ending in password, secret, token, apiKey and the like) are not copied: they become `${env:MIRTH_CFG_<KEY>}` with the secret flag, and a `warning` finding lists the variables to set. Keys with characters Switchboard does not accept (spaces, for example) are listed in a `manual` finding.
 - **Global scripts.** Deploy, undeploy, preprocessor and postprocessor scripts go to `global/*.js`, with the same E4X rewriting and findings as channel scripts. Mirth's default scripts (comments and a bare `return`) are left out. Mirth runs the global deploy and undeploy scripts once per redeploy of everything; Switchboard runs them each time a channel starts or stops, so make them safe to run more than once.
+- **Code templates.** Each library becomes one file in `templates/`, named after the library (`North helpers` becomes `templates/north-helpers.js`), with a comment above each function. Function and compiled-code templates are kept and go through the same E4X rewriting and findings as channel scripts; code snippets (the drawer type) are left out, because Mirth only offered them in the editor. Mirth could limit a template to some script contexts; Switchboard loads every template into every script, so a name used by two libraries is a clash to resolve.
+- **Alerts.** An alert on errors becomes an `error` rule in `alerts.json` with the same name, enabled flag and channels (mapped to the converted ids; "all channels" stays all channels). E-mail recipients become `email` actions and "send to channel" becomes a `channel` action. A filter on error types or a regular expression, custom subjects and templates, partial (per-connector) channel selections and alerts to Mirth users have no equivalent and are listed as findings; an alert with another kind of trigger, or without an action Switchboard can carry out, is not converted. E-mail actions need `Switchboard:Smtp` before the rules can be saved.
 
 ### Secrets
 
@@ -219,7 +221,6 @@ Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access k
 | HTTP listener authentication | Flagged; set `apiKey`. |
 | Outbound templates, custom connector templates (anything other than the encoded message) | Flagged; build the content in a script step and assign it to `tmp`. |
 | XSLT, iterator and other step types, filters and transformers from before Mirth 3.5 | Flagged and left out. |
-| Code template libraries, alerts | Reported once for the export. Copy functions into `templates/*.js` and write rules in `alerts.json`. |
 | JavaScript and custom attachment handlers, DICOM over TLS, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |
 
 ## A checklist for each channel

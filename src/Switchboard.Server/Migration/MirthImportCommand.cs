@@ -16,8 +16,9 @@ public static class MirthImportCommand
           --disable          write every channel with enabled: false, so nothing starts before it is reviewed
           --force            replace files that already exist in the directory
 
-        A server export also yields server/configuration.json (the configuration map) and server/global/*.js
-        (global scripts), laid out as in the config folder.
+        A server export also yields server/configuration.json (the configuration map), server/global/*.js
+        (global scripts), server/templates/*.js (code template libraries) and server/alerts.json (alerts),
+        laid out as in the config folder.
         """;
 
     /// <returns>0 on success, 1 when the export cannot be read, 2 for wrong arguments.</returns>
@@ -85,6 +86,8 @@ public static class MirthImportCommand
         if (result.Configuration.Count > 0) settings.Add(("configuration.json", Scripting.ConfigurationMap.Serialize(result.Configuration)));
         foreach (var name in Scripting.GlobalScriptSet.Names)
             if (result.GlobalScripts?.Get(name) is { } code) settings.Add((Path.Combine("global", name + ".js"), code));
+        foreach (var template in result.Templates) settings.Add((Path.Combine("templates", template.Name + ".js"), template.Code));
+        if (result.Alerts.Count > 0) settings.Add(("alerts.json", Switchboard.Alerts.AlertJson.Serialize(new Switchboard.Alerts.AlertFile { Alerts = result.Alerts })));
         var writtenSettings = new List<string>();
         foreach (var (name, text) in settings)
         {

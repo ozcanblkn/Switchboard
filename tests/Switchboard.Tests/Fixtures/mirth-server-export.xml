@@ -812,6 +812,39 @@ return 'MSH|^~\\&amp;|CENSUS|NORTH|||' + count;</script>
       <id>5e5e5e5e-3333-4333-8333-000000000001</id>
       <name>Lab errors</name>
       <enabled>true</enabled>
+      <trigger class="defaultTrigger" version="3.12.0">
+        <alertChannels version="3.12.0">
+          <newChannelSource>false</newChannelSource>
+          <newChannelDestination>false</newChannelDestination>
+          <enabledChannels>
+            <string>2c1d0a00-1111-4111-8111-000000000001</string>
+            <string>2c1d0a00-1111-4111-8111-0000000000ee</string>
+          </enabledChannels>
+          <disabledChannels/>
+          <partialChannels/>
+        </alertChannels>
+        <errorEventTypes>
+          <errorEventType>DESTINATION_CONNECTOR</errorEventType>
+        </errorEventTypes>
+        <regex></regex>
+      </trigger>
+      <actionGroups>
+        <alertActionGroup>
+          <actions>
+            <alertAction><protocol>Email</protocol><recipient>lab-oncall@north.example.org</recipient></alertAction>
+            <alertAction><protocol>Channel</protocol><recipient>2c1d0a00-1111-4111-8111-000000000002</recipient></alertAction>
+            <alertAction><protocol>User</protocol><recipient>nightshift</recipient></alertAction>
+          </actions>
+          <subject>Lab error on ${channelName}</subject>
+          <template>${error}</template>
+        </alertActionGroup>
+      </actionGroups>
+    </alertModel>
+    <alertModel version="3.12.0">
+      <id>5e5e5e5e-3333-4333-8333-000000000002</id>
+      <name>Throughput</name>
+      <enabled>true</enabled>
+      <trigger class="com.example.CustomTrigger"/>
     </alertModel>
   </alerts>
   <codeTemplateLibraries>
@@ -832,6 +865,24 @@ return 'MSH|^~\\&amp;|CENSUS|NORTH|||' + count;</script>
           <properties class="com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties">
             <type>FUNCTION</type>
             <code>function formatMrn(mrn) { return 'N' + mrn; }</code>
+          </properties>
+        </codeTemplate>
+        <codeTemplate version="3.12.0">
+          <id>7a7a7a7a-4444-4444-8444-000000000003</id>
+          <name>patientName</name>
+          <revision>1</revision>
+          <properties class="com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties">
+            <type>FUNCTION</type>
+            <code>function patientName() { return msg['PID']['PID.5']['PID.5.1'].toString(); }</code>
+          </properties>
+        </codeTemplate>
+        <codeTemplate version="3.12.0">
+          <id>7a7a7a7a-4444-4444-8444-000000000004</id>
+          <name>Log snippet</name>
+          <revision>1</revision>
+          <properties class="com.mirth.connect.model.codetemplates.BasicCodeTemplateProperties">
+            <type>DRAWER_CODE</type>
+            <code>logger.info('here');</code>
           </properties>
         </codeTemplate>
       </codeTemplates>
