@@ -24,7 +24,8 @@ ENV ASPNETCORE_URLS=http://+:8080 \
     Switchboard__DataDirectory=/data
 RUN mkdir -p /config /data /app/out && chown "$APP_UID" /config /data /app/out
 VOLUME ["/data"]
-# 8080 console and API. MLLP ports are whatever your channels listen on; publish those too.
+# 8080 console, API and /in/ sources. MLLP, DICOM and HTTP sources with a port of their own listen on
+# whatever their channels say; publish those ports too (docker run -p, or ports: in compose).
 EXPOSE 8080
 USER $APP_UID
 ENTRYPOINT ["dotnet", "Switchboard.Server.dll"]

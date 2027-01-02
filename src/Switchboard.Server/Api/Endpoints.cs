@@ -116,12 +116,19 @@ public static class Endpoints
             return Results.Ok(new { definition = text is null ? null : JsonNode.Parse(text).RedactFor(user), status });
         });
 
+        // kept in memory by the running channel and started afresh by each deployment; it never holds message content.
+        // The connectors' current states are part of the channel status (sourceConnection, destinations[].connection).
+        api.MapGet("/channels/{id}/connections", (string id, ChannelEngine engine) =>
+            engine.Find(id) is { } runtime
+                ? Results.Ok(new { capacity = ConnectionLog.Capacity, events = runtime.ConnectionLog.Snapshot() })
+                : Results.NotFound());
+
         api.MapPut("/channels/{id}", async (string id, HttpRequest request, ChannelRepository repo, EngineHost host, CancellationToken ct) =>
         {
             var (channel, error) = await ReadChannelAsync(request, ct);
             if (channel is null) return Results.ValidationProblem(new Dictionary<string, string[]> { ["channel"] = [error!] });
             if (channel.Id != id) return Results.ValidationProblem(new Dictionary<string, string[]> { ["id"] = ["The id in the body must match the URL. Create a new channel to change an id."] });
-            var problems = ChannelValidator.Validate(channel, repo.LoadChannels().Channels);
+            var problems = ChannelValidator.Validate(channel, repo.LoadChannels().Channels, repo.ReservedPorts);
             if (problems.Count > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["channel"] = [.. problems] });
             repo.Save(channel);
             await host.SyncAsync(ct);
@@ -139,7 +146,7 @@ public static class Endpoints
         {
             var (channel, error) = await ReadChannelAsync(request, ct);
             if (channel is null) return Results.Ok(new { valid = false, errors = new[] { error } });
-            var problems = ChannelValidator.Validate(channel, repo.LoadChannels().Channels);
+            var problems = ChannelValidator.Validate(channel, repo.LoadChannels().Channels, repo.ReservedPorts);
             return Results.Ok(new { valid = problems.Count == 0, errors = problems });
         });
 

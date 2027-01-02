@@ -8,10 +8,11 @@ using Switchboard.Storage;
 namespace Switchboard.Pipeline;
 
 public sealed record DestinationStatus(string Name, string Type, string Endpoint, bool Enabled, QueueMode QueueMode, int QueueDepth,
-    string? LastError, DateTimeOffset? LastErrorAt, DateTimeOffset? LastSentAt, DestinationStatistics? Stats);
+    string? LastError, DateTimeOffset? LastErrorAt, DateTimeOffset? LastSentAt, DestinationStatistics? Stats, ConnectorStatus? Connection = null);
 
 public sealed record ChannelStatus(string Id, string Name, string? Description, IReadOnlyList<string> Tags, bool Enabled, ChannelState State,
-    string? LastError, string DataType, string SourceType, string Source, DateTimeOffset? StartedAt, IReadOnlyList<DestinationStatus> Destinations);
+    string? LastError, string DataType, string SourceType, string Source, DateTimeOffset? StartedAt, IReadOnlyList<DestinationStatus> Destinations,
+    ConnectorStatus? SourceConnection = null);
 
 public sealed record TestStage(string Name, bool Accepted, string? FilterReason, string? Output, string? Error);
 
@@ -294,10 +295,11 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
             var runtime = c.Destinations.Count > i ? c.Destinations[i] : null;
             var depth = await Store.QueueDepthAsync(d.Id, dest.Name, ct).ConfigureAwait(false);
             destinations.Add(new DestinationStatus(dest.Name, TypeName(dest), ConnectorFactory.DescribeDestination(dest), dest.Enabled, dest.Queue.Mode,
-                depth, runtime?.LastError, runtime?.LastErrorAt, runtime?.LastSentAt, counts.GetValueOrDefault(dest.Name)));
+                depth, runtime?.LastError, runtime?.LastErrorAt, runtime?.LastSentAt, counts.GetValueOrDefault(dest.Name),
+                runtime is { Disabled: false } ? runtime.Activity.Snapshot(depth) : null));
         }
         return new ChannelStatus(d.Id, d.Name, d.Description, d.Tags, d.Enabled, c.State, c.LastError, d.DataType.ToString().ToLowerInvariant(),
-            TypeName(d.Source), c.SourceEndpoint, c.StartedAt, destinations);
+            TypeName(d.Source), c.SourceEndpoint, c.StartedAt, destinations, c.SourceActivity.Snapshot());
     }
 
     public static string TypeName(object connector) =>

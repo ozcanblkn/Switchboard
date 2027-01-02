@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 import { throughputChart } from './charts.js';
 import { channelMap } from './map.js';
 import { mirthImportDialog } from './mirth.js';
-import { state, api, toast, go, hooks, can, num, ago, every, pageHead, sectionHead, menu, empty, stateBadge, SOURCE_LABELS, DATA_TYPE_LABELS } from './ui.js';
+import { state, api, toast, go, hooks, can, num, ago, every, pageHead, sectionHead, menu, empty, stateBadge, connectionStatus, SOURCE_LABELS, DATA_TYPE_LABELS } from './ui.js';
 import { stateItems, sendDialog } from './actions.js';
 
 /** Picks a file and imports it as a channel or a configuration bundle, asking before it replaces channels. */
@@ -40,11 +40,13 @@ function configMenu() {
   ], { kind: '' });
 }
 
-/** "MLLP 0.0.0.0:6661" reads better as a label and an address. */
+/** "MLLP 0.0.0.0:6661" reads better as a label and an address; a running channel adds what the source is doing. */
 function sourceCell(c) {
   const label = SOURCE_LABELS[c.sourceType] ?? c.sourceType;
-  const rest = c.source.startsWith(label) ? c.source.slice(label.length).trim() : c.source === label ? '' : c.source;
-  return h('td', { class: 'c-source' }, h('span', { class: 'cell-main' }, label), h('span', { class: 'cell-sub mono', title: c.source }, rest || DATA_TYPE_LABELS[c.dataType] || c.dataType));
+  const rest = c.source.startsWith(`${label} `) ? c.source.slice(label.length).trim() : c.source === label ? '' : c.source;
+  const live = c.state === 'started' || c.state === 'paused' ? connectionStatus(c.sourceConnection) : null;
+  return h('td', { class: 'c-source' }, h('span', { class: 'cell-main' }, label, live ? ' ' : null, live),
+    h('span', { class: 'cell-sub mono', title: c.source }, rest || DATA_TYPE_LABELS[c.dataType] || c.dataType));
 }
 
 const count = (value, cls = '', href = null) => {

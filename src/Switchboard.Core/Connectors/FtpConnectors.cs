@@ -85,7 +85,7 @@ public static class Ftp
 /// <summary>Polls a remote directory over FTP or FTPS, oldest file first, with the same rules as the SFTP reader:
 /// files younger than <c>minAgeSeconds</c> are skipped, and a file is moved or deleted only after every message in it
 /// has been accepted.</summary>
-public sealed class FtpSourceConnector(FtpSource settings, ILogger logger) : ISourceConnector
+public sealed class FtpSourceConnector(FtpSource settings, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
     private readonly Regex _pattern = RemoteFiles.Glob(settings.Pattern);
@@ -101,6 +101,8 @@ public sealed class FtpSourceConnector(FtpSource settings, ILogger logger) : ISo
         return Task.CompletedTask;
     }
 
+    public ConnectorActivity? Activity { get; set; }
+
     private async Task PollAsync(MessageHandler handler, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, settings.PollSeconds)));
@@ -110,7 +112,7 @@ public sealed class FtpSourceConnector(FtpSource settings, ILogger logger) : ISo
             {
                 try
                 {
-                    await ReadAsync(handler, ct).ConfigureAwait(false);
+                    await Activity.PollAsync(handler, h => ReadAsync(h, ct)).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (Ftp.IsConnectionProblem(ex))
                 {

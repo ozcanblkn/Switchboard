@@ -88,7 +88,7 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
             // dependencies first, so a channel that routes to another finds it running
             foreach (var channel in ChannelEngine.DeployOrder(channels))
             {
-                var problems = ChannelValidator.Validate(channel, channels);
+                var problems = ChannelValidator.Validate(channel, channels, repository.ReservedPorts);
                 if (problems.Count > 0)
                 {
                     invalid.Add(new ChannelLoadError(channel.Id + ".json", string.Join(" ", problems)));

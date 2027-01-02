@@ -54,6 +54,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         _svc = services;
         _log = services.LoggerFactory.CreateLogger($"Switchboard.Channel.{definition.Id}");
         _slots = new SemaphoreSlim(ProcessingThreads, ProcessingThreads);
+        SourceActivity = new ConnectorActivity("source", ConnectionLog, services.Time);
     }
 
     public int ProcessingThreads => Math.Max(1, Definition.ProcessingThreads ?? 1);
@@ -72,6 +73,12 @@ public sealed class ChannelRuntime : IAsyncDisposable
     public string SourceEndpoint => _source?.Endpoint ?? _svc.Connectors.DescribeSource(Definition.Source);
 
     public IReadOnlyList<DestinationRuntime> Destinations => _destinations;
+
+    /// <summary>Connections, polls and sends of this deployment, newest first; never message content.</summary>
+    public ConnectionLog ConnectionLog { get; } = new();
+
+    /// <summary>What the source is doing right now.</summary>
+    public ConnectorActivity SourceActivity { get; }
 
     public DateTimeOffset? StartedAt { get; private set; }
 
@@ -147,6 +154,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
     {
         if (State != ChannelState.Started) return;
         if (_source is not null) await _source.StopAsync(ct).ConfigureAwait(false);
+        SourceActivity.Reset();
         State = ChannelState.Paused;
         await _svc.Store.AddEventAsync("info", Definition.Id, "Paused", ct).ConfigureAwait(false);
     }
@@ -188,6 +196,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
     {
         if (Definition.Source is ChannelSource) return; // fed by the router
         _source ??= _svc.Connectors.CreateSource(Definition, NewMaps(null));
+        if (_source is IReportsActivity reporter) reporter.Activity = SourceActivity;
         await _source.StartAsync(HandleInboundAsync, _cts!.Token).ConfigureAwait(false);
     }
 
@@ -196,6 +205,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         if (_source is not null)
         {
             await _source.DisposeAsync().ConfigureAwait(false);
+            SourceActivity.Reset();
             _source = null;
         }
         if (_cts is not null) await _cts.CancelAsync().ConfigureAwait(false);
@@ -220,6 +230,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         // one slot, so its parts are not interleaved with other messages.
         var slot = !inbound.Routed && Definition.Source.Response != ResponseMode.OnReceive;
         if (slot) await _slots.WaitAsync(ct).ConfigureAwait(false);
+        SourceActivity.ReceiveStarted();
         try
         {
             // a reprocessed message is one part already; splitting it again would turn an array element into its fields
@@ -229,6 +240,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         }
         finally
         {
+            SourceActivity.ReceiveFinished();
             if (slot) _slots.Release();
         }
     }
@@ -669,7 +681,12 @@ public sealed class DestinationRuntime : IAsyncDisposable
         _connector = connector;
         _svc = svc;
         _log = log;
+        Activity = new ConnectorActivity(definition.Name, channel.ConnectionLog, svc.Time);
+        if (connector is IReportsActivity reporter) reporter.Activity = Activity;
     }
+
+    /// <summary>What the destination is doing right now.</summary>
+    public ConnectorActivity Activity { get; }
 
     public DestinationDefinition Definition { get; }
 
@@ -1031,15 +1048,26 @@ public sealed class DestinationRuntime : IAsyncDisposable
     /// of escaping and failing the whole channel.</summary>
     private async Task<SendResult> SendSafelyAsync(OutboundMessage message, CancellationToken ct)
     {
+        var started = _svc.Time.GetTimestamp();
+        Activity.SendStarted();
+        SendResult result;
         try
         {
-            return await _connector!.SendAsync(message, ct).ConfigureAwait(false);
+            result = await _connector!.SendAsync(message, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            Activity.SendFailed(retrying: true, "Stopped while sending.");
+            throw;
+        }
+        catch (Exception ex)
         {
             _log.LogError(ex, "{Destination}: unexpected error from the connector", Definition.Name);
-            return SendResult.Transient($"{ex.GetType().Name}: {ex.Message}");
+            result = SendResult.Transient($"{ex.GetType().Name}: {ex.Message}");
         }
+        if (result.Success) Activity.SendFinished(_svc.Time.GetElapsedTime(started));
+        else Activity.SendFailed(result.Retryable, result.Error ?? "Failed.");
+        return result;
     }
 
     /// <summary>Runs the response transformer on a successful send. A step that throws turns the send into a

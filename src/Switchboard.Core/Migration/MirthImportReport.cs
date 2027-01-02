@@ -8,11 +8,12 @@ public static class MirthImportReport
 {
     /// <summary>Runs the channel validator on every converted channel, as if all of them were saved next to
     /// <paramref name="existing"/> (channels with the same id are replaced). Returns the errors per channel id.</summary>
-    public static IReadOnlyDictionary<string, IReadOnlyList<string>> Validate(IEnumerable<ChannelDefinition> imported, IEnumerable<ChannelDefinition> existing)
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> Validate(IEnumerable<ChannelDefinition> imported, IEnumerable<ChannelDefinition> existing,
+        IReadOnlyCollection<int>? reservedPorts = null)
     {
         var incoming = imported.ToList();
         var merged = existing.Where(e => incoming.All(c => c.Id != e.Id)).Concat(incoming).ToList();
-        return incoming.ToDictionary(c => c.Id, c => ChannelValidator.Validate(c, merged), StringComparer.Ordinal);
+        return incoming.ToDictionary(c => c.Id, c => ChannelValidator.Validate(c, merged, reservedPorts), StringComparer.Ordinal);
     }
 
     public static string Format(MirthImportResult result, IReadOnlyDictionary<string, IReadOnlyList<string>> validation)

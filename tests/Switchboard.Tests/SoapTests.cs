@@ -339,7 +339,7 @@ public sealed class SoapValidationTests
         Assert.Contains("source.operation 'accept message' is not an XML element name.", soap);
         Assert.Contains("source.messageElement 'a:b' is not an XML element name.", soap);
         Assert.Contains("source.namespace 'north' must be an absolute URI, e.g. urn:north:adt.", soap);
-        Assert.Contains("source: set both username and password for Basic authentication, or neither.", soap);
+        Assert.Contains("source: set both username and password (or passwordHash) for Basic authentication, or neither.", soap);
 
         var http = Errors(new HttpSource { Path = "orders", ResponseStatusCode = "700", ResponseHeaders = new Dictionary<string, string> { ["Content-Type"] = "x", ["Location"] = "/o/${id}" } });
         Assert.Contains("source.responseStatusCode '700' must be a status code between 100 and 599, or a ${...} template.", http);

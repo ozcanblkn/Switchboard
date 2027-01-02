@@ -267,7 +267,8 @@ public sealed class MirthImportTests
         Assert.Equal("lab/results", source.Path);
         Assert.Equal("application/hl7-v2", source.ResponseContentType);
         Assert.Equal("Results table", source.RespondFrom);
-        Finding(channel, FindingLevel.Info, "source (HTTP Listener)", "/in/lab/results, not on port 8090");
+        Assert.Equal(8090, source.Port);
+        Finding(channel, FindingLevel.Info, "source (HTTP Listener)", "port 8090 of its own at /lab/results");
         Finding(channel, FindingLevel.Manual, "source (HTTP Listener)", "Basic authentication with credentials that are not in the export");
         Assert.Null(source.Username);
         Assert.Equal(FilterMode.Any, channel.Definition.Filter!.Mode);
@@ -375,9 +376,24 @@ public sealed class MirthImportTests
             """;
         var http = Assert.IsType<HttpSource>(One(Channel("Lab in", "HTTP Listener", properties, ScriptDestination("Out"))).Definition!.Source);
 
+        Assert.Equal((8090, "0.0.0.0", "lab"), (http.Port, http.Host, http.Path));
         Assert.Equal(("lab", "${env:LAB_IN_SOURCE_PASSWORD}"), (http.Username, http.Password));
         Assert.Equal("${status}", http.ResponseStatusCode);
         Assert.Equal("NORTH", http.ResponseHeaders["X-Site"]);
+    }
+
+    [Fact]
+    public void Http_listener_on_a_variable_port_falls_back_to_the_server_port()
+    {
+        var properties = """
+            <listenerConnectorProperties><host>0.0.0.0</host><port>${labPort}</port></listenerConnectorProperties>
+            <contextPath>/lab</contextPath>
+            """;
+        var channel = One(Channel("Lab in", "HTTP Listener", properties, ScriptDestination("Out")));
+        var http = Assert.IsType<HttpSource>(channel.Definition!.Source);
+        Assert.Null(http.Port);
+        Assert.Equal("lab", http.Path);
+        Assert.Contains(channel.Findings, f => f.Level == FindingLevel.Warning && f.Message.Contains("served under /in/lab", StringComparison.Ordinal));
     }
 
     [Fact]

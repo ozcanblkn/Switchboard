@@ -54,7 +54,8 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 builder.Services.AddSingleton<IMessageStore>(_ => new SqliteMessageStore(Path.Combine(settings.DataDirectory, "messages.db"), cipher));
-builder.Services.AddSingleton<HttpSourceRegistry>();
+builder.Services.AddSingleton<DedicatedHttpListeners>();
+builder.Services.AddSingleton(sp => new HttpSourceRegistry { Listeners = sp.GetRequiredService<DedicatedHttpListeners>() });
 builder.Services.AddHttpClient("destinations").ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) });
 builder.Services.AddSingleton(sp => new ChannelEngine(
     sp.GetRequiredService<IMessageStore>(),
@@ -63,7 +64,7 @@ builder.Services.AddSingleton(sp => new ChannelEngine(
     new ScriptLimits { Timeout = TimeSpan.FromSeconds(settings.ScriptTimeoutSeconds), MemoryBytes = settings.ScriptMemoryMegabytes * 1024L * 1024L },
     sp.GetRequiredService<ILoggerFactory>(),
     attachments: new AttachmentStore(Path.Combine(settings.DataDirectory, "attachments"), cipher)));
-builder.Services.AddSingleton(_ => new ChannelRepository(settings.ConfigDirectory));
+builder.Services.AddSingleton(_ => new ChannelRepository(settings.ConfigDirectory) { ReservedPorts = ServerPorts.From(builder.Configuration) });
 builder.Services.AddSingleton<ConfigurationState>();
 builder.Services.AddHttpClient("alerts");
 builder.Services.AddSingleton(sp => new AlertMonitor(

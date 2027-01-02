@@ -1,6 +1,6 @@
 # Web services: SOAP and HTTP
 
-Switchboard serves inbound HTTP and SOAP sources on its own port under `/in/<path>`, and calls SOAP services from a destination. There is no SOAP stack behind either side: envelopes are built and read as plain XML, which is all an engine that moves messages needs, and keeps the server free of code generation and WSDL tooling.
+Switchboard serves inbound HTTP and SOAP sources on its own port under `/in/<path>` (an HTTP source can also have a port of its own), and calls SOAP services from a destination. There is no SOAP stack behind either side: envelopes are built and read as plain XML, which is all an engine that moves messages needs, and keeps the server free of code generation and WSDL tooling.
 
 ## SOAP web service source
 
@@ -107,7 +107,7 @@ The HTTP source can shape its reply from the processed message:
 
 `responseStatusCode`, `responseContentType` and the values of `responseHeaders` are templates read after processing, against the message and its maps: a postprocessor can `channelMap.put('httpStatus', '201')`, a step can save a value with `toMap`. A status code that is empty or not between 100 and 599 falls back to 200, or 202 when there is no response; a content type that is not a media type falls back to `text/plain`; a header whose value renders empty is left out. Content-Type, Content-Length, Transfer-Encoding and Connection cannot be set as headers. With `"response": "onReceive"` the reply is sent before processing, so only `${env:NAME}` placeholders are filled in.
 
-Both web sources accept Basic credentials (`username`, `password`) as well as an API key. Secrets are compared as hashes in constant time.
+Both web sources accept an API key, Basic credentials (`username` with `password` or a PBKDF2 `passwordHash`) or static bearer tokens (`bearerTokens`). Secrets are compared as hashes in constant time. An HTTP source can also listen on a port of its own, with HTTPS; see [connectors.md](connectors.md#http-source).
 
 ## From Mirth Connect
 
@@ -115,6 +115,6 @@ The importer converts:
 
 - **Web Service Listener** to a `soap` source at `/in/<service name>`, reading Mirth's default service: operation `acceptMessage` with the message in `arg0`, in Mirth's namespace, so clients generated from Mirth's WSDL keep working once they point at the new address. A custom service class is reported for manual work. Users from the listener, or from the Basic authentication plugin, become `username` and `password`, with the password moved to an environment variable; only the first user is kept.
 - **Web Service Sender** to a `soap` destination. The envelope becomes `body` unchanged apart from the message: `${message.encodedData}` becomes `${messageXml}` inside a CDATA section (or in an XML channel) and `${message}` elsewhere. The address comes from the location URI, or from the WSDL URL without `?wsdl`, with a warning to check it. The SOAP version is read from the envelope; SOAPAction, HTTP headers, Basic authentication and the socket timeout are kept. Attachments (MTOM) and headers taken from a map variable are reported.
-- **HTTP Listener** Basic authentication credentials, response status code and response headers.
+- **HTTP Listener** to an `http` source on the same port and context path, with its Basic authentication credentials, response status code and response headers. A port given as a Mirth variable cannot be kept; that listener is served under `/in/` with a warning.
 
 See [migrating-from-mirth.md](migrating-from-mirth.md).

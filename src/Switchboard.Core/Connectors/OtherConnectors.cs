@@ -10,10 +10,21 @@ namespace Switchboard.Connectors;
 
 // ---------- HTTP
 
-/// <summary>Maps <c>/in/{path}</c> to the channel that listens on it (an HTTP or SOAP source); the web host owns the actual socket.</summary>
+/// <summary>Opens a listener of a channel's own for an HTTP source with a port. The web host implements it, since
+/// the core has no HTTP server of its own; disposing the result closes the port.</summary>
+public interface IHttpListenerFactory
+{
+    Task<IAsyncDisposable> StartAsync(string channelId, HttpSource settings, MessageHandler handler, CancellationToken ct);
+}
+
+/// <summary>Maps <c>/in/{path}</c> to the channel that listens on it (an HTTP or SOAP source); the web host owns the
+/// actual socket. Sources with a port of their own go to <see cref="Listeners"/> instead.</summary>
 public sealed class HttpSourceRegistry
 {
     private readonly ConcurrentDictionary<string, (MessageHandler Handler, WebSource Settings, string ChannelId)> _routes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Opens the listeners of sources with their own port; null where the host cannot (an embedded engine).</summary>
+    public IHttpListenerFactory? Listeners { get; set; }
 
     public bool TryGet(string path, out MessageHandler handler, out WebSource settings)
     {
@@ -39,29 +50,48 @@ public sealed class HttpSourceRegistry
     private static string Normalize(string path) => path.Trim('/');
 }
 
-public sealed class HttpSourceConnector(string channelId, WebSource settings, HttpSourceRegistry registry) : ISourceConnector
+public sealed class HttpSourceConnector(string channelId, WebSource settings, HttpSourceRegistry registry) : ISourceConnector, IReportsActivity
 {
+    private IAsyncDisposable? _own;
+
     public string Endpoint => Describe(settings);
 
-    public static string Describe(WebSource source) => $"{(source is SoapSource ? "SOAP" : "HTTP")} /in/{source.Path.Trim('/')}";
+    public ConnectorActivity? Activity { get; set; }
 
-    public Task StartAsync(MessageHandler handler, CancellationToken ct)
+    public static string Describe(WebSource source) => source switch
     {
-        registry.Register(channelId, settings, handler);
-        return Task.CompletedTask;
+        HttpSource { Port: { } port } h => $"{(h.Tls is null ? "HTTP" : "HTTPS")} {h.Host}:{port}/{h.Path.Trim('/')}",
+        _ => $"{(source is SoapSource ? "SOAP" : "HTTP")} /in/{source.Path.Trim('/')}",
+    };
+
+    public async Task StartAsync(MessageHandler handler, CancellationToken ct)
+    {
+        if (settings is HttpSource { Port: not null } own)
+        {
+            var listeners = registry.Listeners ?? throw new InvalidOperationException("This host cannot open an HTTP listener on a port of its own; remove source.port to serve the channel under /in/.");
+            _own = await listeners.StartAsync(channelId, own, handler, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            registry.Register(channelId, settings, handler);
+        }
+        Activity?.Listening(true, Endpoint);
     }
 
-    public Task StopAsync(CancellationToken ct)
+    public async Task StopAsync(CancellationToken ct)
     {
-        registry.Unregister(settings);
-        return Task.CompletedTask;
+        if (_own is not null)
+        {
+            await _own.DisposeAsync().ConfigureAwait(false);
+            _own = null;
+        }
+        else
+        {
+            registry.Unregister(settings);
+        }
     }
 
-    public ValueTask DisposeAsync()
-    {
-        registry.Unregister(settings);
-        return ValueTask.CompletedTask;
-    }
+    public async ValueTask DisposeAsync() => await StopAsync(CancellationToken.None).ConfigureAwait(false);
 }
 
 public sealed class HttpDestinationConnector(HttpDestination settings, HttpClient http) : IDestinationConnector
@@ -187,7 +217,7 @@ public sealed class HttpDestinationConnector(HttpDestination settings, HttpClien
 
 /// <summary>Polls a directory. A file is read only once it has not changed for <see cref="FileSource.MinAgeSeconds"/>,
 /// so a sender still writing it is never read half-way. Files are processed oldest first.</summary>
-public sealed class FileSourceConnector(FileSource settings, ILogger logger) : ISourceConnector
+public sealed class FileSourceConnector(FileSource settings, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
     private CancellationTokenSource? _cts;
@@ -203,6 +233,8 @@ public sealed class FileSourceConnector(FileSource settings, ILogger logger) : I
         return Task.CompletedTask;
     }
 
+    public ConnectorActivity? Activity { get; set; }
+
     private async Task Poll(MessageHandler handler, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, settings.PollSeconds)));
@@ -210,7 +242,7 @@ public sealed class FileSourceConnector(FileSource settings, ILogger logger) : I
         {
             try
             {
-                await ReadDirectory(handler, ct).ConfigureAwait(false);
+                await Activity.PollAsync(handler, h => ReadDirectory(h, ct)).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -393,7 +425,7 @@ public sealed class ScriptDestinationConnector(ScriptDestination settings, Scrip
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
-public sealed class ScriptSourceConnector(ScriptSource settings, ChannelDefinition channel, ScriptHost scripts, MessageMaps maps, ILogger logger) : ISourceConnector
+public sealed class ScriptSourceConnector(ScriptSource settings, ChannelDefinition channel, ScriptHost scripts, MessageMaps maps, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private CancellationTokenSource? _cts;
     private Task? _loop;
@@ -407,6 +439,8 @@ public sealed class ScriptSourceConnector(ScriptSource settings, ChannelDefiniti
         return Task.CompletedTask;
     }
 
+    public ConnectorActivity? Activity { get; set; }
+
     private async Task Poll(MessageHandler handler, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, settings.PollSeconds)));
@@ -415,6 +449,7 @@ public sealed class ScriptSourceConnector(ScriptSource settings, ChannelDefiniti
             do
             {
                 IReadOnlyList<string> messages;
+                Activity?.PollStarted();
                 try
                 {
                     messages = scripts.RunSource(settings.Code, channel, maps, new ScriptLog());
@@ -422,19 +457,23 @@ public sealed class ScriptSourceConnector(ScriptSource settings, ChannelDefiniti
                 catch (ScriptException ex)
                 {
                     logger.LogError("[{Channel}] source script failed: {Error}", channel.Id, ex.Message);
+                    Activity?.PollFailed(ex.Message);
                     continue;
                 }
+                var accepted = 0;
                 foreach (var m in messages)
                 {
                     try
                     {
                         await handler(new InboundMessage(m, new Dictionary<string, object?> { ["connector"] = "script" }), ct).ConfigureAwait(false);
+                        accepted++;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         logger.LogError("[{Channel}] could not accept a generated message: {Error}", channel.Id, ex.Message);
                     }
                 }
+                Activity?.PollFinished(accepted);
             }
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
         }

@@ -194,6 +194,60 @@ Any HL7 v2 channel that answers the sender itself (no `respondFrom`, or a destin
 | `acceptText`, `errorText`, `rejectText` | none | A fixed MSA-3. Without one, a positive ACK has no text and an error or reject carries the reason. The reason always goes into ERR-8. |
 | `useMsh15` | `false` | Follow the sender's MSH-15 (accept acknowledgement type): `NE` gets no ACK, `SU` only positive ones, `ER` only errors, `AL` or an empty field always. Messages that cannot be parsed are always answered. |
 
+## HTTP source
+
+An `http` source accepts `POST` and `PUT` requests. By default it is served on Switchboard's own port under `/in/<path>`. With `port` it gets a listener of its own instead, a small Kestrel host that opens when the channel starts and closes when it stops or pauses, so a partner that cannot change its URL keeps the address it had on the old engine.
+
+```jsonc
+{ "type": "http", "port": 8443, "host": "0.0.0.0", "path": "lab",
+  "tls": { "certificatePath": "/certs/lab.pem", "keyPath": "/certs/lab.key" },
+  "bearerTokens": ["${env:LAB_TOKEN_A}", "${env:LAB_TOKEN_B}"] }
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `path` | required without `port` | Under `/in/` on the server's port. With `port` it is the context path on that port: `lab` accepts `/lab` and everything below it, and an empty path accepts every path. |
+| `port` | none | Listen on this port with the channel's own listener. It serves only this channel: the console, the API and other channels are not reachable through it. Other methods get 405, other paths 404. |
+| `host` | `0.0.0.0` | The IP address the own listener binds to, such as `127.0.0.1` behind a reverse proxy. |
+| `tls.certificatePath` | none | Turns on HTTPS on the own port: a PKCS#12 (`.pfx`) file, or a PEM certificate with `tls.keyPath`. Paths may be `${env:NAME}`. Under `/in/` the server's own HTTPS settings apply instead. |
+| `tls.keyPath` | none | The PEM private key, for a PEM certificate. |
+| `tls.certificatePassword` | none | The `.pfx` password, or the password of an encrypted PEM key. Use `${env:NAME}`. |
+| `apiKey` | none | Callers send it in `X-Api-Key`. |
+| `username` with `password` or `passwordHash` | none | HTTP Basic. `passwordHash` takes what `dotnet Switchboard.Server.dll hash-password "secret"` prints (PBKDF2-SHA256), so the password itself is stored nowhere; a password that verified is remembered for the life of the process as a keyed digest, so a sender that authenticates on every request does not pay the key derivation each time. |
+| `bearerTokens` | none | `Authorization: Bearer <token>` with any of these static tokens. Each may be `${env:NAME}`. Basic and bearer both use the Authorization header, so a source takes one or the other. |
+
+Every check that is set must pass; with none set, anyone who can reach the port can post. Secrets are compared as hashes in constant time. The same authentication settings apply to the `soap` source.
+
+Validation refuses a port that another enabled channel listens on (HTTP, MLLP or DICOM) and the ports of the Switchboard server itself, read from the settings Kestrel reads (`Urls`, `ASPNETCORE_URLS`, `HTTP_PORTS`, `HTTPS_PORTS`, `Kestrel:Endpoints`). A port held by another program only shows when the channel starts: the channel fails with "Port 8443 on 0.0.0.0 is already in use by another program", which appears on the dashboard and in the events.
+
+Besides `connector`, `method`, `contentType` and `query`, the sourceMap holds:
+
+| Key | Value |
+|---|---|
+| `remoteAddress` | The caller's address. |
+| `path` | Under `/in/`, the path after `/in/`; on an own port, the full request path, such as `/lab/results`. |
+| `queryParameters` | The query string as an object, a parameter given twice joined with commas: `sourceMap.get('queryParameters')['ward']`. |
+| `headers` | The request headers as an object, names case-insensitive: `sourceMap.get('headers')['X-Trace']`. Credentials (`Authorization`, `X-Api-Key`, cookies and headers named like a token or password) read `[redacted]`, so they are never stored with the message. |
+
+The reply (status code, content type and headers from the processed message) is described in [web-services.md](web-services.md#http-source-responses).
+
+### Containers
+
+Inside Docker an own port has to be published like an MLLP port, and the listener should bind to `0.0.0.0`:
+
+```yaml
+services:
+  switchboard:
+    ports:
+      - "8080:8080"   # console, API and /in/ sources
+      - "6661:6661"   # ADT in (MLLP)
+      - "8443:8443"   # lab results in (HTTPS on its own port)
+    volumes:
+      - ./certs:/certs:ro
+```
+
+The certificate files must be readable by the container's user (`$APP_UID`).
+
 ## HTTP sender
 
 An `http` destination sends the outbound message as the request body (nothing for `GET` and `DELETE`). A 2xx answer is a delivery and its body is stored as the response; 408, 429, 5xx and network errors are retried from the queue, and other 4xx answers fail the message, since sending the same request again would get the same answer.
@@ -222,6 +276,6 @@ Multipart form uploads are not built for you; put the multipart body together in
 
 ## From Mirth Connect
 
-The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes, the TCP Listener and Sender in every transmission mode, the HTTP Sender, the DICOM Listener and Sender, and the Document Writer; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
+The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes, the TCP Listener and Sender in every transmission mode, the HTTP Listener on its own port and the HTTP Sender, the DICOM Listener and Sender, and the Document Writer; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
 
 The SOAP web service source and destination, and the HTTP source's response settings, are described in [web-services.md](web-services.md).

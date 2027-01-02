@@ -34,7 +34,7 @@ The command prints the report below and exits with 0 when the export could be re
 Lab Results Router  ->  lab-results-router.json
   manual   destination 'Results table' (Database Writer): ${message.rawData} cannot be resolved by Switchboard. ...
   warning  destination 'Results table' (Database Writer): The password was not copied into the channel file. Set the environment variable LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD on the Switchboard server.
-  info     source (HTTP Listener): Switchboard serves HTTP sources on its own port under /in/lab/results, not on port 8090. ...
+  info     source (HTTP Listener): Listens on port 8090 of its own at /lab/results, as in Mirth. ...
 
 Imaging Gateway  ->  imaging-gateway.json
   warning  channel: Mirth presented DICOM objects as XML (elements such as tag00100020). Switchboard's dicom messages are JSON: ...
@@ -87,7 +87,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | Mirth | Switchboard |
 |---|---|
 | TCP Listener | `mllp`: host, port, encoding, connection limit, idle timeout. MLLP stays MLLP; frame mode (`Basic`) and MLLP with other frame bytes become `framing: custom` with `startBytes` and `endBytes`, and frame mode without end bytes becomes `framing: raw`. Client mode becomes `mode: client` with the remote address and port and the reconnect interval |
-| HTTP Listener | `http`: the context path becomes `path` (served at `/in/{path}` on Switchboard's port), response content type, status code and headers; Basic authentication credentials become `username` and `password` (password to an environment variable); other authentication schemes are flagged |
+| HTTP Listener | `http` on its own `port` and `host` with the context path as `path`, so senders keep their address (a port that is a Mirth variable falls back to `/in/{path}` on Switchboard's port, with a warning); response content type, status code and headers; Basic authentication credentials become `username` and `password` (password to an environment variable); other authentication schemes are flagged |
 | Web Service Listener | `soap` at `/in/{service name}`, reading Mirth's default service (`acceptMessage`, message in `arg0`, Mirth's namespace) so existing clients only change the address; users become `username` and `password`; a custom service class is flagged. See [web-services.md](web-services.md) |
 | File Reader, local | `file`: directory, filter, poll interval, minimum file age, move-to directory, error directory, batch splitting, encoding |
 | File Reader, SFTP | `sftp`: host, port and directory from the host field (`host:port/path`; the path is absolute, as in Mirth), user, key file, filter, poll interval, move-to directory |
@@ -220,7 +220,7 @@ Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access k
 | Database Reader or Writer in JavaScript mode | Not converted: scripts have no database access. Rewrite as a query or a parameterised statement. |
 | Regular expression file filters | Replaced with `*` and flagged; write a wildcard pattern. |
 | SFTP host key checking | Set `hostKeyFingerprint`. Exports that disabled checking get `trustAnyHostKey: true` with a warning. |
-| HTTP listener authentication | Flagged; set `apiKey`. |
+| HTTP listener authentication other than Basic (digest, JavaScript, OAuth 2.0, custom) | Flagged; set `apiKey`, a `passwordHash` or `bearerTokens`. |
 | Outbound templates, custom connector templates (anything other than the encoded message) | Flagged; build the content in a script step and assign it to `tmp`. |
 | XSLT, iterator and other step types, filters and transformers from before Mirth 3.5 | Flagged and left out. |
 | JavaScript and custom attachment handlers, DICOM over TLS, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |

@@ -59,7 +59,7 @@ internal static class Sftp
 
 /// <summary>Polls a remote directory over SFTP, oldest file first. Files younger than <c>minAgeSeconds</c> are still
 /// being written and are skipped. A file is moved or deleted only after every message in it has been accepted.</summary>
-public sealed class SftpSourceConnector(SftpSource settings, ILogger logger) : ISourceConnector
+public sealed class SftpSourceConnector(SftpSource settings, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
     private readonly Regex _pattern = RemoteFiles.Glob(settings.Pattern);
@@ -75,6 +75,8 @@ public sealed class SftpSourceConnector(SftpSource settings, ILogger logger) : I
         return Task.CompletedTask;
     }
 
+    public ConnectorActivity? Activity { get; set; }
+
     private async Task PollAsync(MessageHandler handler, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, settings.PollSeconds)));
@@ -84,7 +86,7 @@ public sealed class SftpSourceConnector(SftpSource settings, ILogger logger) : I
             {
                 try
                 {
-                    await Task.Run(() => ReadAsync(handler, ct), ct).ConfigureAwait(false);
+                    await Activity.PollAsync(handler, h => Task.Run(() => ReadAsync(h, ct), ct)).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (Sftp.IsConnectionProblem(ex) || ex is SftpPathNotFoundException or SftpPermissionDeniedException)
                 {

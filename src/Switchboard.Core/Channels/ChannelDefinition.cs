@@ -308,18 +308,31 @@ public sealed record TcpTls
     public bool TrustAnyCertificate { get; init; }
 }
 
-/// <summary>A source served by the web host under <c>/in/{path}</c>: the HTTP and SOAP listeners. Both checks are
-/// optional; when both are set a caller must pass both.</summary>
+/// <summary>A source that accepts HTTP requests: the HTTP and SOAP listeners. The checks are optional; every one that
+/// is set must pass. Basic credentials and bearer tokens both travel in the Authorization header, so a source takes
+/// one or the other.</summary>
 public abstract record WebSource : SourceDefinition
 {
-    /// <summary>Served under <c>/in/{path}</c> on the server's own port.</summary>
-    public required string Path { get; init; }
+    /// <summary>Served under <c>/in/{path}</c> on the server's own port. For an HTTP source with a port of its own
+    /// this is the context path on that port instead, and may be empty for the root.</summary>
+    public string Path { get; init; } = "";
     /// <summary>When set, callers must send it in the X-Api-Key header. May reference an environment variable as ${env:NAME}.</summary>
     public string? ApiKey { get; init; }
-    /// <summary>With <see cref="Password"/>: callers must authenticate with HTTP Basic.</summary>
+    /// <summary>With <see cref="Password"/> or <see cref="PasswordHash"/>: callers must authenticate with HTTP Basic.</summary>
     public string? Username { get; init; }
     /// <summary>May reference an environment variable as ${env:NAME}.</summary>
     public string? Password { get; init; }
+    /// <summary>A PBKDF2 hash as <c>hash-password</c> prints it, so the password itself need not be written down anywhere.</summary>
+    public string? PasswordHash { get; init; }
+    /// <summary>Callers must send <c>Authorization: Bearer</c> with one of these tokens. Each may be ${env:NAME}.</summary>
+    public IReadOnlyList<string> BearerTokens { get; init; } = [];
+
+    // written out because a list compares by reference, and a definition read back from its file must equal the original
+    public virtual bool Equals(WebSource? other) =>
+        other is not null && base.Equals(other) && Path == other.Path && ApiKey == other.ApiKey && Username == other.Username
+        && Password == other.Password && PasswordHash == other.PasswordHash && BearerTokens.SequenceEqual(other.BearerTokens);
+
+    public override int GetHashCode() => HashCode.Combine(base.GetHashCode(), Path, ApiKey, Username, Password, PasswordHash, BearerTokens.Count);
 }
 
 public sealed record HttpSource : WebSource
@@ -331,6 +344,25 @@ public sealed record HttpSource : WebSource
     public string? ResponseStatusCode { get; init; }
     /// <summary>Extra response headers; values are templates.</summary>
     public IReadOnlyDictionary<string, string> ResponseHeaders { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Listen on this port with a listener of the channel's own, started and stopped with the channel, instead
+    /// of under /in/ on the server's port. Senders that cannot change their URL keep the address they had.</summary>
+    public int? Port { get; init; }
+    /// <summary>The address the channel's own listener binds to.</summary>
+    public string Host { get; init; } = "0.0.0.0";
+    /// <summary>HTTPS on the channel's own listener.</summary>
+    public ListenerTls? Tls { get; init; }
+}
+
+/// <summary>The certificate an HTTPS listener presents: a PKCS#12 (.pfx) file, or a PEM certificate with its key in
+/// <see cref="KeyPath"/>. Every value may be ${env:NAME}.</summary>
+public sealed record ListenerTls
+{
+    public required string CertificatePath { get; init; }
+    /// <summary>The PEM private key. Set it for a PEM certificate; leave it empty for a .pfx file.</summary>
+    public string? KeyPath { get; init; }
+    /// <summary>The .pfx password, or the password of an encrypted PEM key.</summary>
+    public string? CertificatePassword { get; init; }
 }
 
 /// <summary>

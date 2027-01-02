@@ -135,11 +135,19 @@ Besides full-text search, the browser filters on error text (the message's or an
 
 With `storage.storeContent: false`, only metadata is kept: times, status, type, control id and errors. Use it for feeds whose content must not be kept.
 
+## Live connector status
+
+Every source and destination of a running channel has a `ConnectorActivity`: counters and flags the runtime and the connectors update as things happen, kept in memory only. The state is derived from them rather than set, so two connections or overlapping sends cannot leave it wrong when they end in a different order than they began. From highest precedence: **Waiting for response** (an MLLP sender wrote a message and waits for the ACK), **Sending**, **Receiving** (a message is being stored and processed), **Polling**, **Error** (the last send, poll or connection attempt failed; cleared by the next success), **Queued** (the destination's queue depth, read from the store), **Connected (n connections)**, **Listening**, **Idle**. Each state carries the time it began.
+
+Who reports what: the runtime wraps every send (sending, finished, failed with the retry class) and every received message; MLLP listeners and clients report connections and their peers, the MLLP sender its connection and the wait for the ACK, the DICOM listener its associations, the HTTP source its listener, and the file, SFTP, FTP, S3, database and JavaScript readers each poll with the number of messages the channel took. Connectors that report nothing still show sending, receiving and errors from the runtime.
+
+The same events (listening, closed, connected and disconnected with the peer, poll started and finished, send started, finished and failed) go into a per-channel connection log of the last 200, newest first, which starts again with each deployment. It never holds message content: a failed send is logged as "will retry" or "will not retry" without the error text, because a receiver's rejection can quote the message; the destination's last error, shown to the same readers, carries it. The states are part of the channel status (`sourceConnection`, `destinations[].connection` in `/api/dashboard` and `/api/channels/{id}`), and the log is at `/api/channels/{id}/connections`. The console polls both every few seconds; there is no push channel.
+
 ## Configuration and deployment
 
 `EngineHost` loads `config/` at startup and watches it. A change is debounced (750 ms) and the folder is reloaded. A channel is redeployed only if its definition changed; unchanged channels keep running and keep their connections. Files that fail to parse or validate are reported and skipped, and a running channel with a broken edit keeps its last good definition. Channels are deployed in `dependsOn` order (dependencies first, otherwise file order) and stopped in the reverse order at shutdown. A channel that was started or paused before a redeploy comes back the same way, so an edit never reopens a listener an operator paused; any other channel takes its `initialState` if it is enabled.
 
-Validation runs before anything is deployed: ids, duplicate ports and HTTP paths across channels, script syntax, regular expressions, HL7, X12 and delimited paths, delimited settings, batch settings, encodings, `respondFrom` targets, and channel destinations that point at a channel with a channel source.
+Validation runs before anything is deployed: ids, duplicate ports and HTTP paths across channels, listener ports that are the server's own, script syntax, regular expressions, HL7, X12 and delimited paths, delimited settings, batch settings, encodings, `respondFrom` targets, and channel destinations that point at a channel with a channel source.
 
 Saving from the console writes the same files (to a temporary file, then renamed), so the folder stays the source of truth.
 
@@ -181,7 +189,7 @@ Error messages carry the line number in the user's script, not in the wrapper th
 - API keys are compared in constant time. Each key has a role.
 - Users are stored in `data/users.json` next to read-only users from the configuration; OpenID Connect sign-in maps a provider claim to a role. The cookie carries a security stamp that is checked against the user list on every request, so disabling a user or resetting a password ends their sessions immediately.
 - An append-only audit trail in its own SQLite file (`data/audit.db`) records sign-ins, content views, exports and changes. See [identity.md](identity.md).
-- Every API route requires authentication unless it opts out. The opt-outs are the console's static files, `/health/*`, `/metrics` and the `/in/*` HTTP and SOAP sources, which can each require their own API key or Basic credentials.
+- Every API route requires authentication unless it opts out. The opt-outs are the console's static files, `/health/*`, `/metrics` and the `/in/*` HTTP and SOAP sources, which can each require their own API key, Basic credentials or bearer tokens. An HTTP source with a port of its own runs a separate Kestrel host that serves only that channel's context path, never the console or the API.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`.
 - Message content can be encrypted at rest, and patient fields are masked server-side for chosen roles ([data-protection.md](data-protection.md)).
 - Secrets in channel files are referenced as `${env:NAME}` and resolved at send time, so they never need to be committed.

@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 import { state, api, toast, go, hooks, can, num, time, every, pageHead, sectionHead, menu, tabBar, empty, stateBadge, statusChip, button, SOURCE_LABELS, DATA_TYPE_LABELS } from './ui.js';
 import { channelAction, stateItems, sendDialog } from './actions.js';
 import { editorPage } from './editor.js';
-import { eventsList } from './events.js';
+import { eventsList, connectionLog } from './events.js';
 
 export async function channelView(main, id, params) {
   // "definition" is the old name of the settings tab, still used by bookmarks
@@ -50,7 +50,11 @@ export async function channelView(main, id, params) {
   main.append(body);
 
   if (tab === 'settings') return editorPage(body, id, def, params.get('section'));
-  if (tab === 'events') return eventsList(body, id);
+  if (tab === 'events') {
+    eventsList(body, id);
+    connectionLog(body, id);
+    return;
+  }
   if (!c) { body.append(h('div', { class: 'card' }, empty('This channel is not deployed. Open Settings to fix and save it.'))); return; }
 
   const stats = h('div', { class: 'stat-strip', role: 'list' });
@@ -115,6 +119,8 @@ function patchBay(c) {
     return el;
   };
   const clip = (t, max) => (t.length > max ? t.slice(0, max - 1) + '…' : t);
+  const running = c.state === 'started' || c.state === 'paused';
+  const connectionTitle = (conn) => [`${conn.text} since ${new Date(conn.since).toLocaleTimeString()}`, conn.error].filter(Boolean).join('. ');
   const svg = s('svg', { viewBox: `0 -6 ${W} ${H + 12}`, role: 'img', 'aria-label': `${c.name}: source ${c.source}, ${c.destinations.length} destinations` });
   const x2 = W - jackW;
   c.destinations.forEach((d, i) => {
@@ -125,9 +131,11 @@ function patchBay(c) {
     const mid = (srcW + x2) / 2;
     svg.append(s('path', { class: `cable ${cls}`, d: `M${srcW} ${srcY} C ${mid} ${srcY}, ${mid} ${y}, ${x2} ${y}` },
       s('title', {}, `${d.name}: ${cls === 'queued' ? `${d.queueDepth} waiting` : cls === 'error' ? d.lastError : cls}`)));
+    const live = running && d.connection ? d.connection : null;
     const g = s('g', { class: 'jack', transform: `translate(${x2} ${y - 30})` });
     g.append(s('rect', { width: jackW, height: 60, rx: 8 }), s('circle', { cx: 0, cy: 30, r: 5 }),
-      s('text', { x: 16, y: 22 }, clip(d.name, 30) + (d.enabled ? '' : ' (disabled)')),
+      s('text', { x: 16, y: 22 }, clip(d.name, live ? 18 : 30) + (d.enabled ? '' : ' (disabled)')),
+      live ? s('text', { x: jackW - 12, y: 22, 'text-anchor': 'end', class: `conn-svg conn-${live.state}` }, s('title', {}, connectionTitle(live)), clip(live.text, 24)) : '',
       s('text', { x: 16, y: 39, class: 'meta' }, clip(d.endpoint, 40)),
       s('text', { x: 16, y: 54, class: 'counts' },
         s('tspan', { class: 'ok' }, `${num(st.sent)} sent`), '  ',
@@ -136,11 +144,15 @@ function patchBay(c) {
         st.errored ? s('tspan', { class: 'err' }, `${num(st.errored)} errors`) : ''));
     svg.append(g);
   });
-  const src = s('g', { class: 'jack source', transform: `translate(0 ${srcY - 34})` });
-  src.append(s('rect', { width: srcW, height: 68, rx: 8 }), s('circle', { cx: srcW, cy: 34, r: 5 }),
+  // a running channel's jack grows a line for what the source is doing; the cable still meets it in the middle
+  const srcLive = running ? c.sourceConnection : null;
+  const half = srcLive ? 42 : 34;
+  const src = s('g', { class: 'jack source', transform: `translate(0 ${srcY - half})` });
+  src.append(s('rect', { width: srcW, height: half * 2, rx: 8 }), s('circle', { cx: srcW, cy: half, r: 5 }),
     s('text', { x: 16, y: 24 }, `Source: ${SOURCE_LABELS[c.sourceType] ?? c.sourceType}`),
     s('text', { x: 16, y: 42, class: 'meta' }, clip(c.source, 36)),
-    s('text', { x: 16, y: 58, class: 'meta' }, `${DATA_TYPE_LABELS[c.dataType] ?? c.dataType}${c.startedAt ? `, up since ${new Date(c.startedAt).toLocaleTimeString()}` : ''}`));
+    s('text', { x: 16, y: 58, class: 'meta' }, `${DATA_TYPE_LABELS[c.dataType] ?? c.dataType}${c.startedAt ? `, up since ${new Date(c.startedAt).toLocaleTimeString()}` : ''}`),
+    srcLive ? s('text', { x: 16, y: 75, class: `conn-svg conn-${srcLive.state}` }, s('title', {}, connectionTitle(srcLive)), clip(srcLive.text, 34)) : '');
   svg.append(src);
   if (!c.destinations.length) svg.append(s('text', { x: srcW + 40, y: srcY + 4, class: 'meta' }, 'No destinations: messages are stored and go nowhere.'));
   return svg;

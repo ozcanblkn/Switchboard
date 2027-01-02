@@ -127,12 +127,14 @@ public static class DicomMetadata
 }
 
 /// <summary>A C-STORE SCP: every stored object becomes a message, and C-ECHO is answered.</summary>
-public sealed class DicomSourceConnector(DicomSource settings, ILogger logger) : ISourceConnector
+public sealed class DicomSourceConnector(DicomSource settings, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private IDicomServer? _server;
     private CancellationTokenSource? _cts;
 
     public string Endpoint => Describe(settings);
+
+    public ConnectorActivity? Activity { get; set; }
 
     public static string Describe(DicomSource source) =>
         $"DICOM {(source.AeTitle.Length > 0 ? source.AeTitle : "any AE")} at {source.Host}:{source.Port}";
@@ -140,7 +142,7 @@ public sealed class DicomSourceConnector(DicomSource settings, ILogger logger) :
     public async Task StartAsync(MessageHandler handler, CancellationToken ct)
     {
         _cts = new CancellationTokenSource();
-        var state = new DicomListenerState(settings, handler, logger, _cts.Token);
+        var state = new DicomListenerState(settings, handler, logger, _cts.Token, Activity);
         var server = DicomServerFactory.Create<DicomStoreService>(settings.Host, settings.Port, logger: logger, userState: state,
             configure: o => o.MaxClientsAllowed = settings.MaxAssociations);
         _server = server;
@@ -150,6 +152,7 @@ public sealed class DicomSourceConnector(DicomSource settings, ILogger logger) :
             await Task.Delay(20, ct).ConfigureAwait(false);
         if (server.Exception is { } ex) throw new IOException($"Cannot listen on {settings.Host}:{settings.Port}: {ex.Message}", ex);
         if (!server.IsListening) throw new IOException($"The DICOM listener on {settings.Host}:{settings.Port} did not start.");
+        Activity?.Listening(true, Endpoint);
     }
 
     public Task StopAsync(CancellationToken ct)
@@ -169,7 +172,7 @@ public sealed class DicomSourceConnector(DicomSource settings, ILogger logger) :
     public async ValueTask DisposeAsync() => await StopAsync(CancellationToken.None).ConfigureAwait(false);
 }
 
-internal sealed record DicomListenerState(DicomSource Settings, MessageHandler Handler, ILogger Log, CancellationToken Token);
+internal sealed record DicomListenerState(DicomSource Settings, MessageHandler Handler, ILogger Log, CancellationToken Token, ConnectorActivity? Activity = null);
 
 /// <summary>One association. fo-dicom creates an instance per connection and hands it the listener state.</summary>
 internal sealed class DicomStoreService(INetworkStream stream, Encoding fallbackEncoding, ILogger log, DicomServiceDependencies dependencies)
@@ -179,6 +182,9 @@ internal sealed class DicomStoreService(INetworkStream stream, Encoding fallback
         [DicomTransferSyntax.ExplicitVRLittleEndian, DicomTransferSyntax.ImplicitVRLittleEndian];
 
     private DicomListenerState State => (DicomListenerState)UserState;
+
+    /// <summary>The accepted peer, for the connection log; null until an association is accepted.</summary>
+    private string? _peer;
 
     public Task OnReceiveAssociationRequestAsync(DicomAssociation association)
     {
@@ -200,6 +206,8 @@ internal sealed class DicomStoreService(INetworkStream stream, Encoding fallback
             else if (Accepts(settings, context.AbstractSyntax)) context.AcceptTransferSyntaxes([.. context.GetTransferSyntaxes()]); // whatever the peer proposes first
             else context.SetResult(DicomPresentationContextResult.RejectAbstractSyntaxNotSupported);
         }
+        _peer = $"{association.CallingAE} at {association.RemoteHost}";
+        State.Activity?.Connected(_peer);
         return SendAssociationAcceptAsync(association);
     }
 
@@ -269,6 +277,8 @@ internal sealed class DicomStoreService(INetworkStream stream, Encoding fallback
 
     public void OnConnectionClosed(Exception exception)
     {
+        if (_peer is not null) State.Activity?.Disconnected(_peer, exception?.Message);
+        _peer = null;
     }
 }
 

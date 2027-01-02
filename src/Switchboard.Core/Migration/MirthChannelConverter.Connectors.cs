@@ -75,16 +75,31 @@ internal sealed partial class MirthChannelConverter
         return source;
     }
 
+    /// <summary>An HTTP Listener keeps its own port and context path, so senders need no new address. A port that is a
+    /// Mirth variable cannot be kept; that listener is served under /in/ on the server's port instead.</summary>
     private HttpSource HttpListener(XElement? props, string element)
     {
         var listener = props?.Element("listenerConnectorProperties");
         var path = (Text(props, "contextPath") ?? "").Trim().Trim('/');
-        if (path.Length == 0)
+        var portText = Text(listener, "port");
+        int? port = int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out var p) && p is >= 1 and <= 65535 ? p : null;
+        var hostText = Text(listener, "host");
+        var host = hostText is { Length: > 0 } h && System.Net.IPAddress.TryParse(h, out _) ? h : "0.0.0.0";
+        if (port is { } own)
         {
-            path = id;
-            Warn(element, $"The listener had no context path; it is served at /in/{path}.");
+            if (hostText is { Length: > 0 } && hostText != host)
+                Warn(element, $"The listener address {hostText} is not an IP address (or is a Mirth variable); Switchboard listens on 0.0.0.0.");
+            Info(element, $"Listens on port {own} of its own at /{path}, as in Mirth. When Switchboard runs in a container, publish the port.");
         }
-        Info(element, $"Switchboard serves HTTP sources on its own port under /in/{path}, not on port {Text(listener, "port")}. Point the senders at the new address.");
+        else
+        {
+            if (path.Length == 0)
+            {
+                path = id;
+                Warn(element, $"The listener had no context path; it is served at /in/{path}.");
+            }
+            Warn(element, $"The listener port '{portText}' is not a number (Mirth variables are not converted), so the channel is served under /in/{path} on the server's port. Set source.port to keep the old address.");
+        }
         var (username, password) = ListenerAuthentication(props, element);
         var status = Text(props, "responseStatusCode") is { Length: > 0 } code ? Template(code, element) : null;
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -93,6 +108,8 @@ internal sealed partial class MirthChannelConverter
         return new HttpSource
         {
             Path = path,
+            Port = port,
+            Host = host,
             ResponseContentType = Text(props, "responseContentType") is { Length: > 0 } ct ? Template(ct, element) : "text/plain",
             ResponseStatusCode = status,
             ResponseHeaders = headers,
@@ -146,7 +163,7 @@ internal sealed partial class MirthChannelConverter
         if (auth is null) return (null, null);
         if (!auth.Name.LocalName.Contains("BasicHttpAuth", StringComparison.Ordinal))
         {
-            Manual(element, $"The listener required authentication ({auth.Name.LocalName}). Switchboard checks an API key (X-Api-Key) or Basic credentials; set apiKey, or username and password, and give them to the senders.");
+            Manual(element, $"The listener required authentication ({auth.Name.LocalName}). Switchboard checks an API key (X-Api-Key), Basic credentials or bearer tokens; set apiKey, username and password (or passwordHash), or bearerTokens, and give them to the senders.");
             return (null, null);
         }
         var credentials = HeaderEntries(auth.Element("credentials")).ToList();

@@ -18,7 +18,7 @@ public static partial class SecretRedactor
     public const string Mask = "[redacted]";
 
     // compared after lower-casing and dropping separators, so X-Api-Key, api_key and apiKey all become "xapikey"/"apikey"
-    private static readonly string[] SecretSuffixes = ["password", "passwd", "pwd", "passphrase", "secret", "apikey", "token", "accesskey", "privatekey", "credential", "credentials"];
+    private static readonly string[] SecretSuffixes = ["password", "passwd", "pwd", "passphrase", "secret", "apikey", "token", "accesskey", "privatekey", "credential", "credentials", "bearertokens", "passwordhash"];
     private static readonly string[] SecretNames = ["authorization", "proxyauthorization", "cookie", "setcookie"];
 
     [GeneratedRegex(@"^\s*(?:[A-Za-z]+\s+)?(?:\$\{env:[A-Za-z_][A-Za-z0-9_]*\})+\s*$")]

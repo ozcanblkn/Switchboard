@@ -71,10 +71,14 @@ async function dicomEcho(d) {
 }
 
 const webAuthFields = [
-  { key: 'apiKey', label: 'Required X-Api-Key', kind: 'secret', hint: 'Leave the key and the user empty to accept any caller that can reach the port.', group: AUTH },
+  { key: 'apiKey', label: 'Required X-Api-Key', kind: 'secret', hint: 'Leave every field here empty to accept any caller that can reach the port.', group: AUTH },
   { key: 'username', label: 'Basic authentication user', group: AUTH },
   { key: 'password', label: 'Basic authentication password', kind: 'secret', hint: 'Use ${env:NAME} to keep it out of the file.', group: AUTH },
+  { key: 'passwordHash', label: 'Basic authentication password hash', placeholder: 'pbkdf2-sha256$…', hint: 'Instead of the password: what hash-password prints, so the password is stored nowhere.', group: AUTH },
+  { key: 'bearerTokens', label: 'Accepted bearer tokens', kind: 'list', placeholder: 'none', hint: 'Comma-separated, each may be ${env:NAME}. Basic authentication and bearer tokens cannot be combined.', group: AUTH },
 ];
+
+const OWN_PORT = 'Own port and HTTPS';
 
 const readerAdvanced = (extra = []) => [
   ...extra,
@@ -102,10 +106,17 @@ export const SOURCES = {
     ],
   },
   http: {
-    label: 'HTTP endpoint', icon: 'globe', blurb: 'Accepts POST and PUT requests on a path of this server.',
+    label: 'HTTP endpoint', icon: 'globe', blurb: 'Accepts POST and PUT requests on a path of this server, or on a port of its own.',
     template: { type: 'http', path: 'inbound' },
     fields: [
-      { key: 'path', label: 'Path', required: true, prefix: '/in/' },
+      { key: 'path', label: 'Path', required: (s) => s.port == null, prefix: (s) => (s.port == null ? '/in/' : `:${s.port}/`),
+        hint: 'With a port of its own this is the context path on that port; empty accepts every path.' },
+      { key: 'port', label: 'Port', kind: 'number', placeholder: 'the server\'s port, under /in/',
+        hint: 'A listener of the channel\'s own, opened and closed with it, for senders that cannot change their address. Publish the port when Switchboard runs in a container.', group: OWN_PORT },
+      { key: 'host', label: 'Listen on', placeholder: '0.0.0.0', hint: 'An IP address of this server.', group: OWN_PORT },
+      { key: 'tls.certificatePath', label: 'HTTPS certificate (.pfx or .pem)', hint: 'Turns on HTTPS on the own port. Use ${env:NAME} for a path that differs per server.', group: OWN_PORT },
+      { key: 'tls.keyPath', label: 'Private key (.pem)', hint: 'For a PEM certificate; leave empty for a .pfx file.', group: OWN_PORT },
+      { key: 'tls.certificatePassword', label: 'Certificate or key password', kind: 'secret', hint: 'Use ${env:NAME}.', group: OWN_PORT },
       { key: 'responseContentType', label: 'Response content type', placeholder: 'text/plain', hint: 'Templates allowed, e.g. ${replyType}.', group: 'Response' },
       { key: 'responseStatusCode', label: 'Response status code', placeholder: '200, or 202 without a response',
         hint: 'A number or a template such as ${httpStatus}, read after processing (set it in a postprocessor or a step).', group: 'Response' },
@@ -440,7 +451,9 @@ let seq = 0;
 const newId = () => `f${++seq}`;
 
 /** One labelled control. base is the JSON path of obj (e.g. "destinations[1]."), so validation errors find the field. */
-function control(obj, spec, ctx, changed, base = '') {
+function control(obj, given, ctx, changed, base = '') {
+  // a few specs depend on other settings (the HTTP path reads differently with a port of its own)
+  const spec = { ...given, required: typeof given.required === 'function' ? given.required(obj) : given.required, prefix: typeof given.prefix === 'function' ? given.prefix(obj) : given.prefix };
   const value = get(obj, spec.key);
   const id = newId();
   const path = base + spec.key;

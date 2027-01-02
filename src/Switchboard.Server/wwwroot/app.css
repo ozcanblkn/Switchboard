@@ -379,6 +379,15 @@ a.stat:hover { background: var(--surface-2); text-decoration: none; }
 .cable.disabled { stroke: var(--border); stroke-dasharray: 2 6; }
 @keyframes flow { to { stroke-dashoffset: -20; } }
 @media (prefers-reduced-motion: reduce) { .cable.queued, .cable.sent { animation: none; } }
+/* a connector's live state: small coloured text, quieter than the channel's own lamp */
+.conn { font-size: 12px; font-weight: 500; color: var(--ink-3); white-space: nowrap; }
+.conn-connected, .conn-receiving, .conn-sending, .conn-polling { color: var(--ok); }
+.conn-waitingForResponse, .conn-queued { color: var(--warn); }
+.conn-error { color: var(--danger); }
+.jack text.conn-svg { font: 550 11.5px var(--sans); fill: var(--ink-3); }
+.jack text.conn-connected, .jack text.conn-receiving, .jack text.conn-sending, .jack text.conn-polling { fill: var(--ok); }
+.jack text.conn-waitingForResponse, .jack text.conn-queued { fill: var(--warn); }
+.jack text.conn-error { fill: var(--danger); }
 .queue-list { display: grid; gap: 8px; margin-top: 12px; }
 .queue-list .banner { margin: 0; }
 

@@ -57,7 +57,7 @@ public static class ImportEndpoints
 
             var existing = repo.LoadChannels().Channels;
             var validation = MirthImportReport.Validate(result.Channels.Select(c => c.Definition).OfType<ChannelDefinition>()
-                .Select(d => disable == true ? d with { Enabled = false } : d), existing);
+                .Select(d => disable == true ? d with { Enabled = false } : d), existing, repo.ReservedPorts);
             return Results.Ok(new
             {
                 channels = result.Channels.Select(c => new
@@ -106,7 +106,7 @@ public static class ImportEndpoints
                 return Results.Problem($"These channels already exist: {string.Join(", ", conflicts)}. Save again with overwrite to replace them.", statusCode: 409);
 
             // all or nothing: a half-imported set of channels that route to each other is harder to reason about than none
-            var invalid = MirthImportReport.Validate(incoming, existing).Where(v => v.Value.Count > 0).ToDictionary(v => v.Key, v => v.Value.ToArray());
+            var invalid = MirthImportReport.Validate(incoming, existing, repo.ReservedPorts).Where(v => v.Value.Count > 0).ToDictionary(v => v.Key, v => v.Value.ToArray());
             if (invalid.Count > 0) return Results.ValidationProblem(invalid);
 
             var configuration = req.Configuration ?? [];

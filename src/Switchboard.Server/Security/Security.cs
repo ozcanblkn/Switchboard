@@ -145,3 +145,26 @@ public sealed class ApiKeyHandler(IOptionsMonitor<AuthenticationSchemeOptions> o
         return Task.FromResult(AuthenticateResult.Fail("Invalid API key."));
     }
 }
+
+/// <summary>
+/// PBKDF2 at 210,000 iterations costs tens of milliseconds by design, which is right for a sign-in and wrong for every
+/// request of an interface feed. A password that verified is remembered as a keyed SHA-256 digest, so a sender that
+/// authenticates on each request pays the derivation once. The key is random per process, so the remembered digests
+/// are useless outside it; the set is bounded and simply emptied when full.
+/// </summary>
+public static class VerifiedPasswords
+{
+    private const int Limit = 1024;
+    private static readonly byte[] Key = RandomNumberGenerator.GetBytes(32);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> Known = new(StringComparer.Ordinal);
+
+    public static bool Verify(string password, string encoded)
+    {
+        var digest = Convert.ToBase64String(HMACSHA256.HashData(Key, Encoding.UTF8.GetBytes(encoded + "\n" + password)));
+        if (Known.ContainsKey(digest)) return true;
+        if (!Passwords.Verify(password, encoded)) return false;
+        if (Known.Count >= Limit) Known.Clear();
+        Known.TryAdd(digest, 0);
+        return true;
+    }
+}

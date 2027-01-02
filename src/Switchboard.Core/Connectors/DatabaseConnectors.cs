@@ -63,7 +63,7 @@ internal static class Databases
 
 /// <summary>Polls a query and turns each row into a message. A row's <c>afterRead</c> statement only runs once the
 /// channel has accepted the row, so a crash between the two re-reads the row rather than losing it.</summary>
-public sealed class DatabaseSourceConnector(DatabaseSource settings, ILogger logger) : ISourceConnector
+public sealed class DatabaseSourceConnector(DatabaseSource settings, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private CancellationTokenSource? _cts;
     private Task? _loop;
@@ -77,6 +77,8 @@ public sealed class DatabaseSourceConnector(DatabaseSource settings, ILogger log
         return Task.CompletedTask;
     }
 
+    public ConnectorActivity? Activity { get; set; }
+
     private async Task PollAsync(MessageHandler handler, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, settings.PollSeconds)));
@@ -86,7 +88,7 @@ public sealed class DatabaseSourceConnector(DatabaseSource settings, ILogger log
             {
                 try
                 {
-                    await ReadAsync(handler, ct).ConfigureAwait(false);
+                    await Activity.PollAsync(handler, h => ReadAsync(h, ct)).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is DbException or InvalidOperationException or ArgumentException)
                 {

@@ -238,7 +238,7 @@ public static class OperationsEndpoints
             if (channels.Any(c => c.Id == req.Id)) return Results.Problem($"Channel '{req.Id}' already exists.", statusCode: 409);
             // a copy starts disabled: it usually listens on the same port or reads the same folder as the original
             var copy = original with { Id = req.Id, Name = string.IsNullOrWhiteSpace(req.Name) ? original.Name + " (copy)" : req.Name, Enabled = false };
-            var problems = ChannelValidator.Validate(copy, channels);
+            var problems = ChannelValidator.Validate(copy, channels, repo.ReservedPorts);
             if (problems.Count > 0) return Results.ValidationProblem(new Dictionary<string, string[]> { ["channel"] = [.. problems] });
             repo.Save(copy);
             await host.SyncAsync(ct);
@@ -287,7 +287,7 @@ public static class OperationsEndpoints
             if (conflicts.Count > 0 && overwrite != true)
                 return Results.Problem($"These channels already exist: {string.Join(", ", conflicts)}. Import again with overwrite to replace them.", statusCode: 409);
             var merged = existing.Where(e => incoming.All(c => c.Id != e.Id)).Concat(incoming).ToList();
-            var problems = incoming.SelectMany(c => ChannelValidator.Validate(c, merged).Select(p => $"{c.Id}: {p}"))
+            var problems = incoming.SelectMany(c => ChannelValidator.Validate(c, merged, repo.ReservedPorts).Select(p => $"{c.Id}: {p}"))
                 .Concat(bundle.Templates.Keys.Concat(bundle.Lookups.Keys).Where(n => !ChannelValidator.IsValidId(n)).Select(n => $"'{n}' is not a valid template or lookup name."))
                 .ToList();
             if (bundle.Alerts is { } alerts)

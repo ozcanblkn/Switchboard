@@ -11,35 +11,17 @@ using Switchboard.Storage;
 namespace Switchboard.Server.Api;
 
 /// <summary>
-/// The HTTP and SOAP sources under <c>/in/{path}</c>. They sit outside the console's authentication: each source
-/// checks its own API key or Basic credentials, when it has any.
+/// The HTTP and SOAP sources under <c>/in/{path}</c>, and the request handling that HTTP sources with a port of their
+/// own share with them. They sit outside the console's authentication: each source checks its own API key, Basic
+/// credentials or bearer tokens, when it has any.
 /// </summary>
 public static class InboundEndpoints
 {
     public static void MapInboundSources(this IEndpointRouteBuilder app)
     {
         app.MapMethods("/in/{**path}", ["POST", "PUT"], async (string path, HttpRequest request, HttpSourceRegistry registry, CancellationToken ct) =>
-        {
-            if (!registry.TryGet(path, out var handler, out var settings)) return Results.NotFound();
-            if (Authorise(settings, request) is { } denied) return denied;
-            using var reader = new StreamReader(request.Body, Encoding.UTF8);
-            var body = await reader.ReadToEndAsync(ct);
-            var sourceMap = new Dictionary<string, object?>
-            {
-                ["connector"] = settings is SoapSource ? "soap" : "http",
-                ["remoteAddress"] = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
-                ["method"] = request.Method,
-                ["path"] = path,
-                ["contentType"] = request.ContentType,
-                ["query"] = request.QueryString.Value,
-            };
-            return settings switch
-            {
-                SoapSource soap => await ReceiveSoapAsync(soap, handler, body, sourceMap, request, ct),
-                HttpSource http => await ReceiveHttpAsync(http, handler, body, sourceMap, request, ct),
-                _ => Results.NotFound(),
-            };
-        }).AllowAnonymous().DisableAntiforgery();
+            registry.TryGet(path, out var handler, out var settings) ? await ReceiveAsync(request, settings, handler, path, ct) : Results.NotFound())
+            .AllowAnonymous().DisableAntiforgery();
 
         app.MapGet("/in/{**path}", (string path, HttpRequest request, HttpSourceRegistry registry) =>
         {
@@ -50,6 +32,36 @@ public static class InboundEndpoints
             return Results.Text(Soap.Wsdl(soap, address), "text/xml; charset=utf-8");
         }).AllowAnonymous();
     }
+
+    /// <summary>One request to a source: authentication, the sourceMap, the channel and the reply.</summary>
+    internal static async Task<IResult> ReceiveAsync(HttpRequest request, WebSource settings, MessageHandler handler, string path, CancellationToken ct)
+    {
+        if (Authorise(settings, request) is { } denied) return denied;
+        using var reader = new StreamReader(request.Body, Encoding.UTF8);
+        var body = await reader.ReadToEndAsync(ct);
+        var sourceMap = new Dictionary<string, object?>
+        {
+            ["connector"] = settings is SoapSource ? "soap" : "http",
+            ["remoteAddress"] = request.HttpContext.Connection.RemoteIpAddress?.ToString(),
+            ["method"] = request.Method,
+            ["path"] = path,
+            ["contentType"] = request.ContentType,
+            ["query"] = request.QueryString.Value,
+            ["queryParameters"] = request.Query.ToDictionary(q => q.Key, q => q.Value.ToString(), StringComparer.Ordinal),
+            ["headers"] = Headers(request),
+        };
+        return settings switch
+        {
+            SoapSource soap => await ReceiveSoapAsync(soap, handler, body, sourceMap, request, ct),
+            HttpSource http => await ReceiveHttpAsync(http, handler, body, sourceMap, request, ct),
+            _ => Results.NotFound(),
+        };
+    }
+
+    /// <summary>The request headers for scripts. Credentials (Authorization, X-Api-Key, cookies and anything named like
+    /// a token) are replaced: they would otherwise be stored with every message and shown to its readers.</summary>
+    private static Dictionary<string, string> Headers(HttpRequest request) =>
+        request.Headers.ToDictionary(h => h.Key, h => SecretRedactor.IsSecretName(h.Key) ? SecretRedactor.Mask : h.Value.ToString(), StringComparer.OrdinalIgnoreCase);
 
     private static async Task<IResult> ReceiveHttpAsync(HttpSource http, MessageHandler handler, string body, Dictionary<string, object?> sourceMap,
         HttpRequest request, CancellationToken ct)
@@ -126,22 +138,45 @@ public static class InboundEndpoints
     private static int? StatusCode(string? text) =>
         int.TryParse(text?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var code) && code is >= 100 and <= 599 ? code : null;
 
-    /// <summary>Checks the source's API key and Basic credentials. Values are compared as hashes in constant time, so
-    /// neither the content nor the length of a secret can be learned from response times.</summary>
-    private static IResult? Authorise(WebSource source, HttpRequest request)
+    /// <summary>Checks the source's API key, Basic credentials and bearer tokens. Plain values are compared as hashes in
+    /// constant time, so neither the content nor the length of a secret can be learned from response times.</summary>
+    internal static IResult? Authorise(WebSource source, HttpRequest request)
     {
         if (source.ApiKey is { Length: > 0 } key && !Same(Template.ResolveEnvironment(key), request.Headers[ApiKeyHandler.Header].ToString()))
             return Results.Unauthorized();
-        if (source.Username is { Length: > 0 } username)
+        if (source.Username is { Length: > 0 } username && !BasicMatches(source, Template.ResolveEnvironment(username), BasicCredentials(request)))
         {
-            var expected = $"{Template.ResolveEnvironment(username)}:{Template.ResolveEnvironment(source.Password ?? "")}";
-            if (!Same(expected, BasicCredentials(request)))
+            request.HttpContext.Response.Headers.WWWAuthenticate = "Basic realm=\"switchboard\", charset=\"UTF-8\"";
+            return Results.Unauthorized();
+        }
+        if (source.BearerTokens.Count > 0)
+        {
+            var given = BearerToken(request);
+            // every token is compared, so the position of the matching one does not show in the time taken
+            var match = false;
+            foreach (var token in source.BearerTokens) match |= Same(Template.ResolveEnvironment(token), given ?? "\0");
+            if (given is null || !match)
             {
-                request.HttpContext.Response.Headers.WWWAuthenticate = "Basic realm=\"switchboard\", charset=\"UTF-8\"";
+                request.HttpContext.Response.Headers.WWWAuthenticate = "Bearer realm=\"switchboard\"";
                 return Results.Unauthorized();
             }
         }
         return null;
+    }
+
+    private static bool BasicMatches(WebSource source, string username, string given)
+    {
+        if (source.PasswordHash is not { Length: > 0 } hash) return Same($"{username}:{Template.ResolveEnvironment(source.Password ?? "")}", given);
+        var colon = given.IndexOf(':', StringComparison.Ordinal);
+        if (colon < 0) return false;
+        var userMatches = Same(username, given[..colon]);
+        return VerifiedPasswords.Verify(given[(colon + 1)..], hash) && userMatches;
+    }
+
+    private static string? BearerToken(HttpRequest request)
+    {
+        var header = request.Headers.Authorization.ToString();
+        return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && header[7..].Trim() is { Length: > 0 } token ? token : null;
     }
 
     private static string BasicCredentials(HttpRequest request)

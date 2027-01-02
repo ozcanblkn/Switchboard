@@ -195,7 +195,7 @@ public sealed class S3Client(S3Connection settings, HttpClient http, TimeProvide
 
 /// <summary>Polls a bucket prefix, oldest object first. An object is copied to <see cref="S3Source.MoveTo"/> (when set)
 /// and deleted only after every message in it has been accepted.</summary>
-public sealed class S3SourceConnector(S3Source settings, HttpClient http, ILogger logger) : ISourceConnector
+public sealed class S3SourceConnector(S3Source settings, HttpClient http, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
     private readonly Regex _pattern = RemoteFiles.Glob(settings.Pattern);
@@ -213,6 +213,8 @@ public sealed class S3SourceConnector(S3Source settings, HttpClient http, ILogge
         return Task.CompletedTask;
     }
 
+    public ConnectorActivity? Activity { get; set; }
+
     private async Task PollAsync(MessageHandler handler, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, settings.PollSeconds)));
@@ -222,7 +224,7 @@ public sealed class S3SourceConnector(S3Source settings, HttpClient http, ILogge
             {
                 try
                 {
-                    await ReadAsync(handler, ct).ConfigureAwait(false);
+                    await Activity.PollAsync(handler, h => ReadAsync(h, ct)).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (S3Client.IsConnectionProblem(ex) || ex is S3Exception or System.Xml.XmlException)
                 {

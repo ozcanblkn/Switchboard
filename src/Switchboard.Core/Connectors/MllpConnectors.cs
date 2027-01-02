@@ -13,7 +13,7 @@ namespace Switchboard.Connectors;
 /// <summary>TCP listener, MLLP by default. Each connection is served on its own task; messages on one connection are
 /// processed strictly in order, which is what senders expect when they wait for each ACK before the next message.
 /// In client mode it connects out to the remote host instead and reads what that side sends.</summary>
-public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : ISourceConnector
+public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : ISourceConnector, IReportsActivity
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
     private readonly TcpFrame _frame = TcpFrame.Create(settings.Framing, settings.StartBytes, settings.EndBytes, settings.RawPauseMilliseconds);
@@ -27,6 +27,8 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
     public string Endpoint => $"{Protocol(settings.Framing, settings.Tls)} {(settings.Mode == TcpMode.Client ? "client to " : "")}{settings.Host}:{settings.Port}";
 
     public int OpenConnections => Volatile.Read(ref _open);
+
+    public ConnectorActivity? Activity { get; set; }
 
     internal static string Protocol(TcpFraming framing, TcpTls? tls) =>
         (framing == TcpFraming.Mllp ? "MLLP" : "TCP") + (tls is null ? "" : "/TLS");
@@ -47,6 +49,7 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
         _listener = new TcpListener(IPAddress.Parse(settings.Host), settings.Port);
         _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         _listener.Start();
+        Activity?.Listening(true, Endpoint);
         _acceptLoop = AcceptLoop(handler, _cts.Token);
         return Task.CompletedTask;
     }
@@ -90,6 +93,7 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
             {
                 client.Dispose();
                 logger.LogWarning("{Endpoint}: could not connect: {Error}", Endpoint, ex.Message);
+                Activity?.Failed($"Could not connect to {settings.Host}:{settings.Port}: {ex.Message}");
                 if (!await DelayAsync(ct).ConfigureAwait(false)) return;
                 continue;
             }
@@ -121,6 +125,8 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
         Interlocked.Increment(ref _open);
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
         logger.LogInformation("{Endpoint}: connection {Direction} {Remote}", Endpoint, settings.Mode == TcpMode.Client ? "to" : "from", remote);
+        Activity?.Connected(remote);
+        string? ended = null;
         Stream? stream = null;
         try
         {
@@ -161,19 +167,23 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             logger.LogInformation("{Endpoint}: closing idle connection {Remote}", Endpoint, remote);
+            ended = "idle timeout";
         }
         catch (AuthenticationException ex)
         {
             logger.LogWarning("{Endpoint}: TLS with {Remote} failed: {Error}", Endpoint, remote, ex.Message);
+            ended = $"TLS failed: {ex.Message}";
         }
         catch (Exception ex) when (ex is IOException or SocketException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
         {
             if (!ct.IsCancellationRequested) logger.LogWarning("{Endpoint}: connection {Remote} ended: {Error}", Endpoint, remote, ex.Message);
+            if (!ct.IsCancellationRequested) ended = ex.Message;
         }
         finally
         {
             if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
             Interlocked.Decrement(ref _open);
+            Activity?.Disconnected(remote, ended);
         }
     }
 
@@ -204,7 +214,7 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
 /// <summary>TCP sender, MLLP by default. Keeps one connection open per destination and reconnects on the next send
 /// after a failure. Sends are serialised: MLLP has no request ids, so the only safe way to pair an ACK with its
 /// message is one at a time.</summary>
-public sealed class MllpDestinationConnector(MllpDestination settings, ILogger logger) : IDestinationConnector
+public sealed class MllpDestinationConnector(MllpDestination settings, ILogger logger) : IDestinationConnector, IReportsActivity
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
     private readonly TcpFrame _frame = TcpFrame.Create(settings.Framing, settings.StartBytes, settings.EndBytes, settings.RawPauseMilliseconds);
@@ -216,6 +226,8 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
     private X509Certificate2? _certificate;
 
     public string Endpoint => $"{MllpSourceConnector.Protocol(settings.Framing, settings.Tls)} {settings.Host}:{settings.Port}";
+
+    public ConnectorActivity? Activity { get; set; }
 
     public async Task<SendResult> SendAsync(OutboundMessage message, CancellationToken ct)
     {
@@ -246,6 +258,7 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
                     if (!settings.KeepConnectionOpen) Disconnect();
                     return SendResult.Ok(null);
                 }
+                Activity?.WaitingForResponse();
                 var response = await reader.ReadAsync(timeout.Token).ConfigureAwait(false);
                 if (!settings.KeepConnectionOpen) Disconnect();
                 if (response is null)
@@ -314,6 +327,7 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
             throw;
         }
         logger.LogInformation("{Endpoint}: connected", Endpoint);
+        Activity?.Connected($"{settings.Host}:{settings.Port}");
         _client = client;
         _stream = stream;
         _connection = new CancellationTokenSource();
@@ -323,6 +337,7 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
 
     private void Disconnect()
     {
+        if (_client is not null) Activity?.Disconnected($"{settings.Host}:{settings.Port}");
         _connection?.Cancel();
         _connection?.Dispose();
         _stream?.Dispose();

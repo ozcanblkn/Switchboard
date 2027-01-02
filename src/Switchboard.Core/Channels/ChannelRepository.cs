@@ -23,6 +23,9 @@ public sealed class ChannelRepository(string root)
     public string ConfigurationFile => Path.Combine(Root, "configuration.json");
     public string GlobalScriptsDirectory => Path.Combine(Root, "global");
 
+    /// <summary>The ports the server itself listens on; validation keeps channel listeners off them.</summary>
+    public IReadOnlyCollection<int> ReservedPorts { get; init; } = [];
+
     public void EnsureCreated()
     {
         Directory.CreateDirectory(ChannelsDirectory);
@@ -200,7 +203,8 @@ public static partial class ChannelValidator
         }
     }
 
-    public static IReadOnlyList<string> Validate(ChannelDefinition c, IEnumerable<ChannelDefinition> others)
+    /// <param name="reservedPorts">Ports the server itself listens on, which no channel may take.</param>
+    public static IReadOnlyList<string> Validate(ChannelDefinition c, IEnumerable<ChannelDefinition> others, IReadOnlyCollection<int>? reservedPorts = null)
     {
         var errors = new List<string>();
         var rest = others.Where(o => o.Id != c.Id).ToList();
@@ -214,8 +218,7 @@ public static partial class ChannelValidator
             case MllpSource s:
                 if (s.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
                 // only two enabled channels can collide: a disabled copy of a listener can sit next to the original
-                if (s.Mode == TcpMode.Server && c.Enabled && rest.FirstOrDefault(o => o.Enabled && ListenPort(o.Source) == s.Port) is { } portOwner)
-                    errors.Add($"source.port {s.Port} is already used by channel '{portOwner.Id}'.");
+                else if (s.Mode == TcpMode.Server) CheckListenPort(s.Port, c, rest, reservedPorts, errors);
                 CheckEncoding(s.Encoding, "source.encoding", errors);
                 CheckTcp(s.Framing, s.StartBytes, s.EndBytes, s.RawPauseMilliseconds, s.Tls, "source", errors);
                 if (s.Mode == TcpMode.Client && (s.Host is "0.0.0.0" or "::" || string.IsNullOrWhiteSpace(s.Host)))
@@ -228,8 +231,7 @@ public static partial class ChannelValidator
                 break;
             case DicomSource dicom:
                 if (dicom.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
-                else if (c.Enabled && rest.FirstOrDefault(o => o.Enabled && ListenPort(o.Source) == dicom.Port) is { } dicomPortOwner)
-                    errors.Add($"source.port {dicom.Port} is already used by channel '{dicomPortOwner.Id}'.");
+                else CheckListenPort(dicom.Port, c, rest, reservedPorts, errors);
                 if (dicom.AeTitle.Length > 0) CheckAeTitle(dicom.AeTitle, "source.aeTitle", errors);
                 foreach (var (title, i) in dicom.AllowedCallingAeTitles.Select((t, i) => (t, i)))
                     CheckAeTitle(title, $"source.allowedCallingAeTitles[{i}]", errors);
@@ -242,19 +244,32 @@ public static partial class ChannelValidator
                 if (dicom.RespondFrom is not null) errors.Add("source.respondFrom does not apply to a DICOM listener: the peer gets a C-STORE status.");
                 break;
             case WebSource w:
-                if (string.IsNullOrWhiteSpace(w.Path) || !PathRegex().IsMatch(w.Path.Trim('/'))) errors.Add("source.path: use letters, digits, dashes and slashes.");
-                else if (c.Enabled && rest.Any(o => o.Enabled && o.Source is WebSource ow && string.Equals(ow.Path.Trim('/'), w.Path.Trim('/'), StringComparison.OrdinalIgnoreCase)))
+                var ownPort = w is HttpSource { Port: not null };
+                if (ownPort ? w.Path.Trim('/').Length > 0 && !PathRegex().IsMatch(w.Path.Trim('/')) : string.IsNullOrWhiteSpace(w.Path) || !PathRegex().IsMatch(w.Path.Trim('/')))
+                    errors.Add("source.path: use letters, digits, dashes and slashes.");
+                else if (!ownPort && c.Enabled && rest.Any(o => o.Enabled && o.Source is WebSource ow && ow is not HttpSource { Port: not null } && string.Equals(ow.Path.Trim('/'), w.Path.Trim('/'), StringComparison.OrdinalIgnoreCase)))
                     errors.Add($"source.path /in/{w.Path.Trim('/')} is already used by another channel.");
-                if (string.IsNullOrEmpty(w.Username) != string.IsNullOrEmpty(w.Password))
-                    errors.Add("source: set both username and password for Basic authentication, or neither.");
-                else if (w.Username?.Contains(':', StringComparison.Ordinal) == true)
-                    errors.Add("source.username cannot contain ':' (Basic authentication separates user and password with it).");
+                CheckWebAuthentication(w, errors);
                 if (w is HttpSource h)
                 {
                     if (h.ResponseStatusCode is { Length: > 0 } status && !status.Contains("${", StringComparison.Ordinal)
                         && !(int.TryParse(status, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var code) && code is >= 100 and <= 599))
                         errors.Add($"source.responseStatusCode '{status}' must be a status code between 100 and 599, or a ${{...}} template.");
                     CheckHeaderNames(h.ResponseHeaders.Keys, "source.responseHeaders", errors, reserved: true);
+                    if (h.Port is { } httpPort)
+                    {
+                        if (httpPort is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
+                        else CheckListenPort(httpPort, c, rest, reservedPorts, errors);
+                        if (!System.Net.IPAddress.TryParse(h.Host, out _)) errors.Add($"source.host '{h.Host}' must be an IP address to listen on, such as 0.0.0.0 or 127.0.0.1.");
+                        if (h.Tls is { } tls)
+                        {
+                            if (string.IsNullOrWhiteSpace(tls.CertificatePath)) errors.Add("source.tls.certificatePath is required: an HTTPS listener presents a certificate.");
+                        }
+                    }
+                    else if (h.Tls is not null)
+                    {
+                        errors.Add("source.tls only applies with source.port; under /in/ the server's own HTTPS settings apply.");
+                    }
                 }
                 if (w is SoapSource soap)
                 {
@@ -581,8 +596,40 @@ public static partial class ChannelValidator
     {
         MllpSource { Mode: TcpMode.Server } m => m.Port,
         DicomSource d => d.Port,
+        HttpSource { Port: { } port } => port,
         _ => null,
     };
+
+    /// <summary>Only two enabled channels can collide: a disabled copy of a listener can sit next to the original. The
+    /// port is compared whatever the listen address, because two addresses of one host rarely mean two interfaces on
+    /// purpose, and the server's own ports are off limits to every channel.</summary>
+    private static void CheckListenPort(int port, ChannelDefinition c, IReadOnlyList<ChannelDefinition> rest, IReadOnlyCollection<int>? reservedPorts, List<string> errors)
+    {
+        if (reservedPorts?.Contains(port) == true)
+            errors.Add($"source.port {port} is the port of the Switchboard server itself (console, API and /in/ sources); choose another port.");
+        else if (c.Enabled && rest.FirstOrDefault(o => o.Enabled && ListenPort(o.Source) == port) is { } owner)
+            errors.Add($"source.port {port} is already used by channel '{owner.Id}'.");
+    }
+
+    private static void CheckWebAuthentication(WebSource w, List<string> errors)
+    {
+        var basic = !string.IsNullOrEmpty(w.Password) || !string.IsNullOrEmpty(w.PasswordHash);
+        if (!string.IsNullOrEmpty(w.Password) && !string.IsNullOrEmpty(w.PasswordHash))
+            errors.Add("source: set password or passwordHash for Basic authentication, not both.");
+        if (string.IsNullOrEmpty(w.Username) == basic)
+            errors.Add("source: set both username and password (or passwordHash) for Basic authentication, or neither.");
+        else if (w.Username?.Contains(':', StringComparison.Ordinal) == true)
+            errors.Add("source.username cannot contain ':' (Basic authentication separates user and password with it).");
+        if (w.PasswordHash is { Length: > 0 } hash && !PasswordHashRegex().IsMatch(hash))
+            errors.Add("source.passwordHash must be a PBKDF2 hash as 'hash-password' prints it (pbkdf2-sha256$iterations$salt$hash).");
+        if (w.BearerTokens.Count > 0)
+        {
+            if (!string.IsNullOrEmpty(w.Username)) errors.Add("source: Basic credentials and bearer tokens both use the Authorization header; choose one.");
+            foreach (var (token, i) in w.BearerTokens.Select((t, i) => (t, i)))
+                if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsWhiteSpace))
+                    errors.Add($"source.bearerTokens[{i}] must be a token without spaces, or ${{env:NAME}}.");
+        }
+    }
 
     /// <summary>DICOM AE titles: 1 to 16 characters of the default character repertoire, no backslash, not only spaces.</summary>
     private static void CheckAeTitle(string title, string at, List<string> errors)
@@ -797,6 +844,9 @@ public static partial class ChannelValidator
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9/_-]*$")]
     private static partial Regex PathRegex();
+
+    [GeneratedRegex(@"^pbkdf2-sha256\$\d+\$[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+$")]
+    private static partial Regex PasswordHashRegex();
 
     [GeneratedRegex("^[A-Za-z][A-Za-z0-9_]{0,31}$")]
     private static partial Regex MetadataNameRegex();

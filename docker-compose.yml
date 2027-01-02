@@ -10,6 +10,8 @@ services:
       - "8080:8080"
       - "6661:6661"   # ADT in (MLLP)
       - "6662:6662"   # lab results in (MLLP)
+      # a channel that listens on a port of its own (MLLP, DICOM, or an HTTP source with "port") needs it here too,
+      # for example - "8443:8443" for an HTTPS source
     volumes:
       - ./samples/config:/config
       - switchboard-data:/data

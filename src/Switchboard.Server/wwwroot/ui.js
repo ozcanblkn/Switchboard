@@ -57,6 +57,13 @@ const STATE_TEXT = { started: 'Running', paused: 'Paused', stopped: 'Stopped', f
 /** A channel's state with its lamp. */
 export const stateBadge = (s) => h('span', { class: `state ${s}` }, STATE_TEXT[s] ?? s);
 
+/** A connector's live state ("Listening", "Connected (2 connections)", "Sending"); the tooltip says since when. */
+export function connectionStatus(conn) {
+  if (!conn) return null;
+  const title = [`${conn.text} since ${new Date(conn.since).toLocaleTimeString()}`, conn.error].filter(Boolean).join('. ');
+  return h('span', { class: `conn conn-${conn.state}`, title }, conn.text);
+}
+
 export function go(hash) {
   if (location.hash === hash) hooks.render(); else location.hash = hash;
 }
