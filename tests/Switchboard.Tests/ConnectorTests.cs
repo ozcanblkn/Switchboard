@@ -135,6 +135,25 @@ public class DatabaseConnectorTests
         Assert.Equal("Database sqlserver sql01/Integration", text);
         Assert.DoesNotContain("secret", text);
     }
+
+    [Fact]
+    public async Task A_mysql_destination_that_cannot_connect_is_queued_and_described_without_credentials()
+    {
+        await using var t = await TestEngine.CreateAsync();
+        var d = new DatabaseDestination
+        {
+            Name = "warehouse", Driver = DatabaseDriver.MySql,
+            ConnectionString = $"Server=127.0.0.1;Port={TestEngine.FreePort()};Database=north;User ID=sb;Password=secret;Connection Timeout=2",
+            Statement = "INSERT INTO admissions (control_id) VALUES (@id)",
+            Parameters = new Dictionary<string, string> { ["id"] = "${MSH-10}" },
+        };
+        await t.DeployAsync(Samples.Channel("mysql-down", destinations: d));
+
+        var r = await t.SendAsync("mysql-down", Samples.Adt());
+
+        Assert.Equal(MessageStatus.Queued, r.Status);
+        Assert.Equal("Database mysql 127.0.0.1/north", Connectors.ConnectorFactory.DescribeDestination(d));
+    }
 }
 
 public class SmtpConnectorTests

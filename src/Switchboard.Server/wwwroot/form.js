@@ -4,7 +4,7 @@
 import { h, fill } from './dom.js';
 
 const ENCODINGS = ['utf-8', 'iso-8859-1', 'iso-8859-9', 'windows-1252', 'windows-1254', 'us-ascii'];
-const DRIVERS = [['sqlServer', 'SQL Server'], ['postgres', 'PostgreSQL'], ['sqlite', 'SQLite']];
+const DRIVERS = [['sqlServer', 'SQL Server'], ['postgres', 'PostgreSQL'], ['mySql', 'MySQL or MariaDB'], ['sqlite', 'SQLite']];
 const DATA_TYPES = [['hl7v2', 'HL7 v2'], ['json', 'JSON'], ['xml', 'XML'], ['raw', 'Raw text'], ['delimited', 'Delimited (CSV)'], ['x12', 'X12 (EDI)'], ['dicom', 'DICOM']];
 
 // an example path per data type, for placeholders and notes

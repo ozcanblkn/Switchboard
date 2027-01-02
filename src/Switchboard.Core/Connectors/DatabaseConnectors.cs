@@ -20,6 +20,7 @@ internal static class Databases
             DatabaseDriver.SqlServer => new SqlConnection(cs),
             DatabaseDriver.Postgres => new NpgsqlConnection(cs),
             DatabaseDriver.Sqlite => new SqliteConnection(cs),
+            DatabaseDriver.MySql => new MySqlConnector.MySqlConnection(cs),
             _ => throw new NotSupportedException($"Database driver {driver} is not supported."),
         };
     }

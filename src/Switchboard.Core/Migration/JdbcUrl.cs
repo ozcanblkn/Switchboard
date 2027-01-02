@@ -11,7 +11,7 @@ namespace Switchboard.Migration;
 public sealed record JdbcConversion(DatabaseDriver? Driver, string? ConnectionString, IReadOnlyList<string> Notes);
 
 /// <summary>
-/// Converts the JDBC URLs Mirth database connectors use (Microsoft and jTDS SQL Server drivers, PostgreSQL, SQLite)
+/// Converts the JDBC URLs Mirth database connectors use (Microsoft and jTDS SQL Server drivers, PostgreSQL, MySQL and MariaDB, SQLite)
 /// to connection strings for the ADO.NET providers Switchboard ships with. Passwords are never copied: the caller
 /// passes a <c>${env:NAME}</c> placeholder, so secrets stay out of channel files.
 /// </summary>
@@ -25,7 +25,7 @@ public static partial class JdbcUrl
         if (driver is null)
         {
             var name = url.StartsWith("jdbc:", StringComparison.OrdinalIgnoreCase) ? url.Split(':')[1] : driverClass;
-            notes.Add($"Switchboard has no driver for '{name}'. It supports SQL Server, PostgreSQL and SQLite.");
+            notes.Add($"Switchboard has no driver for '{name}'. It supports SQL Server, PostgreSQL, MySQL, MariaDB and SQLite.");
             return new JdbcConversion(null, null, notes);
         }
         if (url.Contains("${", StringComparison.Ordinal))
@@ -37,6 +37,7 @@ public static partial class JdbcUrl
             DatabaseDriver.SqlServer when url.StartsWith("jdbc:jtds:", StringComparison.OrdinalIgnoreCase) => Jtds(url, builder, notes),
             DatabaseDriver.SqlServer => SqlServer(url, builder, notes),
             DatabaseDriver.Postgres => Postgres(url, builder, notes),
+            DatabaseDriver.MySql => MySql(url, builder, notes),
             _ => Sqlite(url, builder, notes),
         };
         if (!ok)
@@ -47,7 +48,7 @@ public static partial class JdbcUrl
 
         if (driver != DatabaseDriver.Sqlite)
         {
-            var userKey = driver == DatabaseDriver.SqlServer ? "User Id" : "Username";
+            var userKey = driver switch { DatabaseDriver.SqlServer => "User Id", DatabaseDriver.MySql => "User ID", _ => "Username" };
             if (!string.IsNullOrEmpty(username) && !builder.ContainsKey(userKey)) builder[userKey] = username;
             if (!string.IsNullOrEmpty(password)) builder["Password"] = password;
         }
@@ -60,12 +61,14 @@ public static partial class JdbcUrl
             return DatabaseDriver.SqlServer;
         if (url.StartsWith("jdbc:postgresql:", StringComparison.OrdinalIgnoreCase)) return DatabaseDriver.Postgres;
         if (url.StartsWith("jdbc:sqlite:", StringComparison.OrdinalIgnoreCase)) return DatabaseDriver.Sqlite;
+        if (url.StartsWith("jdbc:mysql:", StringComparison.OrdinalIgnoreCase) || url.StartsWith("jdbc:mariadb:", StringComparison.OrdinalIgnoreCase)) return DatabaseDriver.MySql;
         if (url.StartsWith("jdbc:", StringComparison.OrdinalIgnoreCase)) return null;
         return driverClass switch
         {
             "com.microsoft.sqlserver.jdbc.SQLServerDriver" or "net.sourceforge.jtds.jdbc.Driver" => DatabaseDriver.SqlServer,
             "org.postgresql.Driver" => DatabaseDriver.Postgres,
             "org.sqlite.JDBC" => DatabaseDriver.Sqlite,
+            "com.mysql.cj.jdbc.Driver" or "com.mysql.jdbc.Driver" or "org.mariadb.jdbc.Driver" => DatabaseDriver.MySql,
             _ => null,
         };
     }
@@ -179,6 +182,52 @@ public static partial class JdbcUrl
                 case "applicationname": b["Application Name"] = Uri.UnescapeDataString(value); break;
                 case "connecttimeout": b["Timeout"] = value; break;
                 case "currentschema": b["Search Path"] = Uri.UnescapeDataString(value); break;
+                default: notes.Add($"The JDBC property '{key}={value}' has no direct equivalent and was left out."); break;
+            }
+        }
+        return true;
+    }
+
+    // jdbc:mysql://host[:port][/database][?property=value&...], and the same with jdbc:mariadb:
+    private static bool MySql(string url, DbConnectionStringBuilder b, List<string> notes)
+    {
+        var scheme = url.StartsWith("jdbc:mariadb://", StringComparison.OrdinalIgnoreCase) ? "jdbc:mariadb://" : "jdbc:mysql://";
+        if (!url.StartsWith(scheme, StringComparison.OrdinalIgnoreCase)) return false;
+        var rest = url[scheme.Length..];
+        var query = "";
+        if (rest.IndexOf('?', StringComparison.Ordinal) is var q and >= 0)
+        {
+            query = rest[(q + 1)..];
+            rest = rest[..q];
+        }
+        var slash = rest.IndexOf('/', StringComparison.Ordinal);
+        var host = slash >= 0 ? rest[..slash] : rest;
+        if (slash >= 0 && rest[(slash + 1)..] is { Length: > 0 } database) b["Database"] = Uri.UnescapeDataString(database);
+        if (host.Length == 0) return false;
+        if (host.Contains(',', StringComparison.Ordinal))
+        {
+            // MySqlConnector takes a list of servers but one port for all of them
+            b["Server"] = string.Join(",", host.Split(',').Select(h => h.Split(':')[0]));
+            notes.Add("The URL lists several hosts; MySqlConnector uses one port for all of them, so check Port.");
+        }
+        else if (host.LastIndexOf(':') is var colon and > 0)
+        {
+            b["Server"] = host[..colon];
+            b["Port"] = host[(colon + 1)..];
+        }
+        else b["Server"] = host;
+
+        foreach (var (key, value) in query.Split('&', StringSplitOptions.RemoveEmptyEntries).Select(Pair))
+        {
+            switch (key.ToLowerInvariant())
+            {
+                case "user": b["User ID"] = Uri.UnescapeDataString(value); break;
+                case var secret when IsSecret(secret): notes.Add(SecretNote(key)); break;
+                case "usessl" or "requiressl": b["SslMode"] = value.Equals("true", StringComparison.OrdinalIgnoreCase) ? "Required" : "None"; break;
+                case "sslmode": b["SslMode"] = value.Replace("_", "", StringComparison.Ordinal); break;
+                // JDBC counts milliseconds, MySqlConnector seconds
+                case "connecttimeout" when int.TryParse(value, out var ms): b["Connection Timeout"] = Math.Max(1, ms / 1000).ToString(System.Globalization.CultureInfo.InvariantCulture); break;
+                case "characterencoding" or "useunicode" or "servertimezone" or "allowpublickeyretrieval": break;
                 default: notes.Add($"The JDBC property '{key}={value}' has no direct equivalent and was left out."); break;
             }
         }

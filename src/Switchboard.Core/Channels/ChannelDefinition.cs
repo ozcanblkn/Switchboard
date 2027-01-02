@@ -287,7 +287,8 @@ public sealed record ScriptSource : SourceDefinition
     public int PollSeconds { get; init; } = 10;
 }
 
-public enum DatabaseDriver { SqlServer, Postgres, Sqlite }
+/// <summary><c>mySql</c> also serves MariaDB.</summary>
+public enum DatabaseDriver { SqlServer, Postgres, Sqlite, MySql }
 
 /// <summary>Polls a query. Each row becomes a message: the value of <see cref="MessageColumn"/>, or the whole row as a
 /// JSON object. After a row has been accepted, <see cref="AfterRead"/> runs with the row's columns as <c>@name</c>

@@ -181,16 +181,17 @@ A reference without `.toString()` is an XML list in Mirth, not a string, so it i
 
 ### Databases
 
-JDBC URLs become ADO.NET connection strings for the three drivers Switchboard ships with:
+JDBC URLs become ADO.NET connection strings for the drivers Switchboard ships with:
 
 | JDBC | Connection string |
 |---|---|
 | `jdbc:sqlserver://host:1433;databaseName=Lab` | `Server=host,1433;Database=Lab` |
 | `jdbc:jtds:sqlserver://host:1433/Lab` | `Database=Lab;Server=host,1433` |
 | `jdbc:postgresql://host:5432/interface?ssl=true` | `Database=interface;Host=host;Port=5432;SSL Mode=Require` |
+| `jdbc:mysql://host:3306/lab?useSSL=true` (or `jdbc:mariadb:`) | `Database=lab;Server=host;Port=3306;SslMode=Required` |
 | `jdbc:sqlite:/data/north.db` | `Data Source=/data/north.db` |
 
-The user name is added. Known URL properties (encryption, application name, timeouts, schema) are translated and unknown ones are listed. The .NET SQL Server client encrypts by default, so a SQL Server connection without an encryption setting gets a reminder to add `TrustServerCertificate=true` or a trusted certificate. Other databases (Oracle, MySQL and the rest) are reported as unsupported.
+The user name is added. Known URL properties (encryption, application name, timeouts, schema) are translated and unknown ones are listed. The .NET SQL Server client encrypts by default, so a SQL Server connection without an encryption setting gets a reminder to add `TrustServerCertificate=true` or a trusted certificate. MySQL's `connectTimeout` is in milliseconds and becomes seconds; `characterEncoding`, `useUnicode`, `serverTimezone` and `allowPublicKeyRetrieval` are dropped because MySqlConnector does not need them. Other databases (Oracle, DB2 and the rest) are reported as unsupported.
 
 ### Server settings
 

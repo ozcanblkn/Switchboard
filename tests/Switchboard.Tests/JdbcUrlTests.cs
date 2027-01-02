@@ -80,9 +80,24 @@ public sealed class JdbcUrlTests
         Assert.Equal("Data Source=/data/north.db", r.ConnectionString);
     }
 
+    [Fact]
+    public void Mysql_and_mariadb_urls_become_mysqlconnector_connection_strings()
+    {
+        var r = JdbcUrl.Convert("com.mysql.cj.jdbc.Driver", "jdbc:mysql://mysql.north.example:3307/lab?useSSL=true&connectTimeout=5000&serverTimezone=UTC", "reader", "${env:MY}");
+
+        Assert.Equal(DatabaseDriver.MySql, r.Driver);
+        Assert.Equal("Database=lab;Server=mysql.north.example;Port=3307;SslMode=Required;Connection Timeout=5;User ID=reader;Password=${env:MY}", r.ConnectionString);
+        Assert.Empty(r.Notes);
+
+        var maria = JdbcUrl.Convert("org.mariadb.jdbc.Driver", "jdbc:mariadb://db/north?password=hunter2", null, null);
+        Assert.Equal(DatabaseDriver.MySql, maria.Driver);
+        Assert.Equal("Database=north;Server=db", maria.ConnectionString);
+        Assert.Contains(maria.Notes, n => n.Contains("not copied", StringComparison.Ordinal));
+    }
+
     [Theory]
-    [InlineData("com.mysql.cj.jdbc.Driver", "jdbc:mysql://db/north", "mysql")]
     [InlineData("oracle.jdbc.driver.OracleDriver", "jdbc:oracle:thin:@dwh:1521:DWH", "oracle")]
+    [InlineData("com.ibm.db2.jcc.DB2Driver", "jdbc:db2://dwh:50000/DWH", "db2")]
     public void Other_databases_are_reported_as_unsupported(string driver, string url, string name)
     {
         var r = JdbcUrl.Convert(driver, url, "u", "p");
