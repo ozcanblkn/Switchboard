@@ -1,7 +1,7 @@
 {
   "id": "lab-results",
   "name": "Lab results",
-  "description": "Receives ORU^R01 from the lab system, flags critical values against a LOINC table, publishes results as JSON and raises an alert for criticals.",
+  "description": "Receives ORU^R01 from the lab system, flags critical values against a LOINC table, publishes results as JSON and as a FHIR R4 Bundle (Patient, Observations, DiagnosticReport), and raises an alert for criticals.",
   "tags": [
     "lab",
     "production"
@@ -38,6 +38,20 @@
         {
           "type": "script",
           "code": "var obs = [];\nfor (var i = 1; i <= msg.count('OBX'); i++) obs.push({ loinc: msg.get('OBX[' + i + ']-3.1'), name: msg.get('OBX[' + i + ']-3.2'), value: parseFloat(msg.get('OBX[' + i + ']-5')), unit: msg.get('OBX[' + i + ']-6'), range: msg.get('OBX[' + i + ']-7'), flag: msg.get('OBX[' + i + ']-8') });\ntmp = { mrn: msg.get('PID-3.1'), order: msg.get('OBR-2'), collected: hl7.toIso(msg.get('OBR-7')), observations: obs };"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "fhir-bundle",
+      "directory": "out/fhir/bundles",
+      "fileName": "ORU-${MSH-10}.json",
+      "outboundDataType": "json",
+      "transformer": [
+        {
+          "type": "script",
+          "name": "ORU to FHIR transaction Bundle",
+          "code": "tmp = fhirOruBundle(msg);"
         }
       ]
     },

@@ -1,11 +1,23 @@
 {
   "id": "fhir-patients",
   "name": "FHIR patient index",
-  "description": "Turns admissions into FHIR R4 Patient resources. Writes them to disk; enable the fhir-server destination and set FHIR_BASE_URL to upsert them into a FHIR server.",
-  "tags": ["fhir"],
+  "description": "Turns admissions into FHIR R4: a Patient file per MRN, and a transaction Bundle (Patient and Encounter) per message. To post the Bundles to a FHIR server, enable the fhir-server destination and point its url at the server base.",
+  "tags": [
+    "fhir"
+  ],
   "dataType": "hl7v2",
-  "source": { "type": "channel" },
-  "filter": { "rules": [{ "name": "Has an MRN", "field": "PID-3.1", "op": "exists" }] },
+  "source": {
+    "type": "channel"
+  },
+  "filter": {
+    "rules": [
+      {
+        "name": "Has an MRN",
+        "field": "PID-3.1",
+        "op": "exists"
+      }
+    ]
+  },
   "destinations": [
     {
       "type": "file",
@@ -13,19 +25,49 @@
       "directory": "out/fhir",
       "fileName": "Patient-${PID-3.1}.json",
       "outboundDataType": "json",
-      "transformer": [{ "type": "script", "name": "HL7 PID to FHIR Patient", "code": "tmp = fhirPatient(msg);" }]
+      "transformer": [
+        {
+          "type": "script",
+          "name": "HL7 PID to FHIR Patient",
+          "code": "tmp = fhirPatient(msg);"
+        }
+      ]
+    },
+    {
+      "type": "file",
+      "name": "fhir-bundle",
+      "directory": "out/fhir/bundles",
+      "fileName": "ADT-${MSH-10}.json",
+      "outboundDataType": "json",
+      "transformer": [
+        {
+          "type": "script",
+          "name": "ADT to FHIR transaction Bundle",
+          "code": "tmp = fhirAdtBundle(msg);"
+        }
+      ]
     },
     {
       "type": "http",
       "name": "fhir-server",
       "enabled": false,
-      "method": "PUT",
-      "url": "http://localhost:8091/fhir/Patient?identifier=${PID-3.1}",
+      "method": "POST",
+      "url": "http://localhost:8091/fhir",
       "contentType": "application/fhir+json",
-      "headers": { "Authorization": "Bearer ${env:FHIR_TOKEN}" },
+      "headers": {
+        "Authorization": "Bearer ${env:FHIR_TOKEN}"
+      },
       "outboundDataType": "json",
-      "transformer": [{ "type": "script", "code": "tmp = fhirPatient(msg);" }],
-      "queue": { "mode": "onFailure", "retryIntervalSeconds": 30 }
+      "transformer": [
+        {
+          "type": "script",
+          "code": "tmp = fhirAdtBundle(msg);"
+        }
+      ],
+      "queue": {
+        "mode": "onFailure",
+        "retryIntervalSeconds": 30
+      }
     }
   ]
 }
