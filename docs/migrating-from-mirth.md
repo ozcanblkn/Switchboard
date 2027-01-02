@@ -86,7 +86,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 
 | Mirth | Switchboard |
 |---|---|
-| TCP Listener, MLLP mode | `mllp`: host, port, encoding, connection limit, idle timeout |
+| TCP Listener | `mllp`: host, port, encoding, connection limit, idle timeout. MLLP stays MLLP; frame mode (`Basic`) and MLLP with other frame bytes become `framing: custom` with `startBytes` and `endBytes`, and frame mode without end bytes becomes `framing: raw`. Client mode becomes `mode: client` with the remote address and port and the reconnect interval |
 | HTTP Listener | `http`: the context path becomes `path` (served at `/in/{path}` on Switchboard's port), response content type, status code and headers; Basic authentication credentials become `username` and `password` (password to an environment variable); other authentication schemes are flagged |
 | Web Service Listener | `soap` at `/in/{service name}`, reading Mirth's default service (`acceptMessage`, message in `arg0`, Mirth's namespace) so existing clients only change the address; users become `username` and `password`; a custom service class is flagged. See [web-services.md](web-services.md) |
 | File Reader, local | `file`: directory, filter, poll interval, minimum file age, move-to directory, error directory, batch splitting, encoding |
@@ -103,7 +103,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 
 | Mirth | Switchboard |
 |---|---|
-| TCP Sender, MLLP mode | `mllp`: host, port, keep connection open, ignore response (as `requireAck: false`), response timeout, encoding |
+| TCP Sender | `mllp`: host, port, keep connection open, ignore response (as `requireAck: false`), response timeout, encoding, framing as for the listener, and `validateControlId` when the destination validated responses with the HL7 "validate message control id" setting |
 | HTTP Sender | `http`: URL, method, headers, query parameters (a parameter with several values keeps the first, with a warning), content type, binary data type as `binary`, Basic or Digest authentication (the password moves to an environment variable), proxy address and port as `proxy`, socket timeout. Multipart requests and parameters or headers taken from a map variable are flagged |
 | Web Service Sender | `soap`: envelope as `body` (`${message.encodedData}` becomes `${messageXml}` inside CDATA or in an XML channel, `${message}` elsewhere), location URI (or the WSDL URL without `?wsdl`), SOAP version from the envelope, SOAPAction, headers, Basic authentication, socket timeout; MTOM attachments are flagged |
 | File Writer, local | `file`: directory, file name pattern, append, encoding |
@@ -211,7 +211,6 @@ Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access k
 | Mirth | What to do |
 |---|---|
 | JMS, WebDAV and other connectors | A channel with such a source is not converted; such a destination is left out. See the gaps listed in the README. |
-| TCP in raw or frame mode, TCP listener in client mode | Not converted; Switchboard speaks MLLP and accepts connections. |
 | File Reader and Writer over WebDAV | Not converted. |
 | FTP initial commands, S3 temporary credentials and custom headers | Flagged; Switchboard sends no initial commands and signs with static keys. |
 | Database Reader or Writer in JavaScript mode | Not converted: scripts have no database access. Rewrite as a query or a parameterised statement. |

@@ -1,4 +1,4 @@
-# File transfer, HTTP, DICOM and document connectors
+# File transfer, TCP, HTTP, DICOM and document connectors
 
 Switchboard reads and writes files in four places: local or shared folders (`file`), SSH servers (`sftp`), FTP and FTPS servers (`ftp`) and Amazon S3 or S3-compatible object stores (`s3`). All four behave the same way, so a channel can move between them by changing the connection block.
 
@@ -146,6 +146,39 @@ PDF output is plain text laid out on pages: each line of the content (each HL7 s
 
 HTML output wraps the message, or a text template, in a `<pre>` block of a small page. With `htmlTemplate` the template is the page: every placeholder value, `${message}` included, is HTML-escaped, so message content cannot add markup or scripts. A template that holds a whole document (`<html>...`) is written as it is; anything else goes inside the page's body. PDF and text output turn an HTML template into text: paragraphs, headings and rows become lines, table cells are separated by tabs, list items get a dash, `<pre>` keeps its spacing, and styling, images and borders are dropped.
 
+## MLLP and other TCP framings
+
+The `mllp` source and destination speak MLLP by default. The same connectors handle the other ways systems put messages on a TCP connection, client-mode listeners and TLS.
+
+```jsonc
+// a lab analyser that frames messages with STX and ETX and connects to us over mutual TLS
+"source": { "type": "mllp", "port": 7100, "framing": "custom", "startBytes": "02", "endBytes": "03",
+  "tls": { "certificatePath": "/etc/switchboard/north-hub.pfx", "certificatePassword": "${env:HUB_PFX_PASSWORD}",
+           "requireClientCertificate": true, "trustedFingerprints": ["3F:A1:..."] } }
+
+// pull messages from a system that listens and expects us to connect
+"source": { "type": "mllp", "mode": "client", "host": "ris.north.example", "port": 5200, "reconnectSeconds": 10 }
+
+// send over TLS, pinning a self-signed certificate, and refuse ACKs for another message
+{ "type": "mllp", "name": "emr", "host": "emr.north.example", "port": 6671, "validateControlId": true,
+  "tls": { "trustedFingerprints": ["9C:0D:..."] } }
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `framing` | `mllp` | `mllp` (VT ... FS CR), `custom` or `raw`. |
+| `startBytes`, `endBytes` | none | For `custom`: hex bytes such as `02` and `03`, or `1C 0D`. The start may be empty; `endBytes` of `0A` reads one message per line. |
+| `rawPauseMilliseconds` | 1000 | For `raw`: a message ends when the peer closes its side of the connection or sends nothing for this long. |
+| `mode` (source) | `server` | `client` connects to `host`:`port` and reads what the other side sends, answering on the same connection; it reconnects after `reconnectSeconds`. A client-mode source does not take its port on this server, so it never clashes with a listener. |
+| `validateControlId` (destination) | `false` | With `requireAck`, the ACK's MSA-2 must equal the message's MSH-10. A mismatch closes the connection and the message is retried, so an ACK left over from an earlier message is never taken for this one. |
+| `tls.certificatePath`, `tls.certificatePassword` | none | A PKCS#12 file. A listener must have one to use TLS; a sender or client-mode source presents it when the server asks for a client certificate. |
+| `tls.requireClientCertificate` (listener) | `false` | Mutual TLS: the client must present a certificate that chains to a trusted root or is listed in `trustedFingerprints`. The subject of the client's certificate goes into the sourceMap as `clientCertificate`. |
+| `tls.trustedFingerprints` | none | SHA-256 hashes of peer certificates to accept without a trusted issuer: self-signed servers for a sender, client certificates for a listener. |
+| `tls.serverName` (sender) | the host | The name the server's certificate must carry. |
+| `tls.trustAnyCertificate` (sender) | `false` | Skips the server check. Test systems only. |
+
+A failed handshake, an untrusted server certificate or a missing client certificate file is retried from the queue like a refused connection. With `custom` or `raw` framing the sender still reads the answer as an HL7 ACK when `requireAck` is on; set `requireAck: false` for receivers that answer with something else or not at all. Reads are never cancelled part-way: a connection idle past `idleTimeoutSeconds` is closed, and a raw-mode pause leaves the read pending for the next message, so TLS streams stay consistent.
+
 ## HTTP sender
 
 An `http` destination sends the outbound message as the request body (nothing for `GET` and `DELETE`). A 2xx answer is a delivery and its body is stored as the response; 408, 429, 5xx and network errors are retried from the queue, and other 4xx answers fail the message, since sending the same request again would get the same answer.
@@ -174,6 +207,6 @@ Multipart form uploads are not built for you; put the multipart body together in
 
 ## From Mirth Connect
 
-The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes, the HTTP Sender, the DICOM Listener and Sender, and the Document Writer; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
+The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes, the TCP Listener and Sender in every transmission mode, the HTTP Sender, the DICOM Listener and Sender, and the Document Writer; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
 
 The SOAP web service source and destination, and the HTTP source's response settings, are described in [web-services.md](web-services.md).

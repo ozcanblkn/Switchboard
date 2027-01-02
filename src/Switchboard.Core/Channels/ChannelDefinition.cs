@@ -215,6 +215,7 @@ public enum ResponseMode
 
 public sealed record MllpSource : SourceDefinition
 {
+    /// <summary>The address to listen on; in client mode, the host to connect to.</summary>
     public string Host { get; init; } = "0.0.0.0";
     public required int Port { get; init; }
     public string Encoding { get; init; } = "utf-8";
@@ -222,6 +223,56 @@ public sealed record MllpSource : SourceDefinition
     public int MaxConnections { get; init; } = 100;
     /// <summary>Close a connection that has been idle this long; 0 keeps it open.</summary>
     public int IdleTimeoutSeconds { get; init; } = 0;
+
+    /// <summary>How messages are delimited on the connection; MLLP unless the sender uses something else.</summary>
+    public TcpFraming Framing { get; init; } = TcpFraming.Mllp;
+    /// <summary>For <c>custom</c> framing: hex bytes before and after each message, such as <c>02</c> and <c>03</c>.
+    /// The start may be empty for protocols that only mark the end, such as <c>0A</c> for one message per line.</summary>
+    public string? StartBytes { get; init; }
+    public string? EndBytes { get; init; }
+    /// <summary>For <c>raw</c> framing: a message ends when the sender closes the connection or pauses this long.</summary>
+    public int RawPauseMilliseconds { get; init; } = 1000;
+
+    /// <summary><c>server</c> listens on <see cref="Host"/>:<see cref="Port"/>; <c>client</c> connects out to it and
+    /// reads the messages the remote side sends, reconnecting after <see cref="ReconnectSeconds"/>.</summary>
+    public TcpMode Mode { get; init; } = TcpMode.Server;
+    public int ReconnectSeconds { get; init; } = 10;
+
+    public TcpTls? Tls { get; init; }
+}
+
+public enum TcpFraming
+{
+    /// <summary>&lt;VT&gt; message &lt;FS&gt;&lt;CR&gt;.</summary>
+    Mllp,
+    /// <summary>The bytes in <c>startBytes</c> and <c>endBytes</c>.</summary>
+    Custom,
+    /// <summary>No frame: everything until the peer closes the connection or pauses.</summary>
+    Raw,
+}
+
+public enum TcpMode { Server, Client }
+
+/// <summary>
+/// TLS on a TCP connection. A listener presents <see cref="CertificatePath"/> and, with
+/// <see cref="RequireClientCertificate"/>, accepts only clients whose certificate is trusted or pinned in
+/// <see cref="TrustedFingerprints"/>. A sender (or a client-mode source) checks the server against the operating
+/// system's trust store or the pinned fingerprints, and presents <see cref="CertificatePath"/> when the server asks
+/// for a client certificate.
+/// </summary>
+public sealed record TcpTls
+{
+    /// <summary>A PKCS#12 (.pfx) file with the private key.</summary>
+    public string? CertificatePath { get; init; }
+    /// <summary>Usually <c>${env:NAME}</c>.</summary>
+    public string? CertificatePassword { get; init; }
+    public bool RequireClientCertificate { get; init; }
+    /// <summary>SHA-256 hashes of peer certificates to accept even when they do not chain to a trusted root.</summary>
+    public IReadOnlyList<string> TrustedFingerprints { get; init; } = [];
+    /// <summary>The name the server certificate must carry; the host by default.</summary>
+    public string? ServerName { get; init; }
+    /// <summary>Accept any server certificate. Test systems only.</summary>
+    public bool TrustAnyCertificate { get; init; }
 }
 
 /// <summary>A source served by the web host under <c>/in/{path}</c>: the HTTP and SOAP listeners. Both checks are
@@ -488,6 +539,19 @@ public sealed record MllpDestination : DestinationDefinition
     /// <summary>Wait for an ACK and treat AE/AR as failures.</summary>
     public bool RequireAck { get; init; } = true;
     public bool KeepConnectionOpen { get; init; } = true;
+
+    /// <summary>With <see cref="RequireAck"/>: the ACK's MSA-2 must equal the message's control id (MSH-10), so a
+    /// late ACK for an earlier message is never taken for this one.</summary>
+    public bool ValidateControlId { get; init; }
+
+    /// <summary>See <see cref="MllpSource.Framing"/>. With <c>raw</c>, a response ends when the receiver closes the
+    /// connection or pauses for <see cref="RawPauseMilliseconds"/>.</summary>
+    public TcpFraming Framing { get; init; } = TcpFraming.Mllp;
+    public string? StartBytes { get; init; }
+    public string? EndBytes { get; init; }
+    public int RawPauseMilliseconds { get; init; } = 1000;
+
+    public TcpTls? Tls { get; init; }
 }
 
 public sealed record HttpDestination : DestinationDefinition

@@ -42,7 +42,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
 
     public string DescribeSource(SourceDefinition source) => source switch
     {
-        MllpSource s => $"MLLP {s.Host}:{s.Port}",
+        MllpSource s => $"{MllpSourceConnector.Protocol(s.Framing, s.Tls)} {(s.Mode == TcpMode.Client ? "client to " : "")}{s.Host}:{s.Port}",
         WebSource s => HttpSourceConnector.Describe(s),
         FileSource s => $"File {s.Directory.TrimEnd('/', '\\')}/{s.Pattern}",
         ScriptSource s => $"JavaScript every {s.PollSeconds} s",
@@ -57,7 +57,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
 
     public static string DescribeDestination(DestinationDefinition destination) => destination switch
     {
-        MllpDestination d => $"MLLP {d.Host}:{d.Port}",
+        MllpDestination d => $"{MllpSourceConnector.Protocol(d.Framing, d.Tls)} {d.Host}:{d.Port}",
         // shown to every console user, viewers included: a password in the URL must not leak through the status
         HttpDestination d => $"HTTP {d.Method} {SecretRedactor.RedactUrl(d.Url)}",
         SoapDestination d => $"SOAP {SecretRedactor.RedactUrl(d.Url)}",

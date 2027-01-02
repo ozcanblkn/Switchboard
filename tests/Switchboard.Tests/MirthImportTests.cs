@@ -830,13 +830,44 @@ public sealed class MirthImportTests
     }
 
     [Fact]
-    public void Tcp_listener_without_mllp_cannot_be_converted()
+    public void Tcp_frame_mode_becomes_custom_or_raw_framing_and_client_mode_is_kept()
     {
-        var properties = Listener().Replace("<pluginPointName>MLLP</pluginPointName>", "<pluginPointName>Basic</pluginPointName>", StringComparison.Ordinal);
-        var channel = One(Channel("Raw TCP", "TCP Listener", properties, ScriptDestination("Out")));
+        var raw = Listener().Replace("<pluginPointName>MLLP</pluginPointName>", "<pluginPointName>Basic</pluginPointName>", StringComparison.Ordinal);
+        var rawSource = Assert.IsType<MllpSource>(One(Channel("Raw TCP", "TCP Listener", raw, ScriptDestination("Out"))).Definition!.Source);
+        Assert.Equal(TcpFraming.Raw, rawSource.Framing);
 
-        Assert.Null(channel.Definition);
-        Finding(channel, FindingLevel.Manual, "source (TCP Listener)", "Basic transmission mode");
+        var framed = Listener().Replace("<pluginPointName>MLLP</pluginPointName>", "<pluginPointName>Basic</pluginPointName><startOfMessageBytes>02</startOfMessageBytes><endOfMessageBytes>03</endOfMessageBytes>", StringComparison.Ordinal);
+        var framedSource = Assert.IsType<MllpSource>(One(Channel("Framed", "TCP Listener", framed, ScriptDestination("Out"))).Definition!.Source);
+        Assert.Equal((TcpFraming.Custom, "02", "03"), (framedSource.Framing, framedSource.StartBytes, framedSource.EndBytes));
+
+        var odd = Listener().Replace("<pluginPointName>MLLP</pluginPointName>", "<pluginPointName>MLLP</pluginPointName><startOfMessageBytes>0B</startOfMessageBytes><endOfMessageBytes>1C</endOfMessageBytes>", StringComparison.Ordinal);
+        Assert.Equal(TcpFraming.Custom, Assert.IsType<MllpSource>(One(Channel("Odd", "TCP Listener", odd, ScriptDestination("Out"))).Definition!.Source).Framing);
+
+        var client = Listener() + "<serverMode>false</serverMode><remoteAddress>hub.north.example</remoteAddress><remotePort>7100</remotePort><reconnectInterval>5000</reconnectInterval>";
+        var channel = One(Channel("Pull", "TCP Listener", client, ScriptDestination("Out")));
+        var clientSource = Assert.IsType<MllpSource>(channel.Definition!.Source);
+        Assert.Equal((TcpMode.Client, "hub.north.example", 7100, 5), (clientSource.Mode, clientSource.Host, clientSource.Port, clientSource.ReconnectSeconds));
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Fact]
+    public void Tcp_sender_keeps_its_framing_and_the_control_id_check()
+    {
+        const string destination = """
+            <connector>
+              <metaDataId>1</metaDataId><name>EMR</name>
+              <properties>
+                <destinationConnectorProperties><queueEnabled>false</queueEnabled><validateResponse>true</validateResponse></destinationConnectorProperties>
+                <transmissionModeProperties><pluginPointName>Basic</pluginPointName><startOfMessageBytes>02</startOfMessageBytes><endOfMessageBytes>03</endOfMessageBytes></transmissionModeProperties>
+                <remoteAddress>emr.north.example</remoteAddress><remotePort>7200</remotePort>
+              </properties>
+              <responseTransformer><inboundProperties><responseValidationProperties><validateMessageControlId>true</validateMessageControlId></responseValidationProperties></inboundProperties></responseTransformer>
+              <transportName>TCP Sender</transportName>
+            </connector>
+            """;
+        var sender = Assert.IsType<MllpDestination>(One(Channel("Out", "Channel Reader", "", destination)).Definition!.Destinations.Single());
+
+        Assert.Equal((TcpFraming.Custom, "02", "03", true), (sender.Framing, sender.StartBytes, sender.EndBytes, sender.ValidateControlId));
     }
 
     [Fact]

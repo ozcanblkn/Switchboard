@@ -201,9 +201,17 @@ public static partial class ChannelValidator
             case MllpSource s:
                 if (s.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
                 // only two enabled channels can collide: a disabled copy of a listener can sit next to the original
-                if (c.Enabled && rest.FirstOrDefault(o => o.Enabled && ListenPort(o.Source) == s.Port) is { } portOwner)
+                if (s.Mode == TcpMode.Server && c.Enabled && rest.FirstOrDefault(o => o.Enabled && ListenPort(o.Source) == s.Port) is { } portOwner)
                     errors.Add($"source.port {s.Port} is already used by channel '{portOwner.Id}'.");
                 CheckEncoding(s.Encoding, "source.encoding", errors);
+                CheckTcp(s.Framing, s.StartBytes, s.EndBytes, s.RawPauseMilliseconds, s.Tls, "source", errors);
+                if (s.Mode == TcpMode.Client && (s.Host is "0.0.0.0" or "::" || string.IsNullOrWhiteSpace(s.Host)))
+                    errors.Add("source.host: in client mode, set the host to connect to.");
+                if (s.Mode == TcpMode.Client && s.ReconnectSeconds is < 1 or > 3600) errors.Add("source.reconnectSeconds must be between 1 and 3600.");
+                if (s.Mode == TcpMode.Server && s.Tls is { } listenerTls && string.IsNullOrWhiteSpace(listenerTls.CertificatePath))
+                    errors.Add("source.tls.certificatePath is required: a TLS listener presents a certificate.");
+                if (s.Mode == TcpMode.Server && s.Tls is { TrustAnyCertificate: true }) errors.Add("source.tls.trustAnyCertificate only applies to a client; a listener checks client certificates with requireClientCertificate.");
+                if (s.Mode == TcpMode.Client && s.Tls is { RequireClientCertificate: true }) errors.Add("source.tls.requireClientCertificate only applies to a listener.");
                 break;
             case DicomSource dicom:
                 if (dicom.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
@@ -324,6 +332,9 @@ public static partial class ChannelValidator
                     if (string.IsNullOrWhiteSpace(m.Host)) errors.Add($"{at}.host is required.");
                     if (m.Port is < 1 or > 65535) errors.Add($"{at}.port must be between 1 and 65535.");
                     CheckEncoding(m.Encoding, $"{at}.encoding", errors);
+                    CheckTcp(m.Framing, m.StartBytes, m.EndBytes, m.RawPauseMilliseconds, m.Tls, at, errors);
+                    if (m.Tls is { RequireClientCertificate: true }) errors.Add($"{at}.tls.requireClientCertificate only applies to a listener.");
+                    if (m.ValidateControlId && !m.RequireAck) errors.Add($"{at}.validateControlId needs requireAck: without an ACK there is nothing to check.");
                     break;
                 case HttpDestination h:
                     if (!Uri.TryCreate(h.Url.Replace("${", "x", StringComparison.Ordinal).Replace("}", "", StringComparison.Ordinal), UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))
@@ -545,7 +556,7 @@ public static partial class ChannelValidator
     /// <summary>The TCP port a source listens on itself (not through the web host), or null.</summary>
     private static int? ListenPort(SourceDefinition source) => source switch
     {
-        MllpSource m => m.Port,
+        MllpSource { Mode: TcpMode.Server } m => m.Port,
         DicomSource d => d.Port,
         _ => null,
     };
@@ -576,6 +587,42 @@ public static partial class ChannelValidator
             errors.Add($"{at}: certificateFingerprint and trustAnyCertificate only apply with explicit or implicit TLS.");
         if (c.CertificateFingerprint is { } fp && Connectors.Ftp.Normalise(fp).Length != 64)
             errors.Add($"{at}.certificateFingerprint must be a SHA-256 hash: 64 hex digits, colons allowed.");
+    }
+
+    private static void CheckTcp(TcpFraming framing, string? startBytes, string? endBytes, int pauseMilliseconds, TcpTls? tls, string at, List<string> errors)
+    {
+        if (framing == TcpFraming.Custom)
+        {
+            byte[] start = [], end = [];
+            try
+            {
+                start = Connectors.TcpFrame.ParseHex(startBytes);
+            }
+            catch (FormatException)
+            {
+                errors.Add($"{at}.startBytes '{startBytes}' is not hex, e.g. 0B or 1C 0D.");
+            }
+            try
+            {
+                end = Connectors.TcpFrame.ParseHex(endBytes);
+                if (end.Length == 0) errors.Add($"{at}.endBytes is required with custom framing: the bytes that end a message, e.g. 03 or 0A.");
+            }
+            catch (FormatException)
+            {
+                errors.Add($"{at}.endBytes '{endBytes}' is not hex, e.g. 03 or 1C 0D.");
+            }
+            if (start.Length > 16 || end.Length > 16) errors.Add($"{at}: start and end bytes are limited to 16 bytes each.");
+        }
+        else if (startBytes is { Length: > 0 } || endBytes is { Length: > 0 })
+        {
+            errors.Add($"{at}: startBytes and endBytes only apply with custom framing.");
+        }
+        if (framing == TcpFraming.Raw && pauseMilliseconds is < 10 or > 60_000) errors.Add($"{at}.rawPauseMilliseconds must be between 10 and 60000.");
+        if (tls is null) return;
+        foreach (var (fp, i) in tls.TrustedFingerprints.Select((f, i) => (f, i)))
+            if (Connectors.Ftp.Normalise(fp).Length != 64) errors.Add($"{at}.tls.trustedFingerprints[{i}] must be a SHA-256 hash: 64 hex digits, colons allowed.");
+        if (tls.CertificatePassword is { Length: > 0 } && string.IsNullOrWhiteSpace(tls.CertificatePath))
+            errors.Add($"{at}.tls.certificatePassword is set but certificatePath is not.");
     }
 
     private static void CheckHttpDestination(HttpDestination d, string at, List<string> errors)

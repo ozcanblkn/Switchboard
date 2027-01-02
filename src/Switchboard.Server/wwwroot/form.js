@@ -5,6 +5,13 @@ import { h, fill } from './dom.js';
 
 const ENCODINGS = ['utf-8', 'iso-8859-1', 'iso-8859-9', 'windows-1252', 'windows-1254', 'us-ascii'];
 const DRIVERS = [['sqlServer', 'SQL Server'], ['postgres', 'PostgreSQL'], ['mySql', 'MySQL or MariaDB'], ['sqlite', 'SQLite']];
+const FRAMINGS = [['mllp', 'MLLP'], ['custom', 'Custom start and end bytes'], ['raw', 'None (until the peer closes or pauses)']];
+const framingFields = [
+  { key: 'framing', label: 'Framing', kind: 'select', options: FRAMINGS, placeholder: 'MLLP' },
+  { key: 'startBytes', label: 'Start bytes (hex)', placeholder: '02', hint: 'Custom framing. May be empty.' },
+  { key: 'endBytes', label: 'End bytes (hex)', placeholder: '03', hint: 'Custom framing, e.g. 03 or 0A for one message per line.' },
+  { key: 'rawPauseMilliseconds', label: 'A pause that ends a message (ms)', kind: 'number', placeholder: '1000', hint: 'No framing only.' },
+];
 const DATA_TYPES = [['hl7v2', 'HL7 v2'], ['json', 'JSON'], ['xml', 'XML'], ['raw', 'Raw text'], ['delimited', 'Delimited (CSV)'], ['x12', 'X12 (EDI)'], ['dicom', 'DICOM']];
 
 // an example path per data type, for placeholders and notes
@@ -71,6 +78,14 @@ export const SOURCES = {
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
       { key: 'maxConnections', label: 'Max connections', kind: 'number', placeholder: '100' },
       { key: 'idleTimeoutSeconds', label: 'Close idle connections after (s)', kind: 'number', placeholder: 'never' },
+      ...framingFields,
+      { key: 'mode', label: 'Connection', kind: 'select', options: [['server', 'Listen for senders'], ['client', 'Connect to the sender']], placeholder: 'Listen for senders',
+        hint: 'To connect out, set the host and port of the remote side.' },
+      { key: 'reconnectSeconds', label: 'Reconnect after (s)', kind: 'number', placeholder: '10', hint: 'Client mode.' },
+      { key: 'tls.certificatePath', label: 'TLS certificate (.pfx)', hint: 'Turns on TLS. Required to listen with TLS; optional in client mode.' },
+      { key: 'tls.certificatePassword', label: 'Certificate password', kind: 'secret', hint: 'Use ${env:NAME}.' },
+      { key: 'tls.requireClientCertificate', label: 'Require a client certificate (mutual TLS)', kind: 'bool' },
+      { key: 'tls.trustedFingerprints', label: 'Trusted certificate fingerprints (SHA-256)', kind: 'list', placeholder: 'trusted issuers only', hint: 'Peer certificates to accept without a trusted issuer, comma-separated.' },
     ],
   },
   http: {
@@ -196,7 +211,14 @@ export const DESTINATIONS = {
       { key: 'port', label: 'Port', kind: 'number', required: true },
       { key: 'requireAck', label: 'Wait for an ACK', kind: 'bool', default: true },
       { key: 'keepConnectionOpen', label: 'Keep the connection open', kind: 'bool', default: true },
+      { key: 'validateControlId', label: 'Refuse an ACK for another control id (MSA-2)', kind: 'bool' },
       { key: 'encoding', label: 'Encoding', kind: 'select', options: ENCODINGS, placeholder: 'utf-8' },
+      ...framingFields,
+      { key: 'tls.trustedFingerprints', label: 'TLS: trusted server fingerprints (SHA-256)', kind: 'list', placeholder: 'trusted issuers only', hint: 'Filling in any TLS field turns TLS on.' },
+      { key: 'tls.serverName', label: 'TLS: server name', placeholder: 'the host' },
+      { key: 'tls.certificatePath', label: 'TLS: client certificate (.pfx)', hint: 'For receivers that require mutual TLS.' },
+      { key: 'tls.certificatePassword', label: 'TLS: certificate password', kind: 'secret' },
+      { key: 'tls.trustAnyCertificate', label: 'TLS: trust any server certificate (test systems only)', kind: 'bool' },
     ],
   },
   http: {
@@ -363,10 +385,13 @@ const get = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefin
 
 function set(obj, path, value) {
   const keys = path.split('.');
-  let o = obj;
-  for (const k of keys.slice(0, -1)) o = o[k] ??= {};
+  const chain = [obj];
+  for (const k of keys.slice(0, -1)) chain.push(chain.at(-1)[k] ??= {});
   const last = keys.at(-1);
-  if (value === undefined || value === '') delete o[last]; else o[last] = value;
+  if (value !== undefined && value !== '') { chain.at(-1)[last] = value; return; }
+  delete chain.at(-1)[last];
+  // a nested block left empty (tls with every field cleared) would otherwise still switch the feature on
+  for (let i = keys.length - 1; i > 0 && Object.keys(chain[i]).length === 0; i--) delete chain[i - 1][keys[i - 1]];
 }
 
 const clone = (o) => structuredClone(o);

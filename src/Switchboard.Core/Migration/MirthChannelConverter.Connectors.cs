@@ -40,18 +40,25 @@ internal sealed partial class MirthChannelConverter
 
     private MllpSource? TcpListener(XElement? props, string element)
     {
-        if (!IsMllp(props))
-        {
-            Manual(element, $"The listener uses the {ModeName(props)} transmission mode. Switchboard listens with MLLP only, so the channel was not converted.");
-            return null;
-        }
+        var (framing, start, end) = TcpFramingOf(props, element);
+        var listener = props?.Element("listenerConnectorProperties");
         if (Text(props, "serverMode") == "false")
         {
-            Manual(element, "The listener connects out to the sender (client mode). Switchboard only accepts connections, so the channel was not converted.");
-            return null;
+            var remote = Text(props, "remoteAddress") ?? "";
+            if (remote.Contains("${", StringComparison.Ordinal)) Warn(element, $"The remote address {remote} is a Mirth variable; replace it with the host name.");
+            return new MllpSource
+            {
+                Mode = TcpMode.Client,
+                Host = remote,
+                Port = Port(Text(props, "remotePort"), element),
+                ReconnectSeconds = Seconds(props, "reconnectInterval") is > 0 and var reconnect ? reconnect : 10,
+                Encoding = Charset(props),
+                IdleTimeoutSeconds = Seconds(props, "receiveTimeout", 0) ?? 0,
+                Framing = framing,
+                StartBytes = start,
+                EndBytes = end,
+            };
         }
-        MllpFraming(props, element);
-        var listener = props?.Element("listenerConnectorProperties");
         var source = new MllpSource
         {
             Host = Text(listener, "host") is { Length: > 0 } host && !host.Contains("${", StringComparison.Ordinal) ? host : "0.0.0.0",
@@ -59,6 +66,9 @@ internal sealed partial class MirthChannelConverter
             Encoding = Charset(props),
             MaxConnections = Int(props, "maxConnections") is > 0 and var max ? max : 100,
             IdleTimeoutSeconds = Seconds(props, "receiveTimeout", 0) ?? 0,
+            Framing = framing,
+            StartBytes = start,
+            EndBytes = end,
         };
         if (Text(listener, "host")?.Contains("${", StringComparison.Ordinal) == true)
             Warn(element, $"The listener address {Text(listener, "host")} is a Mirth variable; Switchboard listens on 0.0.0.0.");
@@ -329,7 +339,7 @@ internal sealed partial class MirthChannelConverter
 
         DestinationDefinition? destination = transport switch
         {
-            "TCP Sender" => TcpSender(props, name, element),
+            "TCP Sender" => TcpSender(props, connector, name, element),
             "HTTP Sender" => HttpSender(props, name, element, suffix),
             "Web Service Sender" => WebServiceSender(props, name, element, suffix),
             "File Writer" => FileWriter(props, name, element, suffix),
@@ -343,8 +353,8 @@ internal sealed partial class MirthChannelConverter
         };
         if (destination is null)
         {
-            // the known connectors that can still be left out (raw TCP, WebDAV, an unsupported database) have said why
-            if (transport is not ("TCP Sender" or "File Writer" or "Database Writer" or "Channel Writer" or "DICOM Sender"))
+            // the known connectors that can still be left out (WebDAV, an unsupported database) have said why
+            if (transport is not ("File Writer" or "Database Writer" or "Channel Writer" or "DICOM Sender"))
                 Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, SOAP web service, file, SFTP, FTP, S3, database, e-mail, DICOM, document, channel and JavaScript.");
             return null;
         }
@@ -367,26 +377,31 @@ internal sealed partial class MirthChannelConverter
         };
     }
 
-    private MllpDestination? TcpSender(XElement? props, string name, string element)
+    private MllpDestination? TcpSender(XElement? props, XElement connector, string name, string element)
     {
-        if (!IsMllp(props))
-        {
-            Manual(element, $"The sender uses the {ModeName(props)} transmission mode. Switchboard sends with MLLP only; the destination was left out.");
-            return null;
-        }
-        MllpFraming(props, element);
+        var (framing, start, end) = TcpFramingOf(props, element);
         MessageTemplate(Text(props, "template"), element);
         var host = Text(props, "remoteAddress") ?? "";
         if (host.Contains("${", StringComparison.Ordinal)) Warn(element, $"The remote address {host} is a Mirth variable; replace it with the host name.");
+        var requireAck = !Bool(props, "ignoreResponse");
+        // Mirth checks MSA-2 only when the destination validates responses and the HL7 response settings ask for it
+        var validation = connector.Element("responseTransformer")?.Element("inboundProperties")?.Element("responseValidationProperties");
+        var validateControlId = requireAck && Bool(props?.Element("destinationConnectorProperties"), "validateResponse") && Bool(validation, "validateMessageControlId");
+        if (requireAck && framing != TcpFraming.Mllp && _dataType != DataType.Hl7v2)
+            Warn(element, "The sender waits for a response, which Switchboard checks as an HL7 ACK. Set requireAck to false if the receiver answers with something else.");
         return new MllpDestination
         {
             Name = name,
             Host = host,
             Port = Port(Text(props, "remotePort"), element),
             Encoding = Charset(props),
-            RequireAck = !Bool(props, "ignoreResponse"),
+            RequireAck = requireAck,
+            ValidateControlId = validateControlId,
             KeepConnectionOpen = Bool(props, "keepConnectionOpen"),
             TimeoutSeconds = Seconds(props, "responseTimeout") ?? 30,
+            Framing = framing,
+            StartBytes = start,
+            EndBytes = end,
         };
     }
 
@@ -834,15 +849,28 @@ internal sealed partial class MirthChannelConverter
     private static string ModeName(XElement? props) =>
         Text(props?.Element("transmissionModeProperties"), "pluginPointName") is { Length: > 0 } name ? name : "frame";
 
-    private void MllpFraming(XElement? props, string element)
+    /// <summary>MLLP with the standard bytes stays MLLP. Frame mode ("Basic"), or MLLP with other bytes, becomes custom
+    /// framing; frame mode without an end byte reads until the peer closes or pauses, which is raw framing.</summary>
+    private (TcpFraming Framing, string? Start, string? End) TcpFramingOf(XElement? props, string element)
     {
         var mode = props?.Element("transmissionModeProperties");
-        if (Bool(mode, "useMLLPv2"))
-            Warn(element, "Mirth used MLLP release 2 (commit acknowledgements). Switchboard uses standard MLLP framing.");
-        var start = Text(mode, "startOfMessageBytes");
-        var end = Text(mode, "endOfMessageBytes");
-        if ((start is not null && !start.Equals("0B", StringComparison.OrdinalIgnoreCase)) || (end is not null && !end.Equals("1C0D", StringComparison.OrdinalIgnoreCase)))
-            Warn(element, $"Mirth used non-standard frame bytes ({start} ... {end}). Switchboard uses 0B ... 1C0D.");
+        var start = Text(mode, "startOfMessageBytes")?.Trim() ?? "";
+        var end = Text(mode, "endOfMessageBytes")?.Trim() ?? "";
+        if (IsMllp(props))
+        {
+            if (Bool(mode, "useMLLPv2"))
+                Warn(element, "Mirth used MLLP release 2 (commit acknowledgements). Switchboard uses standard MLLP framing.");
+            var standard = (start.Length == 0 || start.Equals("0B", StringComparison.OrdinalIgnoreCase)) && (end.Length == 0 || end.Equals("1C0D", StringComparison.OrdinalIgnoreCase));
+            if (standard) return (TcpFraming.Mllp, null, null);
+            Info(element, $"Mirth used MLLP with the frame bytes {start} ... {end}; they are kept as custom framing.");
+            return (TcpFraming.Custom, start, end);
+        }
+        if (end.Length == 0)
+        {
+            Info(element, $"The {ModeName(props)} transmission mode has no end-of-message bytes, so a message ends when the peer closes the connection or pauses for rawPauseMilliseconds (1 s).");
+            return (TcpFraming.Raw, null, null);
+        }
+        return (TcpFraming.Custom, start.Length > 0 ? start : null, end);
     }
 
     private static string Shorten(string text)

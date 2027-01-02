@@ -1,5 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Switchboard.Channels;
@@ -7,24 +10,40 @@ using Switchboard.Hl7;
 
 namespace Switchboard.Connectors;
 
-/// <summary>MLLP listener. Each connection is served on its own task; messages on one connection are processed
-/// strictly in order, which is what senders expect when they wait for each ACK before the next message.</summary>
+/// <summary>TCP listener, MLLP by default. Each connection is served on its own task; messages on one connection are
+/// processed strictly in order, which is what senders expect when they wait for each ACK before the next message.
+/// In client mode it connects out to the remote host instead and reads what that side sends.</summary>
 public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : ISourceConnector
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
+    private readonly TcpFrame _frame = TcpFrame.Create(settings.Framing, settings.StartBytes, settings.EndBytes, settings.RawPauseMilliseconds);
     private TcpListener? _listener;
+    private X509Certificate2? _certificate;
     private CancellationTokenSource? _cts;
     private Task? _acceptLoop;
     private readonly HashSet<Task> _connections = [];
     private int _open;
 
-    public string Endpoint => $"MLLP {settings.Host}:{settings.Port}";
+    public string Endpoint => $"{Protocol(settings.Framing, settings.Tls)} {(settings.Mode == TcpMode.Client ? "client to " : "")}{settings.Host}:{settings.Port}";
 
     public int OpenConnections => Volatile.Read(ref _open);
+
+    internal static string Protocol(TcpFraming framing, TcpTls? tls) =>
+        (framing == TcpFraming.Mllp ? "MLLP" : "TCP") + (tls is null ? "" : "/TLS");
 
     public Task StartAsync(MessageHandler handler, CancellationToken ct)
     {
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (settings.Tls is { } tls)
+        {
+            _certificate = TcpSecurity.LoadCertificate(tls);
+            if (_certificate is null && settings.Mode == TcpMode.Server) throw new InvalidOperationException("A TLS listener needs tls.certificatePath.");
+        }
+        if (settings.Mode == TcpMode.Client)
+        {
+            _acceptLoop = ClientLoop(handler, _cts.Token);
+            return Task.CompletedTask;
+        }
         _listener = new TcpListener(IPAddress.Parse(settings.Host), settings.Port);
         _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         _listener.Start();
@@ -57,32 +76,83 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
         }
     }
 
+    /// <summary>Client mode: one connection to the remote side, opened again after it drops or fails.</summary>
+    private async Task ClientLoop(MessageHandler handler, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var client = new TcpClient { NoDelay = true };
+            try
+            {
+                await client.ConnectAsync(settings.Host, settings.Port, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is SocketException or IOException)
+            {
+                client.Dispose();
+                logger.LogWarning("{Endpoint}: could not connect: {Error}", Endpoint, ex.Message);
+                if (!await DelayAsync(ct).ConfigureAwait(false)) return;
+                continue;
+            }
+            catch (OperationCanceledException)
+            {
+                client.Dispose();
+                return;
+            }
+            await Serve(client, handler, ct).ConfigureAwait(false);
+            if (!await DelayAsync(ct).ConfigureAwait(false)) return;
+        }
+    }
+
+    private async Task<bool> DelayAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, settings.ReconnectSeconds)), ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
     private async Task Serve(TcpClient client, MessageHandler handler, CancellationToken ct)
     {
         Interlocked.Increment(ref _open);
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
-        logger.LogInformation("{Endpoint}: connection from {Remote}", Endpoint, remote);
+        logger.LogInformation("{Endpoint}: connection {Direction} {Remote}", Endpoint, settings.Mode == TcpMode.Client ? "to" : "from", remote);
+        Stream? stream = null;
         try
         {
             using (client)
-            await using (var stream = new BufferedStream(client.GetStream(), 8192))
             {
+                stream = client.GetStream();
+                if (settings.Tls is { } tls)
+                {
+                    using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    handshake.CancelAfter(TimeSpan.FromSeconds(30));
+                    stream = settings.Mode == TcpMode.Client
+                        ? await TcpSecurity.AuthenticateAsClientAsync(stream, tls, settings.Host, _certificate, handshake.Token).ConfigureAwait(false)
+                        : await TcpSecurity.AuthenticateAsServerAsync(stream, tls, _certificate!, handshake.Token).ConfigureAwait(false);
+                }
+                var reader = new TcpReader(stream, _frame, _encoding, settings.MaxMessageBytes, ct);
                 while (!ct.IsCancellationRequested)
                 {
                     using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     if (settings.IdleTimeoutSeconds > 0) idle.CancelAfter(TimeSpan.FromSeconds(settings.IdleTimeoutSeconds));
-                    var message = await Mllp.ReadAsync(stream, _encoding, settings.MaxMessageBytes, idle.Token).ConfigureAwait(false);
+                    var message = await reader.ReadAsync(idle.Token).ConfigureAwait(false);
                     if (message is null) break;
                     var sourceMap = new Dictionary<string, object?>
                     {
                         ["remoteAddress"] = remote,
-                        ["localPort"] = settings.Port,
-                        ["connector"] = "mllp",
+                        ["localPort"] = settings.Mode == TcpMode.Client ? ((IPEndPoint?)client.Client.LocalEndPoint)?.Port : settings.Port,
+                        ["connector"] = settings.Framing == TcpFraming.Mllp ? "mllp" : "tcp",
                     };
+                    if (stream is System.Net.Security.SslStream { RemoteCertificate: { } peer }) sourceMap["clientCertificate"] = peer.Subject;
                     var response = await handler(new InboundMessage(message, sourceMap), ct).ConfigureAwait(false);
                     if (response is not null)
                     {
-                        await stream.WriteAsync(Mllp.Frame(response, _encoding), ct).ConfigureAwait(false);
+                        await stream.WriteAsync(_frame.Wrap(response, _encoding), ct).ConfigureAwait(false);
                         await stream.FlushAsync(ct).ConfigureAwait(false);
                     }
                 }
@@ -90,14 +160,19 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            logger.LogInformation("{Endpoint}: closing idle connection from {Remote}", Endpoint, remote);
+            logger.LogInformation("{Endpoint}: closing idle connection {Remote}", Endpoint, remote);
         }
-        catch (Exception ex) when (ex is IOException or SocketException or InvalidDataException or OperationCanceledException)
+        catch (AuthenticationException ex)
         {
-            if (!ct.IsCancellationRequested) logger.LogWarning("{Endpoint}: connection from {Remote} ended: {Error}", Endpoint, remote, ex.Message);
+            logger.LogWarning("{Endpoint}: TLS with {Remote} failed: {Error}", Endpoint, remote, ex.Message);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (!ct.IsCancellationRequested) logger.LogWarning("{Endpoint}: connection {Remote} ended: {Error}", Endpoint, remote, ex.Message);
         }
         finally
         {
+            if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
             Interlocked.Decrement(ref _open);
         }
     }
@@ -119,21 +194,28 @@ public sealed class MllpSourceConnector(MllpSource settings, ILogger logger) : I
         }
         _cts.Dispose();
         _cts = null;
+        _certificate?.Dispose();
+        _certificate = null;
     }
 
     public async ValueTask DisposeAsync() => await StopAsync(CancellationToken.None).ConfigureAwait(false);
 }
 
-/// <summary>MLLP sender. Keeps one connection open per destination and reconnects on the next send after a failure.
-/// Sends are serialised: MLLP has no request ids, so the only safe way to pair an ACK with its message is one at a time.</summary>
+/// <summary>TCP sender, MLLP by default. Keeps one connection open per destination and reconnects on the next send
+/// after a failure. Sends are serialised: MLLP has no request ids, so the only safe way to pair an ACK with its
+/// message is one at a time.</summary>
 public sealed class MllpDestinationConnector(MllpDestination settings, ILogger logger) : IDestinationConnector
 {
     private readonly Encoding _encoding = TextEncodings.Get(settings.Encoding);
+    private readonly TcpFrame _frame = TcpFrame.Create(settings.Framing, settings.StartBytes, settings.EndBytes, settings.RawPauseMilliseconds);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private TcpClient? _client;
     private Stream? _stream;
+    private TcpReader? _reader;
+    private CancellationTokenSource? _connection;
+    private X509Certificate2? _certificate;
 
-    public string Endpoint => $"MLLP {settings.Host}:{settings.Port}";
+    public string Endpoint => $"{MllpSourceConnector.Protocol(settings.Framing, settings.Tls)} {settings.Host}:{settings.Port}";
 
     public async Task<SendResult> SendAsync(OutboundMessage message, CancellationToken ct)
     {
@@ -142,29 +224,46 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
+            if (settings.Tls is { CertificatePath: { Length: > 0 } path } tls && _certificate is null)
+            {
+                try
+                {
+                    _certificate = TcpSecurity.LoadCertificate(tls);
+                }
+                catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+                {
+                    // fixed on the server, so the message waits in the queue for it
+                    return SendResult.Transient($"Could not load the client certificate {path}: {ex.Message}");
+                }
+            }
             try
             {
-                var stream = await ConnectAsync(timeout.Token).ConfigureAwait(false);
-                await stream.WriteAsync(Mllp.Frame(message.Content, _encoding), timeout.Token).ConfigureAwait(false);
+                var (stream, reader) = await ConnectAsync(timeout.Token).ConfigureAwait(false);
+                await stream.WriteAsync(_frame.Wrap(message.Content, _encoding), timeout.Token).ConfigureAwait(false);
                 await stream.FlushAsync(timeout.Token).ConfigureAwait(false);
                 if (!settings.RequireAck)
                 {
                     if (!settings.KeepConnectionOpen) Disconnect();
                     return SendResult.Ok(null);
                 }
-                var response = await Mllp.ReadAsync(stream, _encoding, 10 * 1024 * 1024, timeout.Token).ConfigureAwait(false);
+                var response = await reader.ReadAsync(timeout.Token).ConfigureAwait(false);
                 if (!settings.KeepConnectionOpen) Disconnect();
                 if (response is null)
                 {
                     Disconnect();
                     return SendResult.Transient("Connection closed before an ACK was received.");
                 }
-                return Interpret(response);
+                return Interpret(response, message.Content);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 Disconnect();
                 return SendResult.Transient($"No ACK within {settings.TimeoutSeconds} s.");
+            }
+            catch (AuthenticationException ex)
+            {
+                Disconnect();
+                return SendResult.Transient(ex.Message);
             }
             catch (Exception ex) when (ex is IOException or SocketException or InvalidDataException)
             {
@@ -178,38 +277,58 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
         }
     }
 
-    private static SendResult Interpret(string response)
+    private SendResult Interpret(string response, string sent)
     {
         if (Acknowledgement.Read(response) is not { } ack) return SendResult.Transient("Response is not an HL7 ACK.", response);
+        if (settings.ValidateControlId && Hl7Message.TryParse(sent, out var original, out _) && Hl7Message.TryParse(response, out var reply, out _)
+            && !string.Equals(reply!.Get("MSA-2"), original!.ControlId, StringComparison.Ordinal))
+        {
+            // the connection is out of step; a fresh one cannot deliver a stale ACK
+            Disconnect();
+            return SendResult.Transient($"The ACK is for control id '{reply.Get("MSA-2")}', not '{original.ControlId}'.", response);
+        }
         if (AckCode.IsPositive(ack.Code)) return SendResult.Ok(response);
         var error = $"{ack.Code}{(ack.Text.Length > 0 ? ": " + ack.Text : "")}";
         return AckCode.IsPermanentFailure(ack.Code) ? SendResult.Permanent(error, response) : SendResult.Transient(error, response);
     }
 
-    private async Task<Stream> ConnectAsync(CancellationToken ct)
+    private async Task<(Stream, TcpReader)> ConnectAsync(CancellationToken ct)
     {
-        if (_client is { Connected: true } && _stream is not null) return _stream;
+        if (_client is { Connected: true } && _stream is not null && _reader is not null) return (_stream, _reader);
         Disconnect();
         var client = new TcpClient { NoDelay = true };
+        Stream? stream = null;
         try
         {
             await client.ConnectAsync(settings.Host, settings.Port, ct).ConfigureAwait(false);
+            stream = client.GetStream();
+            if (settings.Tls is { } tls)
+            {
+                stream = await TcpSecurity.AuthenticateAsClientAsync(stream, tls, settings.Host, _certificate, ct).ConfigureAwait(false);
+            }
         }
         catch
         {
+            if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
             client.Dispose();
             throw;
         }
         logger.LogInformation("{Endpoint}: connected", Endpoint);
         _client = client;
-        _stream = new BufferedStream(client.GetStream(), 8192);
-        return _stream;
+        _stream = stream;
+        _connection = new CancellationTokenSource();
+        _reader = new TcpReader(stream, _frame, _encoding, 10 * 1024 * 1024, _connection.Token);
+        return (stream, _reader);
     }
 
     private void Disconnect()
     {
+        _connection?.Cancel();
+        _connection?.Dispose();
         _stream?.Dispose();
         _client?.Dispose();
+        _connection = null;
+        _reader = null;
         _stream = null;
         _client = null;
     }
@@ -218,6 +337,7 @@ public sealed class MllpDestinationConnector(MllpDestination settings, ILogger l
     {
         Disconnect();
         _gate.Dispose();
+        _certificate?.Dispose();
         return ValueTask.CompletedTask;
     }
 }
