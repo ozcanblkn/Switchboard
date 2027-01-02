@@ -837,6 +837,16 @@ return 'MSH|^~\\&amp;|CENSUS|NORTH|||' + count;</script>
       </codeTemplates>
     </codeTemplateLibrary>
   </codeTemplateLibraries>
+  <channelDependencies>
+    <channelDependency>
+      <dependentId>2c1d0a00-1111-4111-8111-000000000001</dependentId>
+      <dependencyId>2c1d0a00-1111-4111-8111-000000000002</dependencyId>
+    </channelDependency>
+    <channelDependency>
+      <dependentId>2c1d0a00-1111-4111-8111-000000000004</dependentId>
+      <dependencyId>2c1d0a00-1111-4111-8111-0000000000ff</dependencyId>
+    </channelDependency>
+  </channelDependencies>
   <configurationMap>
     <entry>
       <string>labHost</string>

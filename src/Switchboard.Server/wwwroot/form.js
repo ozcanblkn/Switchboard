@@ -582,9 +582,15 @@ function general(model, ctx, changed, redraw) {
     fields(model, [
       { key: 'dataType', label: 'Message format', kind: 'select', options: DATA_TYPES, placeholder: 'HL7 v2',
         hint: type === 'x12' ? 'Delimiters are read from the ISA segment. Paths look like NM1[2]-03 or CLM-05-1.' : undefined },
-      { key: 'enabled', label: 'Start when deployed', kind: 'bool', default: true },
+      { key: 'enabled', label: 'Enabled', kind: 'bool', default: true },
     ], ctx, () => { changed(); if ((model.dataType ?? 'hl7v2') !== type) redraw(); }),
-    h('div', { class: 'form-grid' }, listField(model, 'tags', 'Tags', 'adt, lab', 'Alert rules can target tags.', changed)),
+    fields(model, [
+      { key: 'initialState', label: 'When deployed', kind: 'select', options: [['started', 'Start'], ['paused', 'Start paused (source closed)'], ['stopped', 'Stay stopped']], placeholder: 'Start',
+        hint: 'Applies to an enabled channel. A redeploy keeps a running channel running.' },
+    ], ctx, changed),
+    h('div', { class: 'form-grid' },
+      listField(model, 'tags', 'Tags', 'adt, lab', 'Alert rules can target tags.', changed),
+      listField(model, 'dependsOn', 'Depends on', 'lab-archive', 'Channel ids deployed and started before this one, and stopped after it.', changed)),
     fields(model, [
       { key: 'processingThreads', label: 'Messages processed at once', kind: 'number', placeholder: '1',
         hint: 'Above 1, messages from the source run side by side and can finish out of order; each destination queue still sends in the order messages reached it. Keep 1 where order matters, as for ADT.' },

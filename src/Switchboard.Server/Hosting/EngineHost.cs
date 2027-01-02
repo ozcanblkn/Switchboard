@@ -85,7 +85,8 @@ public sealed class EngineHost(ChannelEngine engine, ChannelRepository repositor
 
             var (channels, errors) = repository.LoadChannels();
             var invalid = new List<ChannelLoadError>(errors);
-            foreach (var channel in channels)
+            // dependencies first, so a channel that routes to another finds it running
+            foreach (var channel in ChannelEngine.DeployOrder(channels))
             {
                 var problems = ChannelValidator.Validate(channel, channels);
                 if (problems.Count > 0)

@@ -67,13 +67,14 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
 
     public ChannelRuntime? Find(string id) => _channels.GetValueOrDefault(id);
 
-    /// <summary>Deploys a channel, replacing a running version. Enabled channels are started.</summary>
+    /// <summary>Deploys a channel, replacing a running version. An enabled channel takes its initial state; a channel
+    /// that was running (or paused) before the redeploy comes back the same way.</summary>
     public async Task DeployAsync(ChannelDefinition definition, CancellationToken ct)
     {
         await _deployLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var wasRunning = _channels.TryGetValue(definition.Id, out var existing) && existing.State is ChannelState.Started or ChannelState.Paused;
+            var previous = _channels.TryGetValue(definition.Id, out var existing) ? existing.State : (ChannelState?)null;
             if (existing is not null)
             {
                 await existing.StopAsync(ct).ConfigureAwait(false);
@@ -81,11 +82,23 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
             }
             var runtime = new ChannelRuntime(definition, _svc);
             _channels[definition.Id] = runtime;
-            if (definition.Enabled || wasRunning)
+            bool? paused = previous switch
+            {
+                ChannelState.Started => false,
+                ChannelState.Paused => true,
+                _ when !definition.Enabled => null,
+                _ => definition.InitialState switch
+                {
+                    ChannelInitialState.Started => false,
+                    ChannelInitialState.Paused => true,
+                    _ => null,
+                },
+            };
+            if (paused is { } startPaused)
             {
                 try
                 {
-                    await runtime.StartAsync(ct).ConfigureAwait(false);
+                    await runtime.StartAsync(ct, startPaused).ConfigureAwait(false);
                     _log.LogInformation("Deployed {Channel} ({Source})", definition.Id, runtime.SourceEndpoint);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -93,11 +106,39 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
                     _log.LogError("Channel {Channel} failed to start: {Error}", definition.Id, ex.Message);
                 }
             }
+            else if (definition.Enabled)
+            {
+                await Store.AddEventAsync("info", definition.Id, "Deployed stopped (initial state)", ct).ConfigureAwait(false);
+            }
         }
         finally
         {
             _deployLock.Release();
         }
+    }
+
+    /// <summary>
+    /// The order to deploy and start channels in: every channel after the channels in its <c>dependsOn</c>, otherwise
+    /// in the order given. Dependencies outside the list are ignored, and a cycle (which validation refuses) is broken
+    /// by falling back to the given order. Stop in the reverse order.
+    /// </summary>
+    public static IReadOnlyList<ChannelDefinition> DeployOrder(IEnumerable<ChannelDefinition> channels)
+    {
+        var all = channels.ToList();
+        var byId = all.GroupBy(c => c.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var ordered = new List<ChannelDefinition>(all.Count);
+        var done = new HashSet<string>(StringComparer.Ordinal);
+        var visiting = new HashSet<string>(StringComparer.Ordinal);
+        void Visit(ChannelDefinition c)
+        {
+            if (done.Contains(c.Id) || !visiting.Add(c.Id)) return;
+            foreach (var dependency in c.DependsOn)
+                if (byId.TryGetValue(dependency, out var d)) Visit(d);
+            visiting.Remove(c.Id);
+            if (done.Add(c.Id)) ordered.Add(c);
+        }
+        foreach (var c in all) Visit(c);
+        return ordered;
     }
 
     public async Task UndeployAsync(string id, CancellationToken ct)
@@ -269,7 +310,9 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
         // the host stops it on shutdown and the container disposes it again afterwards
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         SwitchboardTelemetry.Untrack(this);
-        foreach (var c in _channels.Values)
+        // dependents first, so nothing routes into a channel that has already stopped
+        var order = DeployOrder(_channels.Values.Select(c => c.Definition)).Reverse().Select(d => _channels[d.Id]).ToList();
+        foreach (var c in order)
         {
             try
             {

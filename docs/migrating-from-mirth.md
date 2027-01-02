@@ -69,6 +69,8 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 |---|---|
 | Name, description | `name`, `description`; the id is the name in lower case with dashes (`NORTH ADT Inbound` becomes `north-adt-inbound`), made unique within the export |
 | Disabled channel | `"enabled": false` |
+| Initial state started, paused or stopped | `initialState` `started`, `paused` or `stopped` |
+| Channel dependencies (server export) | `dependsOn` with the Switchboard ids; a dependency on a channel outside the export is listed in a `manual` finding |
 | Source data type HL7V2, JSON, XML, RAW, DELIMITED, EDI/X12, DICOM | `dataType` `hl7v2`, `json`, `xml`, `raw`, `delimited`, `x12`, `dicom`; other types (NCPDP, HL7 v3) become `raw` with a warning. DICOM gets a warning too: Mirth showed DICOM objects as XML (`tag00100020`), Switchboard as JSON (`patientId`, `tags.PatientID`), so filters and steps that read attributes need rewriting |
 | Delimited data type properties: column and record delimiters, quote token, column names, skipped header record | `delimited`: `columnSeparator`, `recordSeparator`, `quote`, `columnNames`, `header`. Fixed-width columns are flagged; a quote escape other than doubling gets a warning |
 | Process batch: HL7 v2 split on MSH, delimited split per record | `source.batch` with `split` `hl7` or `delimited` (file and SFTP readers keep their own HL7 splitting, `splitBatch`). JavaScript batch scripts and other delimited split modes are flagged: Mirth calls its script once per message with a reader, Switchboard calls `source.batch.code` once with the whole payload |

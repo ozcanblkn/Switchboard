@@ -151,6 +151,42 @@ public static partial class ChannelValidator
 {
     public static bool IsValidId(string id) => IdRegex().IsMatch(id);
 
+    /// <summary>A dependency on a channel that does not exist is allowed (it is ignored when ordering), so deleting a
+    /// channel never takes the ones that named it down; a cycle is not, because there is no order to start it in.</summary>
+    private static void CheckDependencies(ChannelDefinition c, IReadOnlyList<ChannelDefinition> rest, List<string> errors)
+    {
+        foreach (var (id, i) in c.DependsOn.Select((d, i) => (d, i)))
+        {
+            if (!IsValidId(id)) errors.Add($"dependsOn[{i}]: '{id}' is not a channel id.");
+            else if (id == c.Id) errors.Add($"dependsOn[{i}]: a channel cannot depend on itself.");
+        }
+        if (c.DependsOn.Distinct(StringComparer.Ordinal).Count() != c.DependsOn.Count) errors.Add("dependsOn lists a channel more than once.");
+
+        var byId = rest.GroupBy(o => o.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().DependsOn, StringComparer.Ordinal);
+        byId[c.Id] = c.DependsOn;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var path = new Stack<string>();
+        bool Reaches(string from)
+        {
+            if (!seen.Add(from)) return false;
+            path.Push(from);
+            foreach (var next in byId.GetValueOrDefault(from) ?? [])
+                if (next == c.Id || Reaches(next)) return true;
+            path.Pop();
+            return false;
+        }
+        foreach (var dependency in c.DependsOn.Where(d => d != c.Id))
+        {
+            path.Clear();
+            seen.Clear();
+            if (Reaches(dependency))
+            {
+                errors.Add($"dependsOn: a cycle {string.Join(" → ", new[] { c.Id }.Concat(path.Reverse()).Append(c.Id))}; channels cannot depend on each other in a circle.");
+                break;
+            }
+        }
+    }
+
     public static IReadOnlyList<string> Validate(ChannelDefinition c, IEnumerable<ChannelDefinition> others)
     {
         var errors = new List<string>();
@@ -158,6 +194,7 @@ public static partial class ChannelValidator
 
         if (!IsValidId(c.Id)) errors.Add("id: use 1–64 lower-case letters, digits and dashes, starting with a letter or digit.");
         if (string.IsNullOrWhiteSpace(c.Name)) errors.Add("name is required.");
+        CheckDependencies(c, rest, errors);
 
         switch (c.Source)
         {

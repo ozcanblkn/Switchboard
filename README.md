@@ -37,7 +37,7 @@ Switchboard is built for integration teams that run on .NET and want their inter
 | Alerts | Rules for errors, queue depth and inactivity (with active hours and days), per channel or tag, throttled; sent by e-mail, webhook or into a channel |
 | Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention; metadata-only mode for sensitive feeds; attachment handlers (regular expression, HL7 OBX-5 of type ED, JSON path) that move documents out of the stored message into an attachment store, put them back when sending and offer them as downloads |
 | Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, a map of how all channels connect, message browser with an HL7 field inspector and a field-by-field compare of any two stages (received, transformed, each destination's output), export to HL7 or JSON lines, single and bulk reprocess to all or chosen destinations (as a new message or overwriting the original), removing messages, search by error text, destination and delivery status, content (received, transformed, responses) and size, channel clone, import and export of the whole configuration, dark mode |
-| Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
+| Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, a start-up state per channel (`initialState`: started, paused or stopped) and a deploy order from `dependsOn`, reprocess, retry now, clear queue, Windows service and systemd support |
 | Security | Users managed in the console, OpenID Connect single sign-on (Entra ID, Keycloak), LDAP and Active Directory sign-in (direct or search-then-bind, LDAPS or StartTLS, groups mapped to roles) ([docs/identity.md](docs/identity.md)), PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), an append-only audit trail with CSV export, login rate limiting, strict security headers and CSP |
 | Privacy | AES-256-GCM encryption of stored message content and attachments with key rotation; patient fields masked server-side for chosen roles (HL7 fields, JSON paths, XPaths, metadata columns); message content kept out of Information-level logs |
 | Observability | OpenTelemetry traces (one trace per message, across channels and HTTP hops) and metrics over OTLP; ready-made Jaeger, Prometheus and Grafana stack with a dashboard |
@@ -144,7 +144,7 @@ config/
   lookups/     two-column CSV code tables
 ```
 
-Comments and trailing commas are allowed in channel files. A file that does not parse or validate is reported on the console and in the Events log; the rest of the channels keep running. The [sample configuration](samples/config) shows every connector and step type in use.
+Comments and trailing commas are allowed in channel files. A file that does not parse or validate is reported on the console and in the Events log; the rest of the channels keep running. An enabled channel starts when it is deployed unless `"initialState"` says `"paused"` (queues run, the source stays closed until someone starts it) or `"stopped"`; a redeploy after an edit keeps a running channel running. `"dependsOn": ["lab-archive"]` deploys and starts the channels listed before this one and stops them after it, which matters when this channel routes to them; a cycle is refused, and a listed channel that does not exist is ignored. The [sample configuration](samples/config) shows every connector and step type in use.
 
 ### HL7 paths
 
@@ -389,6 +389,7 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | Custom metadata columns | `metadata`, searchable as `meta.name=value` |
 | Alerts (error, with e-mail or channel actions) | `alerts.json`: error, queue depth and inactivity rules; e-mail, webhook or channel actions |
 | Channel export / import, clone | Export and import of a channel or the whole configuration, clone |
+| Initial state, channel dependencies | `initialState`, `dependsOn` |
 | Dashboard, message browser, reprocess, remove | Console: channels with throughput charts, messages with full-text, metadata, error, delivery, content type and size search, export, single and bulk reprocess to selected destinations with or without overwriting, remove results |
 | `destinationSet.remove()`, `removeAllExcept()`, destination set filter | `destinationSet` in source scripts, `destinationSet` steps |
 | Data pruner | `storage.retainDays` per channel |

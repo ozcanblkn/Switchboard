@@ -52,7 +52,30 @@ public static partial class MirthImporter
         var globalScripts = GlobalScriptsOf(doc, findings);
         var configKeys = configuration.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
         var converted = channels.Select((c, i) => new MirthChannelConverter(c, ids[i], idsByMirthId, configKeys).Convert()).ToList();
+        converted = WithDependencies(doc, converted, idsByMirthId);
         return new MirthImportResult { Channels = converted, Findings = findings, Configuration = configuration, GlobalScripts = globalScripts };
+    }
+
+    /// <summary>A server export lists channel dependencies as pairs of Mirth ids. A dependency on a channel that is not
+    /// in the export cannot be mapped to a Switchboard id, so it becomes a finding instead.</summary>
+    private static List<ImportedChannel> WithDependencies(XDocument doc, List<ImportedChannel> channels, Dictionary<string, string> idsByMirthId)
+    {
+        var pairs = doc.Root?.Element("channelDependencies")?.Elements("channelDependency")
+            .Select(d => (Dependent: ((string?)d.Element("dependentId"))?.Trim(), Dependency: ((string?)d.Element("dependencyId"))?.Trim()))
+            .Where(p => !string.IsNullOrEmpty(p.Dependent) && !string.IsNullOrEmpty(p.Dependency))
+            .ToList() ?? [];
+        if (pairs.Count == 0) return channels;
+        return channels.Select(channel =>
+        {
+            var mine = pairs.Where(p => string.Equals(p.Dependent, channel.MirthId, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (mine.Count == 0 || channel.Definition is null) return channel;
+            var mapped = mine.Select(p => idsByMirthId.GetValueOrDefault(p.Dependency!)).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+            var missing = mine.Where(p => !idsByMirthId.ContainsKey(p.Dependency!)).Select(p => p.Dependency!).ToList();
+            var findings = channel.Findings.ToList();
+            if (missing.Count > 0)
+                findings.Add(new(FindingLevel.Manual, "channel", $"Mirth started this channel after {string.Join(", ", missing)}, which {(missing.Count == 1 ? "is" : "are")} not in this export. Add the Switchboard ids to dependsOn."));
+            return channel with { Definition = channel.Definition with { DependsOn = mapped }, Findings = findings };
+        }).ToList();
     }
 
     /// <summary>A channel id from a Mirth channel name: lower-case letters, digits and dashes, at most 64 characters.</summary>

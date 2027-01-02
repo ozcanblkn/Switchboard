@@ -50,7 +50,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             (source, postprocessor) = ApplyResponse(sourceConnector, source, destinationNames, postprocessor);
         var metadata = Metadata();
         var storage = Storage();
-        ChannelProperties();
+        var initialState = ChannelProperties();
         var attachments = AttachmentsOf(storage.StoreContent);
         var threads = ProcessingThreads(sourceConnector);
 
@@ -74,6 +74,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             Storage = storage,
             Attachments = attachments,
             ProcessingThreads = threads,
+            InitialState = initialState,
         };
 
         return new ImportedChannel { MirthId = mirthId, Name = name, Id = id, Definition = definition, Findings = _findings };
@@ -88,14 +89,18 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
         return !string.Equals(flag, "false", StringComparison.OrdinalIgnoreCase);
     }
 
-    private void ChannelProperties()
+    private ChannelInitialState ChannelProperties()
     {
         var props = channel.Element("properties");
-        var initial = Text(props, "initialState");
-        if (initial is "STOPPED" or "PAUSED" && Enabled())
-            Warn("channel", $"The channel's initial state in Mirth is {initial.ToLowerInvariant()}. Switchboard starts every enabled channel when it is deployed; set enabled to false if it should stay off.");
+        var initial = Text(props, "initialState") switch
+        {
+            "STOPPED" => ChannelInitialState.Stopped,
+            "PAUSED" => ChannelInitialState.Paused,
+            _ => ChannelInitialState.Started,
+        };
         if (Bool(props, "encryptData"))
             Warn("channel", "Mirth encrypted this channel's stored messages. Switchboard does not encrypt the message store; use disk encryption, or set storage.storeContent to false.");
+        return initial;
     }
 
     /// <summary>

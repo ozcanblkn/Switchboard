@@ -1,5 +1,6 @@
 using Switchboard.Channels;
 using Switchboard.Migration;
+using Switchboard.Pipeline;
 
 namespace Switchboard.Tests;
 
@@ -395,8 +396,23 @@ public sealed class MirthImportTests
 
         Finding(channel, FindingLevel.Manual, "destination 'Warehouse' (Database Writer)", "not supported; the destination was left out");
         Finding(channel, FindingLevel.Warning, "destination 'Warehouse' (Database Writer)", "no driver for 'oracle'");
-        // disabled already, so the stopped initial state needs no warning
+        Assert.Equal(ChannelInitialState.Stopped, definition.InitialState);
         Assert.DoesNotContain(channel.Findings, f => f.Element == "channel");
+    }
+
+    [Fact]
+    public void Channel_dependencies_become_depends_on_and_missing_ones_are_reported()
+    {
+        Assert.Equal(["lab-archive"], ServerChannel("lab-results-router").Definition!.DependsOn);
+        Assert.Equal(ChannelInitialState.Started, ServerChannel("lab-results-router").Definition!.InitialState);
+
+        var files = ServerChannel("inbound-files");
+        Assert.Empty(files.Definition!.DependsOn);
+        Finding(files, FindingLevel.Manual, "channel", "2c1d0a00-1111-4111-8111-0000000000ff, which is not in this export");
+
+        // the router routes into the archive, so the archive must come first
+        var order = ChannelEngine.DeployOrder(Server.Value.Channels.Select(c => c.Definition).OfType<ChannelDefinition>());
+        Assert.True(order.ToList().FindIndex(c => c.Id == "lab-archive") < order.ToList().FindIndex(c => c.Id == "lab-results-router"));
     }
 
     [Fact]

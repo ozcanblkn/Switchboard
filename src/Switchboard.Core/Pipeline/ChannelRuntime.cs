@@ -75,7 +75,9 @@ public sealed class ChannelRuntime : IAsyncDisposable
 
     public DateTimeOffset? StartedAt { get; private set; }
 
-    public async Task StartAsync(CancellationToken ct)
+    /// <summary>Starts the channel. With <paramref name="paused"/> everything but the source starts, as for a channel
+    /// whose initial state is paused; starting it again later opens the source.</summary>
+    public async Task StartAsync(CancellationToken ct, bool paused = false)
     {
         if (State is ChannelState.Started) return;
         // The source loop and the workers started below capture the current execution context and outlive the caller,
@@ -124,11 +126,11 @@ public sealed class ChannelRuntime : IAsyncDisposable
                     _sourceQueue.Writer.TryWrite(pending);
             }
 
-            await StartSourceAsync(ct).ConfigureAwait(false);
-            State = ChannelState.Started;
+            if (!paused) await StartSourceAsync(ct).ConfigureAwait(false);
+            State = paused ? ChannelState.Paused : ChannelState.Started;
             StartedAt = _svc.Time.GetUtcNow();
             LastError = null;
-            await _svc.Store.AddEventAsync("info", Definition.Id, $"Started ({SourceEndpoint})", ct).ConfigureAwait(false);
+            await _svc.Store.AddEventAsync("info", Definition.Id, paused ? "Started paused" : $"Started ({SourceEndpoint})", ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

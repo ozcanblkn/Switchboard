@@ -135,7 +135,7 @@ With `storage.storeContent: false`, only metadata is kept: times, status, type, 
 
 ## Configuration and deployment
 
-`EngineHost` loads `config/` at startup and watches it. A change is debounced (750 ms) and the folder is reloaded. A channel is redeployed only if its definition changed; unchanged channels keep running and keep their connections. Files that fail to parse or validate are reported and skipped, and a running channel with a broken edit keeps its last good definition.
+`EngineHost` loads `config/` at startup and watches it. A change is debounced (750 ms) and the folder is reloaded. A channel is redeployed only if its definition changed; unchanged channels keep running and keep their connections. Files that fail to parse or validate are reported and skipped, and a running channel with a broken edit keeps its last good definition. Channels are deployed in `dependsOn` order (dependencies first, otherwise file order) and stopped in the reverse order at shutdown. A channel that was started or paused before a redeploy comes back the same way, so an edit never reopens a listener an operator paused; any other channel takes its `initialState` if it is enabled.
 
 Validation runs before anything is deployed: ids, duplicate ports and HTTP paths across channels, script syntax, regular expressions, HL7, X12 and delimited paths, delimited settings, batch settings, encodings, `respondFrom` targets, and channel destinations that point at a channel with a channel source.
 

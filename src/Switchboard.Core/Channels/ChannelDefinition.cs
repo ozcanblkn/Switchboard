@@ -54,7 +54,18 @@ public sealed record ChannelDefinition
     /// they arrive. More threads raise throughput, but messages can finish out of order: each destination still
     /// delivers in the order messages reached it, which is no longer the order they were received.</summary>
     public int? ProcessingThreads { get; init; }
+
+    /// <summary>What an enabled channel does when it is deployed: <c>started</c> (the default), <c>paused</c> (queues
+    /// and workers run, the source does not accept messages until someone starts it) or <c>stopped</c>. A redeploy of
+    /// a channel that is running keeps it running.</summary>
+    public ChannelInitialState InitialState { get; init; } = ChannelInitialState.Started;
+
+    /// <summary>Ids of channels this one needs, typically the channels it routes to. They are deployed and started
+    /// before it and stopped after it; nothing else is enforced.</summary>
+    public IReadOnlyList<string> DependsOn { get; init; } = [];
 }
+
+public enum ChannelInitialState { Started, Paused, Stopped }
 
 public enum AttachmentHandler
 {
