@@ -1,6 +1,8 @@
 // Sign-in options, user management, the audit trail and the account page.
 // The pages receive app.js's helpers as `ui` ({ api, toast, go, me }) instead of importing them, so app.js stays the only entry point.
 import { h, fill } from './dom.js';
+import { icon } from './icons.js';
+import { pageHead, menu, button, empty } from './ui.js';
 
 const ROLES = [['viewer', 'Viewer'], ['operator', 'Operator'], ['admin', 'Admin']];
 const MIN_PASSWORD = 12;
@@ -17,7 +19,7 @@ function generatePassword() {
 function passwordField(label, name, autocomplete, withGenerate = false) {
   const input = h('input', { type: 'password', name, autocomplete, required: true, minlength: MIN_PASSWORD, maxlength: 256 });
   const generate = withGenerate ? h('button', { class: 'btn', type: 'button', onclick: () => { input.type = 'text'; input.value = generatePassword(); input.select(); } }, 'Generate') : null;
-  return h('label', { class: 'field' }, label, h('span', { class: 'password-row' }, input, generate),
+  return h('label', { class: 'field' }, h('span', { class: 'label' }, label), h('span', { class: 'password-row' }, input, generate),
     h('span', { class: 'hint' }, `At least ${MIN_PASSWORD} characters.`));
 }
 
@@ -25,8 +27,9 @@ function passwordField(label, name, autocomplete, withGenerate = false) {
 function formDialog(title, intro, fields, submitLabel, submit) {
   const error = h('div', { class: 'form-error', role: 'alert' });
   const form = h('form', { method: 'dialog' },
-    h('h2', {}, title), intro ? h('p', { class: 'muted', style: 'margin:0' }, intro) : null, fields, error,
-    h('div', { class: 'buttons' }, h('button', { class: 'btn', value: 'cancel', formnovalidate: true }, 'Cancel'), h('button', { class: 'btn primary', value: 'ok' }, submitLabel)));
+    h('div', { class: 'dialog-head' }, h('h2', {}, title)),
+    h('div', { class: 'dialog-body' }, intro ? h('p', { class: 'muted' }, intro) : null, fields, error),
+    h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', value: 'cancel', formnovalidate: true }, 'Cancel'), h('button', { class: 'btn primary', value: 'ok' }, submitLabel)));
   const dlg = h('dialog', { class: 'narrow' }, form);
   form.addEventListener('submit', async (e) => {
     if (e.submitter?.value !== 'ok') return;
@@ -90,13 +93,11 @@ export async function signInOptions(form, error) {
 export async function usersView(main, ui) {
   const body = h('tbody');
   main.append(
-    h('div', { class: 'page-head' },
-      h('div', {}, h('h1', {}, 'Users'),
-        h('p', {}, 'People who sign in with a password. Users from the server configuration are shown for reference and can only be changed there. Single sign-on users get their role from the identity provider at each sign-in.')),
-      h('div', { class: 'actions' }, h('button', { class: 'btn primary', type: 'button', onclick: () => addUser(ui, load) }, 'Add user'))),
-    h('div', { class: 'table-wrap' }, h('table', {},
+    pageHead('Users', 'People who sign in with a password. Users from the server configuration are shown for reference and can only be changed there; single sign-on users get their role from the identity provider.',
+      [button('Add user', () => addUser(ui, load), { kind: 'primary', glyph: 'plus' })]),
+    h('div', { class: 'table-card' }, h('table', { class: 'table' },
       h('thead', {}, h('tr', {}, h('th', {}, 'User'), h('th', {}, 'Role'), h('th', {}, 'Status'), h('th', {}, 'Stored in'), h('th', {}, 'Last changed'),
-        h('th', {}, h('span', { class: 'hidden' }, 'Actions')))),
+        h('th', { class: 'c-actions' }, h('span', { class: 'sr-only' }, 'Actions')))),
       body)));
 
   const act = async (request, done) => {
@@ -116,17 +117,17 @@ export async function usersView(main, ui) {
       return h('tr', {},
         h('td', {}, h('strong', {}, u.username), self ? h('span', { class: 'muted' }, ' (you)') : null),
         h('td', {}, role),
-        h('td', {}, u.disabled ? h('span', { class: 'status error' }, 'disabled') : h('span', { class: 'status sent' }, 'enabled')),
+        h('td', {}, u.disabled ? h('span', { class: 'status error' }, 'Disabled') : h('span', { class: 'status sent' }, 'Enabled')),
         h('td', { class: 'muted' }, u.managed ? 'Switchboard' : 'Server configuration'),
         h('td', { class: 'muted nowrap' }, when(u.updatedAt)),
-        h('td', {}, u.managed ? h('div', { class: 'row-actions' },
-          h('button', { class: 'btn small', type: 'button', onclick: () => resetPassword(ui, u, load) }, 'Reset password'),
-          h('button', { class: 'btn small', type: 'button', onclick: () => act(() => ui.api(`/api/users/${name}/${u.disabled ? 'enable' : 'disable'}`, { method: 'POST' }), `${u.username} ${u.disabled ? 'enabled' : 'disabled'}`) },
-            u.disabled ? 'Enable' : 'Disable'),
-          h('button', { class: 'btn small danger', type: 'button', onclick: () => {
+        h('td', { class: 'c-actions' }, u.managed ? menu(null, [
+          { label: 'Reset password', glyph: 'retry', onclick: () => resetPassword(ui, u, load) },
+          { label: u.disabled ? 'Enable' : 'Disable', glyph: u.disabled ? 'play' : 'pause', onclick: () => act(() => ui.api(`/api/users/${name}/${u.disabled ? 'enable' : 'disable'}`, { method: 'POST' }), `${u.username} ${u.disabled ? 'enabled' : 'disabled'}`) },
+          'sep',
+          { label: 'Delete', glyph: 'trash', danger: true, onclick: () => {
             if (!confirm(`Delete ${u.username}? They are signed out at once. Their entries in the audit trail stay.`)) return;
             act(() => ui.api(`/api/users/${name}`, { method: 'DELETE' }), `${u.username} deleted`);
-          } }, 'Delete')) : null));
+          } }], { label: `Actions for ${u.username}` }) : null));
     }));
   }
   await load();
@@ -134,8 +135,8 @@ export async function usersView(main, ui) {
 
 function addUser(ui, reload) {
   formDialog('Add a user', 'Give the password to the person over a separate channel. They can change it under Your account.', [
-    h('label', { class: 'field' }, 'Username', h('input', { type: 'text', name: 'username', required: true, maxlength: 64, pattern: '[A-Za-z0-9][A-Za-z0-9._@\\-]*', autocomplete: 'off', title: 'Letters, digits, dots, dashes, underscores and @' })),
-    h('label', { class: 'field' }, 'Role', h('select', { name: 'role' }, ROLES.map(([v, l]) => h('option', { value: v }, l)))),
+    h('label', { class: 'field' }, h('span', { class: 'label' }, 'Username'), h('input', { type: 'text', name: 'username', required: true, maxlength: 64, pattern: '[A-Za-z0-9][A-Za-z0-9._@\\-]*', autocomplete: 'off', title: 'Letters, digits, dots, dashes, underscores and @' })),
+    h('label', { class: 'field' }, h('span', { class: 'label' }, 'Role'), h('select', { name: 'role' }, ROLES.map(([v, l]) => h('option', { value: v }, l)))),
     passwordField('Password', 'password', 'new-password', true),
   ], 'Add user', async (v) => {
     await ui.api('/api/users', { method: 'POST', body: JSON.stringify(v) });
@@ -186,7 +187,12 @@ export async function auditView(main, ui, params) {
   const query = new URLSearchParams();
   for (const k of ['user', 'action', 'target', 'from', 'to']) if (params.get(k)) query.set(k, params.get(k));
 
-  const form = h('form', { class: 'filters audit-filters', onsubmit: (e) => {
+  const dates = h('details', { class: 'more-filters', open: params.get('from') || params.get('to') ? true : null },
+    h('summary', { class: 'btn ghost' }, icon('clock'), 'Dates'),
+    h('div', { class: 'more-filters-body card' }, h('div', { class: 'form-grid' },
+      h('label', { class: 'field' }, h('span', { class: 'label' }, 'From'), from),
+      h('label', { class: 'field' }, h('span', { class: 'label' }, 'Until'), to))));
+  const form = h('form', { class: 'audit-filters', onsubmit: (e) => {
     e.preventDefault();
     const next = new URLSearchParams();
     for (const [k, v] of new FormData(form)) {
@@ -194,17 +200,16 @@ export async function auditView(main, ui, params) {
       next.set(k, k === 'from' || k === 'to' ? new Date(v).toISOString() : v.trim());
     }
     ui.go(`#/audit?${next}`);
-  } }, user, action, target, h('label', { class: 'inline' }, 'From', from), h('label', { class: 'inline' }, 'Until', to),
-  h('button', { class: 'btn', type: 'submit' }, 'Search'),
-  query.toString() ? h('a', { class: 'btn', href: '#/audit' }, 'Clear') : null);
+  } },
+  h('div', { class: 'filter-bar' }, h('div', { class: 'search-box grow' }, icon('search'), user), action, target, h('button', { class: 'btn primary', type: 'submit' }, 'Search')),
+  h('div', { class: 'filter-extra' }, dates, query.toString() ? h('a', { class: 'clear-link', href: '#/audit' }, 'Clear filters') : null));
 
-  const note = h('p', { class: 'muted audit-note' });
+  const note = h('p', { class: 'hint audit-note' });
   const list = h('div');
   main.append(
-    h('div', { class: 'page-head' },
-      h('div', {}, h('h1', {}, 'Audit'), h('p', {}, 'Who signed in, read message content, exported, reprocessed or changed configuration, users and channels. Entries cannot be edited.')),
-      h('div', { class: 'actions' }, h('a', { class: 'btn', href: `/api/audit/export?${query}`, download: '' }, 'Download CSV'))),
-    form, note, list);
+    pageHead('Audit', 'Who signed in, read message content, exported, reprocessed or changed configuration, users and channels. Entries cannot be edited.',
+      [h('a', { class: 'btn', href: `/api/audit/export?${query}`, download: '' }, icon('download'), 'Download CSV')]),
+    form, list, note);
 
   let items = [];
   const load = async (before) => {
@@ -214,13 +219,14 @@ export async function auditView(main, ui, params) {
     const page = await ui.api(`/api/audit?${q}`);
     items = before ? items.concat(page.items) : page.items;
     note.textContent = page.retentionDays > 0 ? `Entries are kept for ${page.retentionDays} days.` : 'Entries are kept until you remove them.';
-    fill(list, items.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'audit-table' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'User'), h('th', {}, 'Role'), h('th', {}, 'Action'), h('th', {}, 'Target'), h('th', {}, 'Detail'), h('th', {}, 'Address'))),
+    fill(list, h('div', { class: 'table-card' }, items.length ? h('table', { class: 'table audit-table' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Time'), h('th', {}, 'User'), h('th', {}, 'Action'), h('th', {}, 'Target'), h('th', { class: 'c-detail' }, 'Detail'), h('th', { class: 'c-address' }, 'Address'))),
       h('tbody', {}, items.map((e) => h('tr', { class: e.action === 'auth.sign-in-failed' ? 'failed' : null },
-        h('td', { class: 'muted nowrap' }, when(e.time)), h('td', {}, e.user ?? ''), h('td', { class: 'muted' }, e.role ?? ''),
-        h('td', { class: 'mono nowrap' }, e.action), h('td', { class: 'mono' }, auditTarget(e)), h('td', { class: 'audit-detail' }, e.detail ?? ''),
-        h('td', { class: 'mono muted' }, e.address ?? '')))))) : h('div', { class: 'table-wrap' }, h('div', { class: 'empty' }, 'No entries match.')),
-    page.nextBefore ? h('div', { class: 'more' }, h('button', { class: 'btn', type: 'button', onclick: () => load(page.nextBefore) }, 'Load older entries')) : null);
+        h('td', { class: 'muted nowrap' }, when(e.time)),
+        h('td', { class: 'nowrap' }, h('span', { class: 'cell-main' }, e.user ?? ''), e.role ? h('span', { class: 'cell-sub' }, e.role) : null),
+        h('td', { class: 'mono nowrap' }, e.action), h('td', { class: 'mono' }, auditTarget(e)), h('td', { class: 'audit-detail c-detail' }, e.detail ?? ''),
+        h('td', { class: 'mono muted c-address' }, e.address ?? ''))))) : empty('No entries match.')),
+    page.nextBefore ? h('div', { class: 'load-more' }, h('button', { class: 'btn', type: 'button', onclick: () => load(page.nextBefore) }, 'Load older entries')) : null);
   };
   await load();
 }
@@ -230,17 +236,17 @@ export async function auditView(main, ui, params) {
 export async function accountView(main, ui) {
   const me = await ui.api('/api/auth/me');
   const source = { local: 'Password', oidc: 'Single sign-on', ldap: 'Directory (LDAP)' }[me.source] ?? 'API key';
-  main.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Your account'))),
-    h('dl', { class: 'kv account-facts' }, h('dt', {}, 'User'), h('dd', {}, me.username), h('dt', {}, 'Role'), h('dd', {}, me.role), h('dt', {}, 'Signed in with'), h('dd', {}, source)));
+  main.append(pageHead('Your account', 'Who you are signed in as, and your password.'),
+    h('dl', { class: 'kv card account-facts' }, h('dt', {}, 'User'), h('dd', {}, me.username), h('dt', {}, 'Role'), h('dd', {}, { admin: 'Administrator', operator: 'Operator', viewer: 'Viewer' }[me.role] ?? me.role), h('dt', {}, 'Signed in with'), h('dd', {}, source)));
 
   if (!me.canChangePassword) {
-    main.append(h('p', { class: 'note' }, me.source === 'oidc' || me.source === 'ldap'
+    main.append(h('p', { class: 'readonly-note' }, icon('info'), me.source === 'oidc' || me.source === 'ldap'
       ? `Your password and role come from your ${me.source === 'ldap' ? 'directory' : 'identity provider'}. Change them there.`
       : 'Your account is defined in the server configuration. Ask the person who runs the server to change its password.'));
     return;
   }
   const error = h('div', { class: 'form-error', role: 'alert' });
-  const form = h('form', { class: 'panel account', onsubmit: async (e) => {
+  const form = h('form', { class: 'card account', onsubmit: async (e) => {
     e.preventDefault();
     const v = Object.fromEntries(new FormData(form));
     if (v.newPassword !== v.confirm) { error.textContent = 'The new passwords do not match.'; return; }
@@ -252,9 +258,9 @@ export async function accountView(main, ui) {
     } catch (err) { error.textContent = err.message; }
   } },
   h('h3', {}, 'Change your password'),
-  h('label', { class: 'field' }, 'Current password', h('input', { type: 'password', name: 'currentPassword', autocomplete: 'current-password', required: true })),
+  h('label', { class: 'field' }, h('span', { class: 'label' }, 'Current password'), h('input', { type: 'password', name: 'currentPassword', autocomplete: 'current-password', required: true })),
   passwordField('New password', 'newPassword', 'new-password'),
-  h('label', { class: 'field' }, 'Repeat the new password', h('input', { type: 'password', name: 'confirm', autocomplete: 'new-password', required: true })),
+  h('label', { class: 'field' }, h('span', { class: 'label' }, 'Repeat the new password'), h('input', { type: 'password', name: 'confirm', autocomplete: 'new-password', required: true })),
   error,
   h('div', {}, h('button', { class: 'btn primary', type: 'submit' }, 'Change password')));
   main.append(form);

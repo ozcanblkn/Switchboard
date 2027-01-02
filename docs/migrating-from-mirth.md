@@ -10,9 +10,9 @@ Export from the Mirth Administrator: a single channel, a channel group, or a bac
 
 ### From the console
 
-On the Channels page, choose **Import from Mirth** (admins only) and pick the XML file. The preview lists each channel with its source, the number of findings by level, and any validation errors. Open a row to read the findings.
+On the Channels page, open **Import and export**, choose **Import from Mirth Connect** (admins only) and pick the XML file. The preview lists each channel with its source, the number of findings by level, and any validation errors. Open a row to read the findings.
 
-Channels that did not convert, or that do not pass the channel validator yet, cannot be selected. Select the rest and choose **Save**. By default they are saved disabled, so no listener opens and no poller starts until you have reviewed them; clear the option if you really want them running straight away. If a channel with the same id already exists, the dialog offers to replace it.
+Channels that did not convert, or that do not pass the channel validator yet, cannot be selected. Select the rest and choose **Save** (the button names what it saves, such as "Save 6 channels"). By default they are saved disabled, so no listener opens and no poller starts until you have reviewed them; clear the option if you really want them running straight away. If a channel with the same id already exists, the dialog offers to replace it.
 
 ### From the command line
 

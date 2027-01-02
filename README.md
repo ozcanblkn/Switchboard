@@ -4,7 +4,7 @@ An open-source HL7 v2 integration engine for .NET. It receives messages over MLL
 
 Channels are plain JSON files. You review them in pull requests, diff them, deploy them by copying a folder, and the engine hot-reloads them. The web console edits the same files through forms, shows what is flowing, what is queued and why something failed, and alerts people when an interface breaks or goes quiet.
 
-![A 30-second tour: dashboard, a channel and its destinations, the channel map, a message compared stage by stage, dark theme](docs/screenshots/demo.gif)
+![A 30-second tour: the channel list, a channel and its destinations, the channel editor, the channel map, a message compared stage by stage, dark theme](docs/screenshots/demo.gif)
 
 [![CI](https://github.com/ozcanblkn/Switchboard/actions/workflows/ci.yml/badge.svg)](https://github.com/ozcanblkn/Switchboard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -36,7 +36,7 @@ Switchboard is built for integration teams that run on .NET and want their inter
 | Channel scripts | Deploy and undeploy scripts, a preprocessor on the raw text, a postprocessor after all destinations; global deploy, undeploy, preprocessor and postprocessor scripts that run around every channel's; a server-wide configuration map (`configuration.json`) read with `$cfg('key')` in scripts and `${cfg:key}` in templates, edited in the console |
 | Alerts | Rules for errors, queue depth and inactivity (with active hours and days), per channel or tag, throttled; sent by e-mail, webhook or into a channel |
 | Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention, with content cleared sooner than metadata and failed messages kept if wanted; metadata-only mode for sensitive feeds; attachment handlers (regular expression, HL7 OBX-5 of type ED, JSON path) that move documents out of the stored message into an attachment store, put them back when sending and offer them as downloads |
-| Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, a map of how all channels connect, message browser with an HL7 field inspector and a field-by-field compare of any two stages (received, transformed, each destination's output), export to HL7 or JSON lines, single and bulk reprocess to all or chosen destinations (as a new message or overwriting the original), removing messages, search by error text, destination and delivery status, content (received, transformed, responses) and size, channel clone, import and export of the whole configuration, dark mode |
+| Console | A channel editor in tabs (summary, source, filter and transform, destinations, scripts) with a form for every connector, filter rule and step, advanced settings folded away, errors shown next to the field and the JSON one click away; test bench, throughput charts, patch bay view of each channel, a map of how all channels connect, message browser with an HL7 field inspector and a field-by-field compare of any two stages (received, transformed, each destination's output), export to HL7 or JSON lines, single and bulk reprocess to all or chosen destinations (as a new message or overwriting the original), removing messages, search by error text, destination and delivery status, content (received, transformed, responses) and size, channel clone, import and export of the whole configuration, dark mode |
 | Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, a start-up state per channel (`initialState`: started, paused or stopped) and a deploy order from `dependsOn`, reprocess, retry now, clear queue, Windows service and systemd support |
 | Security | Users managed in the console, OpenID Connect single sign-on (Entra ID, Keycloak), LDAP and Active Directory sign-in (direct or search-then-bind, LDAPS or StartTLS, groups mapped to roles) ([docs/identity.md](docs/identity.md)), PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), an append-only audit trail with CSV export, login rate limiting, strict security headers and CSP |
 | Privacy | AES-256-GCM encryption of stored message content and attachments with key rotation; patient fields masked server-side for chosen roles (HL7 fields, JSON paths, XPaths, metadata columns); message content kept out of Information-level logs |
@@ -51,11 +51,11 @@ Switchboard is built for integration teams that run on .NET and want their inter
   </tr>
   <tr>
     <td><img src="docs/screenshots/compare.png" alt="A message compared field by field between the received and transformed stages"></td>
-    <td><img src="docs/screenshots/channels.png" alt="Dashboard with throughput chart and the channel list"></td>
+    <td><img src="docs/screenshots/channels.png" alt="Channel list with totals, per-channel counts and the throughput chart"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/channel-form.png" alt="Channel form editor: filter rules and transformer steps"></td>
-    <td><img src="docs/screenshots/messages.png" alt="Message browser with custom metadata columns"></td>
+    <td><img src="docs/screenshots/channel-form.png" alt="Channel editor: destinations listed on the left, the chosen one edited on the right"></td>
+    <td><img src="docs/screenshots/messages.png" alt="Message browser with custom metadata columns and a message open in the side panel"></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/alerts.png" alt="Alert rules and recent notices"></td>
@@ -402,7 +402,7 @@ Moving a channel over is mostly mechanical, and the importer does that part. Giv
 dotnet Switchboard.Server.dll import-mirth north-export.xml --out config/channels --disable
 ```
 
-or choose **Import from Mirth** on the Channels page to preview and save channels from the console. It converts connectors, queues, responses, data types (delimited and X12 included) and batch processing, rule builder rules, mapper and message builder steps, channel scripts, code template libraries and error alerts, rewrites the common E4X patterns (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`), keeps passwords out of the files, and lists everything it could not convert, element by element. The real work left is in E4X-heavy scripts. See [docs/migrating-from-mirth.md](docs/migrating-from-mirth.md).
+or choose **Import and export** then **Import from Mirth Connect** on the Channels page to preview and save channels from the console. It converts connectors, queues, responses, data types (delimited and X12 included) and batch processing, rule builder rules, mapper and message builder steps, channel scripts, code template libraries and error alerts, rewrites the common E4X patterns (`msg['PID']['PID.5']['PID.5.1'].toString()` becomes `msg.get('PID-5.1')`), keeps passwords out of the files, and lists everything it could not convert, element by element. The real work left is in E4X-heavy scripts. See [docs/migrating-from-mirth.md](docs/migrating-from-mirth.md).
 
 ## What it does not do (yet)
 

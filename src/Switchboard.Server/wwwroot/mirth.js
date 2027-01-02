@@ -73,12 +73,12 @@ export function mirthImportDialog({ api, toast, onSaved }) {
       return h('span', { class: 'mirth-state' + (c.exists ? ' warn' : '') }, c.exists ? 'Replaces a channel' : 'Ready');
     };
     fill(preview,
-      result.findings.length ? h('div', { class: 'note mirth-export' }, h('strong', {}, 'For the whole export'), findingList(result.findings)) : null,
-      h('div', { class: 'table-wrap mirth-table' }, h('table', {},
-        h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'hidden' }, 'Select')), h('th', {}, 'Channel'), h('th', {}, 'Source'), h('th', {}, 'Findings'), h('th', {}, 'Status'))),
+      result.findings.length ? h('div', { class: 'banner info mirth-export' }, h('div', {}, h('strong', {}, 'For the whole export'), findingList(result.findings))) : null,
+      h('div', { class: 'table-card mirth-table' }, h('table', { class: 'table' },
+        h('thead', {}, h('tr', {}, h('th', {}, h('span', { class: 'sr-only' }, 'Select')), h('th', {}, 'Channel'), h('th', {}, 'Source'), h('th', {}, 'Findings'), h('th', {}, 'Status'))),
         h('tbody', {}, rows.map(({ channel: c, box }) => h('tr', {},
           h('td', {}, box),
-          h('td', {}, h('span', { class: 'name' }, c.name), h('span', { class: 'sub mono' }, c.id)),
+          h('td', {}, h('span', { class: 'cell-main' }, c.name), h('span', { class: 'cell-sub mono' }, c.id)),
           h('td', { class: 'muted' }, sourceLabel(c.definition)),
           h('td', {}, c.findings.length
             ? h('details', { class: 'mirth-findings' }, h('summary', {}, findingSummary(c.findings)), findingList(c.findings))
@@ -114,7 +114,7 @@ export function mirthImportDialog({ api, toast, onSaved }) {
     } catch (e) {
       if (run !== latest) return;
       status.textContent = '';
-      fill(preview, h('div', { class: 'banner', role: 'alert' }, h('strong', {}, 'Could not read this file. '), e.message));
+      fill(preview, h('div', { class: 'banner error', role: 'alert' }, h('div', {}, h('strong', {}, 'Could not read this file. '), e.message)));
     }
   };
 
@@ -146,16 +146,17 @@ export function mirthImportDialog({ api, toast, onSaved }) {
     }
   });
 
-  const dlg = h('dialog', { class: 'wide', 'aria-labelledby': 'mirth-title' },
+  const dlg = h('dialog', { class: 'wide mirth-dialog', 'aria-labelledby': 'mirth-title' },
     h('form', { method: 'dialog' },
-      h('h2', { id: 'mirth-title' }, 'Import from Mirth'),
-      h('p', { class: 'muted', style: 'margin:0' }, 'Choose a channel, channel group or server export (XML) from the Mirth Administrator. Nothing is saved until you pick the channels to keep.'),
-      h('label', { class: 'field' }, h('span', { class: 'label' }, 'Export file'), file),
-      status, preview,
-      h('div', { class: 'mirth-options' },
-        h('label', { class: 'check' }, disable, 'Save them disabled, so nothing starts before you have reviewed it'),
-        overwriteLabel, serverLabel),
-      h('div', { class: 'buttons' }, h('button', { class: 'btn', value: 'close' }, 'Close'), save)));
+      h('div', { class: 'dialog-head' }, h('h2', { id: 'mirth-title' }, 'Import from Mirth Connect')),
+      h('div', { class: 'dialog-body' },
+        h('p', { class: 'muted' }, 'Choose a channel, channel group or server export (XML) from the Mirth Administrator. Nothing is saved until you pick the channels to keep.'),
+        h('label', { class: 'field' }, h('span', { class: 'label' }, 'Export file'), file),
+        status, preview,
+        h('div', { class: 'mirth-options' },
+          h('label', { class: 'check' }, disable, 'Save them disabled, so nothing starts before you have reviewed it'),
+          overwriteLabel, serverLabel)),
+      h('div', { class: 'dialog-foot' }, h('button', { class: 'btn', value: 'close' }, 'Close'), save)));
   document.body.append(dlg);
   dlg.addEventListener('close', () => dlg.remove());
   dlg.showModal();
