@@ -22,23 +22,47 @@ public sealed record SendRequest(string Message);
 public sealed record TestRequest(JsonElement Channel, string Message);
 public sealed record TextBody(string Text);
 public sealed record ConfigurationBody(IReadOnlyList<ConfigurationEntry>? Entries);
+public sealed record DicomEchoRequest(string Host, int Port, string CalledAeTitle, string? CallingAeTitle, int? TimeoutSeconds);
 
 public static class Endpoints
 {
     public static void MapAuth(this IEndpointRouteBuilder app)
     {
         var auth = app.MapGroup("/api/auth");
-        auth.MapPost("/login", async (LoginRequest req, UserDirectory users, IOptions<SwitchboardOptions> options, HttpContext http) =>
+        auth.MapPost("/login", async (LoginRequest req, UserDirectory users, LdapAuthenticator directory, IOptions<SwitchboardOptions> options,
+            IOptionsMonitor<CookieAuthenticationOptions> cookies, HttpContext http) =>
         {
-            if (!options.Value.LocalLoginAllowed()) return Results.Problem($"Sign in with {options.Value.Oidc.DisplayName}.", statusCode: 403);
-            if (users.Authenticate(req.Username, req.Password) is not { } user)
+            var local = options.Value.LocalLoginAllowed();
+            var ldap = options.Value.Ldap;
+            if (!local && !ldap.Enabled) return Results.Problem($"Sign in with {options.Value.Oidc.DisplayName}.", statusCode: 403);
+            if (local && users.Authenticate(req.Username, req.Password) is { } user)
             {
-                await http.AuditAsync(AuditActions.SignInFailed, detail: "wrong username or password, or the account is disabled", user: req.Username);
-                return Results.Problem("Wrong username or password.", statusCode: 401);
+                await Sessions.SignInAsync(http, user);
+                await http.AuditAsync(AuditActions.SignIn, detail: "password", user: user.Username, role: user.Role);
+                return Results.Ok(new { user.Username, user.Role });
             }
-            await Sessions.SignInAsync(http, user);
-            await http.AuditAsync(AuditActions.SignIn, detail: "password", user: user.Username, role: user.Role);
-            return Results.Ok(new { user.Username, user.Role });
+            // a name Switchboard knows is always a local account, so a directory entry cannot take it over
+            if (ldap.Enabled && users.Find(req.Username ?? "") is null)
+            {
+                var result = await Task.Run(() => directory.Authenticate(req.Username, req.Password), http.RequestAborted);
+                var source = $"{ldap.DisplayName} (LDAP)";
+                switch (result.Outcome)
+                {
+                    case LdapOutcome.Success:
+                        var now = (cookies.Get(CookieAuthenticationDefaults.AuthenticationScheme).TimeProvider ?? TimeProvider.System).GetUtcNow();
+                        await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, Sessions.Create(result.Username!, result.Role!, Sessions.Ldap, signedIn: now));
+                        await http.AuditAsync(AuditActions.SignIn, detail: source, user: result.Username, role: result.Role);
+                        return Results.Ok(new { username = result.Username, role = result.Role });
+                    case LdapOutcome.NoRole:
+                        await http.AuditAsync(AuditActions.SignInFailed, detail: $"{source}: no Switchboard role for this account", user: result.Username);
+                        return Results.Problem("Your account has no Switchboard role. Ask an administrator for access.", statusCode: 403);
+                    case LdapOutcome.Unavailable:
+                        await http.AuditAsync(AuditActions.SignInFailed, detail: $"{source}: the directory could not be used", user: req.Username);
+                        return Results.Problem($"The {ldap.DisplayName} cannot be reached right now. Try again in a few minutes{(local ? ", or sign in with a local account" : "")}.", statusCode: 503);
+                }
+            }
+            await http.AuditAsync(AuditActions.SignInFailed, detail: "wrong username or password, or the account is disabled", user: req.Username);
+            return Results.Problem("Wrong username or password.", statusCode: 401);
         }).AllowAnonymous().RequireRateLimiting("login");
         auth.MapPost("/logout", async (HttpContext http) =>
         {
@@ -182,6 +206,16 @@ public static class Endpoints
             destination.Nudge();
             return Results.Accepted();
         }).RequireAuthorization(Roles.CanOperate);
+
+        // the channel form's connection check for a DICOM peer; admin only, because it opens a connection to any host
+        api.MapPost("/dicom/echo", async (DicomEchoRequest req, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Host) || req.Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(req.CalledAeTitle))
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["echo"] = ["Host, port (1 to 65535) and the called AE title are required."] });
+            var result = await Dicom.EchoAsync(req.Host, req.Port, string.IsNullOrWhiteSpace(req.CallingAeTitle) ? "SWITCHBOARD" : req.CallingAeTitle.Trim(),
+                req.CalledAeTitle.Trim(), Math.Clamp(req.TimeoutSeconds ?? 10, 1, 60), ct);
+            return Results.Ok(new { success = result.Success, response = result.Response, error = result.Error });
+        }).RequireAuthorization(Roles.CanAdminister);
     }
 
     public static void MapMessages(this IEndpointRouteBuilder app)

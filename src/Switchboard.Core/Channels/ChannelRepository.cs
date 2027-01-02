@@ -164,9 +164,24 @@ public static partial class ChannelValidator
             case MllpSource s:
                 if (s.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
                 // only two enabled channels can collide: a disabled copy of a listener can sit next to the original
-                if (c.Enabled && rest.FirstOrDefault(o => o.Enabled && o.Source is MllpSource m && m.Port == s.Port) is { } portOwner)
+                if (c.Enabled && rest.FirstOrDefault(o => o.Enabled && ListenPort(o.Source) == s.Port) is { } portOwner)
                     errors.Add($"source.port {s.Port} is already used by channel '{portOwner.Id}'.");
                 CheckEncoding(s.Encoding, "source.encoding", errors);
+                break;
+            case DicomSource dicom:
+                if (dicom.Port is < 1 or > 65535) errors.Add("source.port must be between 1 and 65535.");
+                else if (c.Enabled && rest.FirstOrDefault(o => o.Enabled && ListenPort(o.Source) == dicom.Port) is { } dicomPortOwner)
+                    errors.Add($"source.port {dicom.Port} is already used by channel '{dicomPortOwner.Id}'.");
+                if (dicom.AeTitle.Length > 0) CheckAeTitle(dicom.AeTitle, "source.aeTitle", errors);
+                foreach (var (title, i) in dicom.AllowedCallingAeTitles.Select((t, i) => (t, i)))
+                    CheckAeTitle(title, $"source.allowedCallingAeTitles[{i}]", errors);
+                foreach (var uid in dicom.SopClasses.Where(u => !UidRegex().IsMatch(u) || u.Length > 64))
+                    errors.Add($"source.sopClasses: '{uid}' is not a UID (digits separated by dots, e.g. 1.2.840.10008.5.1.4.1.1.2).");
+                if (dicom.MaxObjectMegabytes is < 1 or > 512) errors.Add("source.maxObjectMegabytes must be between 1 and 512.");
+                if (dicom.MaxAssociations is < 1 or > 1000) errors.Add("source.maxAssociations must be between 1 and 1000.");
+                if (c.DataType != DataType.Dicom) errors.Add("dataType must be dicom for a DICOM listener, so the object is kept as an attachment.");
+                if (dicom.Batch is not null) errors.Add("source.batch does not apply to a DICOM listener: each stored object is one message.");
+                if (dicom.RespondFrom is not null) errors.Add("source.respondFrom does not apply to a DICOM listener: the peer gets a C-STORE status.");
                 break;
             case WebSource w:
                 if (string.IsNullOrWhiteSpace(w.Path) || !PathRegex().IsMatch(w.Path.Trim('/'))) errors.Add("source.path: use letters, digits, dashes and slashes.");
@@ -247,7 +262,12 @@ public static partial class ChannelValidator
         }
 
         if (c.ProcessingThreads is { } threads && threads is < 1 or > 64) errors.Add("processingThreads must be between 1 and 64.");
-        if (c.Attachments is { } attachments) CheckAttachments(attachments, c, errors);
+        if (c.DataType == DataType.Dicom)
+        {
+            if (c.Attachments is not null) errors.Add("attachments: dicom channels always keep the object as an attachment; remove this setting.");
+            if (!c.Storage.StoreContent) errors.Add("storage.storeContent must be true for dicom channels: the object is kept as an attachment of the stored message.");
+        }
+        else if (c.Attachments is { } attachments) CheckAttachments(attachments, c, errors);
 
         CheckFilter(c.Filter, "filter", c.DataType, errors);
         CheckSteps(c.Transformer, "transformer", c.DataType, errors);
@@ -314,6 +334,18 @@ public static partial class ChannelValidator
                     if (sm.Port is < 1 or > 65535) errors.Add($"{at}.port must be between 1 and 65535.");
                     if (string.IsNullOrWhiteSpace(sm.From)) errors.Add($"{at}.from is required.");
                     if (string.IsNullOrWhiteSpace(sm.To)) errors.Add($"{at}.to is required.");
+                    break;
+                case DicomDestination dd:
+                    if (string.IsNullOrWhiteSpace(dd.Host)) errors.Add($"{at}.host is required.");
+                    if (dd.Port is < 1 or > 65535) errors.Add($"{at}.port must be between 1 and 65535.");
+                    CheckAeTitle(dd.CalledAeTitle, $"{at}.calledAeTitle", errors);
+                    CheckAeTitle(dd.CallingAeTitle, $"{at}.callingAeTitle", errors);
+                    break;
+                case DocumentDestination doc:
+                    if (string.IsNullOrWhiteSpace(doc.Directory)) errors.Add($"{at}.directory is required.");
+                    if (string.IsNullOrWhiteSpace(doc.FileName)) errors.Add($"{at}.fileName is required.");
+                    if (doc.FontSize is < 4 or > 72) errors.Add($"{at}.fontSize must be between 4 and 72 points.");
+                    if (doc.HtmlTemplate && string.IsNullOrEmpty(doc.Template)) errors.Add($"{at}.htmlTemplate is set but there is no template.");
                     break;
             }
             CheckFilter(d.Filter, $"{at}.filter", c.DataType, errors);
@@ -456,6 +488,21 @@ public static partial class ChannelValidator
         else if (d.ColumnNames.Distinct(StringComparer.Ordinal).Count() != d.ColumnNames.Count) errors.Add("delimited.columnNames: a name is used twice.");
         if (d.ColumnNames.Any(n => n.Contains('.') || n.Contains('[') || n.Contains(']')))
             errors.Add("delimited.columnNames: names cannot contain '.', '[' or ']', which paths use.");
+    }
+
+    /// <summary>The TCP port a source listens on itself (not through the web host), or null.</summary>
+    private static int? ListenPort(SourceDefinition source) => source switch
+    {
+        MllpSource m => m.Port,
+        DicomSource d => d.Port,
+        _ => null,
+    };
+
+    /// <summary>DICOM AE titles: 1 to 16 characters of the default character repertoire, no backslash, not only spaces.</summary>
+    private static void CheckAeTitle(string title, string at, List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(title) || title.Length > 16 || title.Any(ch => ch is < ' ' or > '~' or '\\'))
+            errors.Add($"{at}: '{title}' is not an AE title (1 to 16 printable ASCII characters, no backslash).");
     }
 
     private static void CheckSftp(SftpConnection c, string at, List<string> errors)
@@ -624,4 +671,7 @@ public static partial class ChannelValidator
 
     [GeneratedRegex(@"\$\{[^}]+\}")]
     private static partial Regex Placeholder();
+
+    [GeneratedRegex(@"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))+$")]
+    private static partial Regex UidRegex();
 }

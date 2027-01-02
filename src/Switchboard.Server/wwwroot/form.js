@@ -5,10 +5,10 @@ import { h, fill } from './dom.js';
 
 const ENCODINGS = ['utf-8', 'iso-8859-1', 'iso-8859-9', 'windows-1252', 'windows-1254', 'us-ascii'];
 const DRIVERS = [['sqlServer', 'SQL Server'], ['postgres', 'PostgreSQL'], ['sqlite', 'SQLite']];
-const DATA_TYPES = [['hl7v2', 'HL7 v2'], ['json', 'JSON'], ['xml', 'XML'], ['raw', 'Raw text'], ['delimited', 'Delimited (CSV)'], ['x12', 'X12 (EDI)']];
+const DATA_TYPES = [['hl7v2', 'HL7 v2'], ['json', 'JSON'], ['xml', 'XML'], ['raw', 'Raw text'], ['delimited', 'Delimited (CSV)'], ['x12', 'X12 (EDI)'], ['dicom', 'DICOM']];
 
 // an example path per data type, for placeholders and notes
-const PATH_EXAMPLES = { hl7v2: 'MSH-9.1', json: 'patient.ward', xml: '/order/patient/@mrn', delimited: 'row[1].ward', x12: 'NM1[2]-03', raw: '' };
+const PATH_EXAMPLES = { hl7v2: 'MSH-9.1', json: 'patient.ward', xml: '/order/patient/@mrn', delimited: 'row[1].ward', x12: 'NM1[2]-03', dicom: 'modality', raw: '' };
 
 const BATCH_SPLITS = [['hl7', 'HL7 batch: one message per MSH'], ['jsonArray', 'JSON array: one message per element'], ['delimited', 'Delimited: one message per record'],
   ['x12', 'X12: one message per transaction set'], ['script', 'Script: returns an array of strings']];
@@ -44,6 +44,16 @@ const s3Fields = [
   { key: 'connection.secretAccessKey', label: 'Secret access key', kind: 'secret', hint: 'Use ${env:NAME}, or leave both keys empty to read the AWS_* environment variables.' },
   { key: 'connection.sessionToken', label: 'Session token', kind: 'secret', hint: 'Only for temporary credentials.' },
 ];
+
+/** The DICOM destination's connection check: a C-ECHO sent by the server, so it tests the server's own network path. */
+async function dicomEcho(d) {
+  const res = await fetch('/api/dicom/echo', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host: d.host, port: d.port, calledAeTitle: d.calledAeTitle, callingAeTitle: d.callingAeTitle, timeoutSeconds: 10 }) });
+  if (res.status === 403) return 'Only administrators can run the connection check.';
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) return body.errors ? Object.values(body.errors).flat().join(' ') : (body.detail ?? `The check failed (HTTP ${res.status}).`);
+  return body.success ? `${d.calledAeTitle} answered: ${body.response}` : `No answer: ${body.error}`;
+}
 
 const webAuthFields = [
   { key: 'apiKey', label: 'Required X-Api-Key', kind: 'secret', hint: 'Leave the key and the user empty to accept any caller that can reach the port.' },
@@ -149,6 +159,19 @@ export const SOURCES = {
       { key: 'afterRead', label: 'After each row', kind: 'code', lang: 'sql', hint: 'Runs once the row is stored. Columns are available as @name.' },
       { key: 'pollSeconds', label: 'Poll every (s)', kind: 'number', placeholder: '10' },
       { key: 'maxRows', label: 'Rows per poll', kind: 'number', placeholder: '100' },
+    ],
+  },
+  dicom: {
+    label: 'DICOM listener', blurb: 'Receives images and other objects with C-STORE, and answers C-ECHO.',
+    template: { type: 'dicom', port: 11112, aeTitle: 'SWITCHBOARD' },
+    fields: [
+      { key: 'port', label: 'Port', kind: 'number', required: true, hint: '104 is the registered DICOM port; 11112 needs no special rights.' },
+      { key: 'aeTitle', label: 'AE title', placeholder: 'any', hint: 'Peers must call this AE title. Empty accepts any.' },
+      { key: 'host', label: 'Listen on', placeholder: '0.0.0.0' },
+      { key: 'allowedCallingAeTitles', label: 'Accept calls from', kind: 'list', placeholder: 'any AE title', hint: 'Comma-separated calling AE titles, e.g. NORTH_CT, NORTH_MR.' },
+      { key: 'sopClasses', label: 'SOP classes', kind: 'list', placeholder: 'every storage class', hint: 'Comma-separated UIDs, e.g. 1.2.840.10008.5.1.4.1.1.2 for CT images.' },
+      { key: 'maxObjectMegabytes', label: 'Largest object (MB)', kind: 'number', placeholder: '256' },
+      { key: 'maxAssociations', label: 'Max associations', kind: 'number', placeholder: '50' },
     ],
   },
   channel: {
@@ -263,6 +286,30 @@ export const DESTINATIONS = {
       { key: 'attachmentName', label: 'Attachment name', placeholder: 'message-${messageId}.txt' },
     ],
   },
+  dicom: {
+    label: 'DICOM sender', template: { type: 'dicom', name: 'pacs', host: '', port: 104, calledAeTitle: 'PACS' },
+    fields: [
+      { key: 'host', label: 'Host', required: true },
+      { key: 'port', label: 'Port', kind: 'number', required: true },
+      { key: 'calledAeTitle', label: 'Called AE title', required: true, hint: 'The AE title of the receiving system.' },
+      { key: 'callingAeTitle', label: 'Calling AE title', placeholder: 'SWITCHBOARD', hint: 'The receiving system usually has to know it.' },
+      { key: 'echo', label: 'Send C-ECHO', kind: 'action', run: dicomEcho, hint: 'The server calls the peer with the values above, saved or not, and shows the answer.' },
+    ],
+  },
+  document: {
+    label: 'Document writer', template: { type: 'document', name: 'report', directory: 'out/documents', fileName: '${date:yyyy-MM-dd}/${messageId}.pdf' },
+    fields: [
+      { key: 'directory', label: 'Folder', required: true, hint: 'A local path, a UNC path on Windows, or a mounted share on Linux.' },
+      { key: 'fileName', label: 'File name', placeholder: '${messageId}.pdf', hint: 'Templates allowed; subfolders are created.' },
+      { key: 'format', label: 'Format', kind: 'select', options: [['pdf', 'PDF'], ['html', 'HTML'], ['text', 'Plain text']], placeholder: 'PDF' },
+      { key: 'title', label: 'Title', placeholder: 'none', hint: 'Printed at the top. Templates allowed, e.g. Result for ${PID-5.1}.' },
+      { key: 'template', label: 'Template', kind: 'code', lang: 'text', hint: 'Empty writes the message itself. ${message} inserts the message; other ${...} values work as everywhere.' },
+      { key: 'htmlTemplate', label: 'The template is HTML', kind: 'bool', hint: 'HTML output keeps it, with values escaped. PDF and text output turn it into text: no styling, images or borders.' },
+      { key: 'pageSize', label: 'Page size (PDF)', kind: 'select', options: [['a4', 'A4'], ['letter', 'Letter']], placeholder: 'A4' },
+      { key: 'fontSize', label: 'Font size (PDF, pt)', kind: 'number', placeholder: '10' },
+      { key: 'monospaced', label: 'Fixed-width font (PDF)', kind: 'bool', default: true, hint: 'Keeps HL7 segments and columns aligned. PDF text uses the Windows-1252 letters; others lose their accents.' },
+    ],
+  },
   channel: {
     label: 'Channel writer', template: { type: 'channel', name: 'next', channelId: '' },
     fields: [{ key: 'channelId', label: 'Channel', kind: 'channel', required: true }],
@@ -338,8 +385,21 @@ function control(obj, spec, ctx, changed) {
     return h('label', { class: 'check wide', for: id }, input, spec.label);
   }
 
+  if (kind === 'action') {
+    const out = h('span', { class: 'hint', role: 'status' });
+    const button = h('button', { type: 'button', class: 'btn small', onclick: async () => {
+      button.disabled = true;
+      out.textContent = 'Waiting for an answer…';
+      try { out.textContent = await spec.run(obj); } catch (err) { out.textContent = err.message; } finally { button.disabled = false; }
+    } }, spec.label);
+    return h('div', { class: 'field wide' }, h('div', {}, button), out, spec.hint ? h('span', { class: 'hint' }, spec.hint) : null);
+  }
+
   let input;
-  if (kind === 'number') {
+  if (kind === 'list') {
+    input = h('input', { type: 'text', id, value: (value ?? []).join(', '), placeholder: spec.placeholder ?? '', spellcheck: 'false',
+      oninput: () => { const items = input.value.split(',').map((t) => t.trim()).filter(Boolean); write(items.length ? items : undefined); } });
+  } else if (kind === 'number') {
     input = h('input', { type: 'number', id, value: value ?? '', placeholder: spec.placeholder ?? '', required: spec.required || null, inputmode: 'numeric',
       oninput: () => write(input.value === '' ? undefined : Number(input.value)) });
   } else if (kind === 'select' || kind === 'channel' || kind === 'lookup') {
@@ -542,22 +602,27 @@ function source(model, ctx, changed, redraw) {
     h('div', { class: 'type-cards', role: 'radiogroup', 'aria-label': 'Source type' }, Object.entries(SOURCES).map(([t, s]) =>
       h('button', { type: 'button', role: 'radio', 'aria-checked': String(src.type === t), class: 'type-card', onclick: () => {
         if (src.type === t) return;
-        model.source = retype(src, s.template, ['response', 'respondFrom', 'batch']);
+        model.source = retype(src, s.template, t === 'dicom' ? ['response'] : ['response', 'respondFrom', 'batch']);
+        // a DICOM listener produces dicom messages; the object is then always kept as an attachment
+        if (t === 'dicom') { model.dataType = 'dicom'; delete model.attachments; }
         changed(); redraw();
       } }, h('strong', {}, s.label), h('span', {}, s.blurb)))),
     src.type === 'channel' ? h('p', { class: 'form-note' }, 'Point a channel destination in another channel at ', h('code', {}, model.id), ' to send messages here.') : fields(src, spec.fields, ctx, changed),
     h('h4', {}, 'Response'),
     fields(src, [
       { key: 'response', label: 'Answer the sender', kind: 'select', options: [['afterProcessing', 'After processing'], ['onReceive', 'As soon as it is stored'], ['none', 'Never']], placeholder: 'after processing' },
-      { key: 'respondFrom', label: 'Reply with', kind: 'select', options: responders.slice(1), placeholder: 'automatic ACK', hint: 'Forward a destination\'s reply, e.g. the ACK of the receiving system.' },
+      ...(src.type === 'dicom' ? [] : [{ key: 'respondFrom', label: 'Reply with', kind: 'select', options: responders.slice(1), placeholder: 'automatic ACK', hint: 'Forward a destination\'s reply, e.g. the ACK of the receiving system.' }]),
     ], ctx, changed),
-    batchSettings(src, changed, redraw),
+    src.type === 'dicom'
+      ? h('p', { class: 'form-note' }, 'The peer gets Success once the message is stored (as soon as it is stored) or processed, and Processing Failure when it errored. Each object is one message: its metadata as JSON (patientId, studyInstanceUid, modality, tags.<Keyword>) with the object kept as an attachment.')
+      : batchSettings(src, changed, redraw),
   ];
 }
 
 const PATH_NOTES = {
   hl7v2: 'HL7 paths such as PID-5.1 or OBX[2]-5', json: 'dotted JSON paths such as patient.ids[0].value', xml: 'XPath such as /order/patient/@mrn',
   delimited: 'a record and a column such as row[2].name or row[2].3', x12: 'a segment, element and component such as NM1[2]-03 or CLM-05-1', raw: 'any name: raw text is read and written whole',
+  dicom: 'dotted paths into the DICOM metadata such as patientId, modality or tags.InstitutionName',
 };
 
 function filterSection(model, ctx, changed) {
@@ -636,6 +701,10 @@ const ATTACHMENT_HANDLERS = [['regex', 'Regular expression'], ['hl7', 'HL7: OBX-
 
 function attachmentSettings(model, ctx, changed, redraw) {
   const type = model.dataType ?? 'hl7v2';
+  if (type === 'dicom') {
+    return [h('h4', {}, 'Attachments'),
+      h('p', { class: 'form-note' }, 'A DICOM channel always keeps the object (pixel data included) in the attachment store, encrypted when data protection is on, and stores only its metadata in the message. A DICOM sender puts it back when it sends. Keep message content stored: the object belongs to the stored message.')];
+  }
   const settings = model.attachments;
   const select = h('select', { id: 'f-attachments', onchange: () => {
     if (!select.value) delete model.attachments;

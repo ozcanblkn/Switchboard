@@ -173,6 +173,7 @@ public static partial class Attachments
             "" or "octet-stream" => "bin",
             "plain" => "txt",
             "jpeg" => "jpg",
+            "dicom" => "dcm",
             _ when subtype.All(char.IsAsciiLetterOrDigit) && subtype.Length <= 8 => subtype,
             _ => "bin",
         };

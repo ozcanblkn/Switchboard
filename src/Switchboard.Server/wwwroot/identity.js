@@ -69,9 +69,14 @@ export async function signInOptions(form, error) {
         h('code', {}, 'docker compose logs switchboard'), '). Change it under Your account after you sign in; the file is deleted then.')),
     form.querySelector('label.field'));
   }
+  if (providers.ldap) {
+    form.insertBefore(h('p', { class: 'note' }, providers.localLogin
+      ? `Use a Switchboard account or your ${providers.ldap.displayName} account.`
+      : `Use your ${providers.ldap.displayName} account.`), form.querySelector('label.field'));
+  }
   if (!providers.oidc) return;
   const sso = h('a', { class: 'btn sso', href: providers.oidc.url }, `Sign in with ${providers.oidc.displayName}`);
-  if (providers.localLogin) {
+  if (providers.localLogin || providers.ldap) {
     form.append(h('div', { class: 'or', 'aria-hidden': 'true' }, 'or'), sso);
   } else {
     form.querySelectorAll('label.field, button[type="submit"]').forEach((el) => el.remove());
@@ -224,13 +229,13 @@ export async function auditView(main, ui, params) {
 
 export async function accountView(main, ui) {
   const me = await ui.api('/api/auth/me');
-  const source = { local: 'Password', oidc: 'Single sign-on' }[me.source] ?? 'API key';
+  const source = { local: 'Password', oidc: 'Single sign-on', ldap: 'Directory (LDAP)' }[me.source] ?? 'API key';
   main.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Your account'))),
     h('dl', { class: 'kv account-facts' }, h('dt', {}, 'User'), h('dd', {}, me.username), h('dt', {}, 'Role'), h('dd', {}, me.role), h('dt', {}, 'Signed in with'), h('dd', {}, source)));
 
   if (!me.canChangePassword) {
-    main.append(h('p', { class: 'note' }, me.source === 'oidc'
-      ? 'Your password and role come from your identity provider. Change them there.'
+    main.append(h('p', { class: 'note' }, me.source === 'oidc' || me.source === 'ldap'
+      ? `Your password and role come from your ${me.source === 'ldap' ? 'directory' : 'identity provider'}. Change them there.`
       : 'Your account is defined in the server configuration. Ask the person who runs the server to change its password.'));
     return;
   }

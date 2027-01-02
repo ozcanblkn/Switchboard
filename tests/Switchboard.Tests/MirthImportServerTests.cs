@@ -37,7 +37,7 @@ public sealed class MirthImportServerTests
         Assert.Equal(0, router.GetProperty("errors").GetArrayLength());
         Assert.False(router.GetProperty("exists").GetBoolean());
 
-        Assert.False(Channel(preview, "imaging-gateway").TryGetProperty("definition", out _));
+        Assert.Equal("dicom", Channel(preview, "imaging-gateway").GetProperty("definition").GetProperty("source").GetProperty("type").GetString());
         Assert.Contains("hostKeyFingerprint", Channel(preview, "sftp-pickup").GetProperty("errors")[0].GetString(), StringComparison.Ordinal);
         Assert.Equal(3, preview.GetProperty("findings").GetArrayLength());
 
@@ -193,10 +193,10 @@ public sealed class MirthImportServerTests
             var code = MirthImportCommand.Run([export, "--out", output, "--disable"], stdout, new StringWriter());
 
             Assert.Equal(0, code);
-            Assert.Equal(6, Directory.GetFiles(output, "*.json").Length);
+            Assert.Equal(7, Directory.GetFiles(output, "*.json").Length);
             Assert.All(Directory.GetFiles(output, "*.json"), f => Assert.False(Switchboard.Channels.ChannelJson.Deserialize(File.ReadAllText(f)).Enabled));
-            Assert.Contains("6 of 7 channels converted", stdout.ToString(), StringComparison.Ordinal);
-            Assert.Contains($"Wrote 6 channel files to {Path.GetFullPath(output)}.", stdout.ToString(), StringComparison.Ordinal);
+            Assert.Contains("7 of 7 channels converted", stdout.ToString(), StringComparison.Ordinal);
+            Assert.Contains($"Wrote 7 channel files to {Path.GetFullPath(output)}.", stdout.ToString(), StringComparison.Ordinal);
             Assert.Contains("Wrote server/configuration.json;", stdout.ToString(), StringComparison.Ordinal);
             Assert.Contains("\"labHost\": \"lis.north.example\"", File.ReadAllText(Path.Combine(output, "server", "configuration.json")));
 

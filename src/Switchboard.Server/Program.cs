@@ -71,6 +71,8 @@ builder.Services.AddSingleton(sp => new AlertMonitor(
     sp.GetRequiredService<IHttpClientFactory>().CreateClient("alerts"),
     sp.GetRequiredService<ILogger<AlertMonitor>>()) { Mail = settings.Smtp });
 builder.Services.AddSingleton<UserDirectory>();
+builder.Services.AddSingleton<ILdapConnectionFactory, LdapConnectionFactory>();
+builder.Services.AddSingleton<LdapAuthenticator>();
 builder.Services.AddSingleton(sp => new AuditLog(Path.Combine(settings.DataDirectory, "audit.db"), sp.GetRequiredService<ILogger<AuditLog>>()));
 builder.Services.AddHostedService<AuditPruner>();
 builder.Services.AddSingleton<DemoMode>();
@@ -125,6 +127,8 @@ builder.Services.AddSwitchboardTelemetry(settings.Telemetry);
 
 var app = builder.Build();
 _ = app.Services.GetRequiredService<UserDirectory>(); // create the first admin (and log its password) at startup, not on first login
+if (settings.Ldap.Enabled && settings.Ldap.Problem() is { } ldapProblem)
+    app.Logger.LogError("LDAP sign-in is enabled but cannot work: {Problem}", ldapProblem);
 
 app.Use(async (ctx, next) =>
 {

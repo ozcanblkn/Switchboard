@@ -24,6 +24,7 @@ internal sealed partial class MirthChannelConverter
             case "Web Service Listener": return WebServiceListener(props, element);
             case "File Reader": return FileReader(props, element);
             case "Database Reader": return DatabaseReader(props, element);
+            case "DICOM Listener": return DicomListener(props, element);
             case "Channel Reader": return new ChannelSource();
             case "JavaScript Reader":
                 return new ScriptSource
@@ -32,7 +33,7 @@ internal sealed partial class MirthChannelConverter
                     PollSeconds = PollSeconds(props, element) ?? 10,
                 };
             default:
-                Manual(element, $"Switchboard has no {transport} source, so the channel was not converted. Sources available: MLLP, HTTP, SOAP web service, file, SFTP, FTP, S3, database, channel and JavaScript.");
+                Manual(element, $"Switchboard has no {transport} source, so the channel was not converted. Sources available: MLLP, HTTP, SOAP web service, file, SFTP, FTP, S3, database, DICOM, channel and JavaScript.");
                 return null;
         }
     }
@@ -335,14 +336,16 @@ internal sealed partial class MirthChannelConverter
             "Database Writer" => DatabaseWriter(props, name, element, suffix),
             "Channel Writer" => ChannelWriter(props, name, element),
             "SMTP Sender" => SmtpSender(props, name, element, suffix),
+            "DICOM Sender" => DicomSender(props, name, element),
+            "Document Writer" => DocumentWriter(props, name, element),
             "JavaScript Writer" => new ScriptDestination { Name = name, Code = Script(Text(props, "script") ?? "", element) },
             _ => null,
         };
         if (destination is null)
         {
             // the known connectors that can still be left out (raw TCP, WebDAV, an unsupported database) have said why
-            if (transport is not ("TCP Sender" or "File Writer" or "Database Writer" or "Channel Writer"))
-                Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, SOAP web service, file, SFTP, FTP, S3, database, e-mail, channel and JavaScript.");
+            if (transport is not ("TCP Sender" or "File Writer" or "Database Writer" or "Channel Writer" or "DICOM Sender"))
+                Manual(element, $"Switchboard has no {transport} destination; it was left out. Destinations available: MLLP, HTTP, SOAP web service, file, SFTP, FTP, S3, database, e-mail, DICOM, document, channel and JavaScript.");
             return null;
         }
 

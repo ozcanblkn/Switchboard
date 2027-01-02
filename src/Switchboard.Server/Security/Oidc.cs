@@ -55,8 +55,8 @@ public static class OidcIdentity
     private static readonly string[] DefaultScopes = ["openid", "profile", "email"];
     private static readonly string[] FallbackNameClaims = ["preferred_username", "email", "upn", "name", "sub"];
 
-    /// <summary>Local sign-in can only be turned off while single sign-on is on, so a configuration mistake cannot lock everyone out.</summary>
-    public static bool LocalLoginAllowed(this SwitchboardOptions options) => options.LocalLogin || !options.Oidc.Enabled;
+    /// <summary>Local sign-in can only be turned off while single sign-on or LDAP is on, so a configuration mistake cannot lock everyone out.</summary>
+    public static bool LocalLoginAllowed(this SwitchboardOptions options) => options.LocalLogin || !(options.Oidc.Enabled || options.Ldap.Enabled);
 
     public static string? NameOf(IEnumerable<Claim> claims, OidcOptions options)
     {

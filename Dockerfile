@@ -14,6 +14,8 @@ LABEL org.opencontainers.image.source="https://github.com/ozcanblkn/Switchboard"
       org.opencontainers.image.description="Switchboard: an open-source HL7 v2 integration engine" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
+# OpenLDAP client library for LDAP sign-in (System.DirectoryServices.Protocols loads libldap.so.2)
+RUN apt-get update && apt-get install -y --no-install-recommends libldap2 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app .
 # /config: channels, templates and lookups (mount your git checkout here)
 # /data:   message store and the generated first admin password

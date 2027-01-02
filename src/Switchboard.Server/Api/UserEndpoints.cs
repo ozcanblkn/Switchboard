@@ -24,6 +24,7 @@ public static class UserEndpoints
             // only that a generated password is waiting, never the password: the page points at the file and the log
             firstSignIn = users.InitialPasswordPending,
             oidc = options.Value.Oidc.Enabled ? new { displayName = options.Value.Oidc.DisplayName, url = OidcIdentity.ChallengePath } : null,
+            ldap = options.Value.Ldap.Enabled ? new { displayName = options.Value.Ldap.DisplayName } : null,
         })).AllowAnonymous();
 
         auth.MapGet("/oidc/login", async (HttpContext http, IOptions<SwitchboardOptions> options, ILoggerFactory logs) =>

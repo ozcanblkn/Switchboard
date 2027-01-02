@@ -45,7 +45,11 @@ public sealed class SwitchboardOptions
     /// <summary>Single sign-on with an OpenID Connect provider such as Entra ID or Keycloak.</summary>
     public OidcOptions Oidc { get; set; } = new();
 
-    /// <summary>Username and password sign-in. Turning it off takes effect only while OIDC is enabled, so nobody is locked out.</summary>
+    /// <summary>Password sign-in against an LDAP directory or Active Directory; see docs/identity.md.</summary>
+    public LdapOptions Ldap { get; set; } = new();
+
+    /// <summary>Sign-in with users Switchboard stores or configures. Turning it off takes effect only while OIDC or LDAP
+    /// is enabled, so nobody is locked out.</summary>
     public bool LocalLogin { get; set; } = true;
 
     /// <summary>Days the audit trail keeps an entry; 0 keeps everything.</summary>

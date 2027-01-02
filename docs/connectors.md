@@ -1,4 +1,4 @@
-# File transfer connectors
+# File transfer, DICOM and document connectors
 
 Switchboard reads and writes files in four places: local or shared folders (`file`), SSH servers (`sftp`), FTP and FTPS servers (`ftp`) and Amazon S3 or S3-compatible object stores (`s3`). All four behave the same way, so a channel can move between them by changing the connection block.
 
@@ -82,8 +82,72 @@ Requests are signed with AWS Signature Version 4 over the server's own HTTP clie
 
 Throttling (429, 503), server errors, missing credentials, `403 Forbidden` and `404` (a bucket not created yet) are retried from the queue; any other rejection, such as a malformed request, fails the delivery.
 
+## DICOM
+
+A `dicom` source is a C-STORE SCP: modalities, PACS and other DICOM systems store objects to it, and each object becomes one message. A `dicom` destination is a C-STORE SCU that sends the object on. Both use [fo-dicom](https://github.com/fo-dicom/fo-dicom) (MS-PL). A channel with a DICOM source has the `dicom` data type, described in [data-types.md](data-types.md#dicom).
+
+```jsonc
+"dataType": "dicom",
+"source": { "type": "dicom", "port": 11112, "aeTitle": "NORTH_GW", "allowedCallingAeTitles": ["NORTH_CT1", "NORTH_MR1"] },
+"filter": { "rules": [{ "field": "modality", "op": "in", "values": ["CT", "MR"] }] },
+"destinations": [
+  { "type": "dicom", "name": "pacs", "host": "pacs.north.example", "port": 104, "calledAeTitle": "NORTH_PACS", "callingAeTitle": "NORTH_GW" }
+]
+```
+
+| Source setting | Default | Meaning |
+|---|---|---|
+| `host`, `port` | `0.0.0.0`, required | Where the listener accepts associations. The port must not be used by another MLLP or DICOM listener. |
+| `aeTitle` | `SWITCHBOARD` | The AE title peers must call. Associations calling another title are refused (called AE not recognised). Empty accepts any. |
+| `allowedCallingAeTitles` | any | Calling AE titles allowed to associate; others are refused (calling AE not recognised). |
+| `sopClasses` | every storage class | SOP class UIDs to accept, such as `1.2.840.10008.5.1.4.1.1.2` (CT Image Storage). Other presentation contexts are rejected. |
+| `maxObjectMegabytes` | 256 | Larger objects are refused with Out of Resources (A700). At most 512. |
+| `maxAssociations` | 50 | Concurrent associations. |
+
+C-ECHO is always answered. The listener accepts whichever transfer syntax the peer proposes first and stores the object in it. The peer gets Success once the message is stored (`response: onReceive`) or processed (the default), and Processing Failure (0110) when the message fails, so a modality can send again. A filtered object is still answered with Success: the channel received it and chose not to pass it on. The sourceMap has `remoteAddress`, `callingAe`, `calledAe`, `sopClassUid` and `sopInstanceUid`.
+
+The object itself never sits in the message text: the channel moves the `object` field into the attachment store before the message is stored, and the destination puts it back when it sends. It is encrypted at rest with the message content when an encryption key is set, deleted with the message by retention, and offered as a `.dcm` download in the message detail (not to masked roles). For this reason a dicom channel must store content, and its attachment handler cannot be changed.
+
+| Destination setting | Default | Meaning |
+|---|---|---|
+| `host`, `port` | required | The receiving SCP. |
+| `calledAeTitle` | required | Its AE title. |
+| `callingAeTitle` | `SWITCHBOARD` | The AE title Switchboard calls with; most archives only accept known calling titles. |
+| `timeoutSeconds` | 30 | For the connection, the association and each response. |
+
+The destination sends the object exactly as it was received, with the original transfer syntax and pixel data; edits to the metadata in a transformer are not written into it. It only works on dicom channels. Success and Warning statuses are delivered. Out of Resources (A7xx), Processing Failure (0110), Resource Limitation (0213), a refused association, a timeout and network errors are retried from the queue; any other status (SOP class not supported, data set does not match, Cannot Understand and so on) fails the delivery.
+
+The destination form has **Check connection (C-ECHO)**, which calls the peer with the values in the form, saved or not (`POST /api/dicom/echo`, admins only).
+
+DICOM over TLS, storage commitment, C-FIND, C-MOVE and modality worklist are not supported. Keep DICOM links on a trusted network or behind a TLS tunnel.
+
+## Document writer
+
+A `document` destination writes each message as a PDF, an HTML page or a text file into a folder. Files are written under a `.part` name and renamed, the file name is a template (subfolders are created, values are cleaned so they cannot add path separators, and a name that leaves the folder fails the delivery), and a disk error is retried from the queue.
+
+```jsonc
+{ "type": "document", "name": "discharge letter", "directory": "/srv/letters", "fileName": "${date:yyyy-MM}/${PID-3.1}-${messageId}.pdf",
+  "title": "Discharge summary for ${PID-5.2} ${PID-5.1}",
+  "template": "Patient: ${PID-5}\nMRN: ${PID-3.1}\nWard: ${PV1-3.1}\n\n${message}" }
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `directory`, `fileName` | required, `${messageId}.pdf` | Where the file goes. |
+| `format` | `pdf` | `pdf`, `html` or `text`. |
+| `template` | the message | Text with `${...}` placeholders; `${message}` is the outbound message. |
+| `htmlTemplate` | `false` | The template is HTML. |
+| `title` | none | A heading on the first page, and the document title; a template. |
+| `pageSize` | `a4` | `a4` or `letter` (PDF). |
+| `fontSize` | 10 | Points, 4 to 72 (PDF). |
+| `monospaced` | `true` | Courier, which keeps HL7 segments and fixed-width columns aligned; `false` uses Helvetica (PDF). |
+
+PDF output is plain text laid out on pages: each line of the content (each HL7 segment, since segments end in a carriage return) starts a new line, long lines wrap at a space, pages are numbered at the foot, and the file is PDF 1.4 with compressed pages. Switchboard writes it itself, with no PDF library. It uses the standard PDF fonts, so text is limited to the Windows-1252 character set: accented letters outside it are written without the accent (ş as s, ğ as g), and other scripts (Greek, Cyrillic, Arabic, Chinese) become `?`. Use HTML output for those.
+
+HTML output wraps the message, or a text template, in a `<pre>` block of a small page. With `htmlTemplate` the template is the page: every placeholder value, `${message}` included, is HTML-escaped, so message content cannot add markup or scripts. A template that holds a whole document (`<html>...`) is written as it is; anything else goes inside the page's body. PDF and text output turn an HTML template into text: paragraphs, headings and rows become lines, table cells are separated by tabs, list items get a dash, `<pre>` keeps its spacing, and styling, images and borders are dropped.
+
 ## From Mirth Connect
 
-The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
+The importer converts the File Reader and File Writer with the `FILE`, `SFTP`, `FTP`, `S3` and `SMB` schemes, the DICOM Listener and Sender, and the Document Writer; see [migrating-from-mirth.md](migrating-from-mirth.md). WebDAV is not supported.
 
 The SOAP web service source and destination, and the HTTP source's response settings, are described in [web-services.md](web-services.md).

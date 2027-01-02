@@ -16,7 +16,7 @@ flowchart LR
     Engine["ChannelEngine"]
     Runtime["ChannelRuntime (one per channel)"]
     Dest["DestinationRuntime (one per destination)"]
-    Conn["Connectors: MLLP, HTTP, SOAP, file, SFTP, FTP, S3, database, SMTP, channel, script"]
+    Conn["Connectors: MLLP, HTTP, SOAP, DICOM, file, SFTP, FTP, S3, database, SMTP, document, channel, script"]
     Alerts["AlertMonitor: error, queue depth, inactivity rules"]
     Steps["StepRunner: filters and declarative steps"]
     Scripts["ScriptHost: sandboxed JavaScript"]
@@ -152,6 +152,8 @@ Every destination connector maps its failures onto two classes, and the queue ac
 | FTP, FTPS | connection, login, untrusted certificate, server refusals (missing directory, permission, disk full) | file name that leaves the target directory |
 | S3 | connection, timeout, missing credentials, 403, 404, 408, 429, 5xx | other 4xx (malformed request), key that leaves the prefix |
 | SMTP | connection, TLS, authentication, 4xx replies | 5xx replies (unknown recipient), invalid addresses |
+| DICOM | connection, timeout, refused association, Out of Resources (A7xx), Processing Failure (0110), Resource Limitation (0213) | other failure statuses (SOP class not supported, data set does not match), a message without a DICOM object |
+| Document | disk errors (missing permission, disk full) | file name that leaves the target directory |
 
 An exception a connector does not classify is treated as transient and logged, so an unexpected driver error leaves the message in the queue instead of stopping the channel.
 

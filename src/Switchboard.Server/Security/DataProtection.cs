@@ -25,7 +25,13 @@ public sealed class MaskingOptions
     public static readonly string[] DefaultRoles = [Security.Roles.Viewer];
     public static readonly string[] DefaultFields = ["PID-5", "PID-7", "PID-11", "PID-13", "PID-14", "PID-19", "NK1-2", "NK1-4", "NK1-5"];
     // FHIR resources carry the same data as the PID fields above under these names
-    public static readonly string[] DefaultJsonPaths = ["$..name", "$..birthDate", "$..address", "$..telecom"];
+    public static readonly string[] DefaultJsonPaths =
+    [
+        "$..name", "$..birthDate", "$..address", "$..telecom",
+        // dicom messages: the headline keys and the matching attribute keywords under tags
+        "$..patientName", "$..patientBirthDate", "$..PatientName", "$..PatientBirthDate", "$..PatientAddress",
+        "$..PatientTelephoneNumbers", "$..OtherPatientNames", "$..PatientBirthName", "$..PatientMotherBirthName",
+    ];
     public static readonly string[] DefaultXPaths =
         ["//*[local-name()='name' or local-name()='birthDate' or local-name()='birthTime' or local-name()='address' or local-name()='addr' or local-name()='telecom']"];
 

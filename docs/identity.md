@@ -1,9 +1,10 @@
-# Users, single sign-on and the audit trail
+# Users, single sign-on, directory sign-in and the audit trail
 
-Switchboard has to answer two questions an auditor will ask about any system that carries patient data: who can get in, and who did what. This page covers the three parts that answer them:
+Switchboard has to answer two questions an auditor will ask about any system that carries patient data: who can get in, and who did what. This page covers the parts that answer them:
 
 - **Users** managed by the server, with roles, in the console and the API.
 - **Single sign-on** through an OpenID Connect provider such as Microsoft Entra ID or Keycloak.
+- **Directory sign-in** against LDAP or Active Directory, with groups mapped to roles.
 - **The audit trail**, an append-only record of sign-ins, content views and changes.
 
 ## Users
@@ -138,6 +139,80 @@ To use security groups instead of app roles, add a groups claim under **Token co
 ```
 
 If you map client roles into the ID token without a flat claim, `RoleClaim` can point into the JSON: `resource_access.switchboard.roles`. This setup was tested end to end against Keycloak 26.0.
+
+## LDAP and Active Directory
+
+With `Switchboard:Ldap:Enabled`, the password form on the sign-in page also accepts directory accounts ("Use your _DisplayName_ account"). Switchboard checks the password with an LDAP bind and maps the user's groups to a role, like the OpenID Connect mapping. It works with Active Directory, OpenLDAP, 389 Directory Server and other LDAP v3 directories.
+
+There are two ways to find the account:
+
+- **Direct bind.** `UserDnTemplate` turns the user name into the name to bind as: a DN (`uid={0},ou=people,dc=north,dc=example`), an Active Directory user principal name (`{0}@north.example`) or a down-level name (`NORTH\{0}`). No service account is needed. With a DN template the user's own entry is then read for its groups.
+- **Search, then bind.** A service account (`BindDn`, `BindPassword`; empty searches anonymously) finds the user under `SearchBase` with `UserFilter`, and Switchboard binds as the entry found with the user's password. Use it when users sign in with an attribute that is not in their DN (`sAMAccountName`, `mail`), when the DN depends on the department, or to read groups the user cannot read.
+
+```jsonc
+"Ldap": {
+  "Enabled": true,
+  "DisplayName": "NORTH directory",
+  "Host": "dc1.north.example",
+  "Security": "Ldaps",
+  "SearchBase": "OU=Staff,DC=north,DC=example",
+  "UserFilter": "(&(objectCategory=person)(objectClass=user)(sAMAccountName={0}))",
+  "BindDn": "CN=svc-switchboard,OU=Service Accounts,DC=north,DC=example",
+  "BindPassword": "${env:SWITCHBOARD_LDAP_PASSWORD}",
+  "NameAttribute": "sAMAccountName",
+  "RoleMappings": {
+    "Switchboard Admins": "admin",
+    "CN=Interface Analysts,OU=Groups,DC=north,DC=example": "operator",
+    "Switchboard Viewers": "viewer"
+  },
+  "DefaultRole": "none"
+}
+```
+
+An OpenLDAP directory with direct bind:
+
+```jsonc
+"Ldap": {
+  "Enabled": true,
+  "Host": "ldap.north.example",
+  "Security": "StartTls",
+  "UserDnTemplate": "uid={0},ou=people,dc=north,dc=example",
+  "GroupSearchBase": "ou=groups,dc=north,dc=example",
+  "GroupFilter": "(&(objectClass=groupOfNames)(member={dn}))",
+  "RoleMappings": { "switchboard-admins": "admin", "switchboard-operators": "operator" },
+  "DefaultRole": "viewer"
+}
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Enabled` | `false` | Turns LDAP sign-in on |
+| `DisplayName` | `directory` | Shown on the sign-in page and in the audit trail (`NORTH directory (LDAP)`) |
+| `Host`, `Port` | , 389 or 636 | The directory server. `Port` 0 uses 389, or 636 with `Ldaps` |
+| `Security` | `StartTls` | `Ldaps` (TLS from the first byte), `StartTls` (port 389, upgraded before anything is sent) or `None` (passwords in clear text: a test directory only) |
+| `UserDnTemplate` | | Direct bind, with `{0}` for the user name. In a DN the name is escaped, so `x,ou=admins` cannot change the DN |
+| `SearchBase` | | Search then bind: where to look for users (whole subtree) |
+| `UserFilter` | `(&(objectClass=person)(uid={0}))` | The search, with `{0}` for the user name, escaped so `*` and `)` match only themselves. It must match exactly one entry |
+| `BindDn`, `BindPassword` | anonymous | The service account. The password can be plain text, `${env:NAME}`, or the environment variable `Switchboard__Ldap__BindPassword` |
+| `GroupAttribute` | `memberOf` | Attribute of the user entry that lists its groups (Active Directory; OpenLDAP with the memberof overlay) |
+| `GroupSearchBase`, `GroupFilter` | , `(member={dn})` | Also search for groups, for directories without a member-of attribute. `{dn}` is the user's DN and `{0}` the user name, both escaped. In search mode the service account runs it |
+| `NameAttribute` | what the user typed | Attribute used as the user name in the console and the audit trail, such as `sAMAccountName` or `uid` |
+| `RoleMappings` | | Group DN, or group name (the first value of the DN, usually the CN), to role. Matching ignores case. When several groups match, the highest role wins |
+| `DefaultRole` | none | Role for accounts in no mapped group. Empty or `none` refuses them |
+| `TimeoutSeconds` | 10 | For the connection and each operation |
+
+Things to know:
+
+- **Passwords are never sent in clear text by default.** Use `Ldaps` or `StartTls`. The server certificate is checked by the operating system: on Windows against the machine's trusted roots, on Linux by OpenLDAP's libldap against the CA bundle in `/etc/ldap/ldap.conf` (`TLS_CACERT`) or the `LDAPTLS_CACERT` environment variable. For an internal CA in the container, mount its certificate and set `LDAPTLS_CACERT=/certs/north-ca.pem`. There is no "trust any certificate" setting, and no pinning.
+- **Linux needs libldap.** The Docker image installs `libldap2`. On a plain Linux host install OpenLDAP's client library (`libldap2` on Ubuntu 24.04 and Debian 13, `libldap-2.5-0` on Debian 12, `openldap` on RHEL); without it sign-in answers 503 and the log says the library is missing.
+- **Nested groups in Active Directory.** `memberOf` lists direct groups only. To count groups inside groups, set `GroupSearchBase` to the groups OU and `GroupFilter` to `(member:1.2.840.113556.1.4.1941:={dn})`, with search-then-bind so the service account runs it.
+- **Direct bind with a user principal name** (`{0}@north.example`) does not know the user's DN, so it reads no groups and the `DefaultRole` decides. Use search-then-bind to map groups in Active Directory.
+- **Local accounts come first.** The form tries the name as a local account, then in the directory. A name that exists as a local or configuration user is never looked up in the directory, so a directory entry called `admin` cannot become the local admin. Password changes for directory accounts happen in the directory.
+- **Empty passwords are refused** before anything is sent: many directories treat a bind with an empty password as anonymous and report success.
+- **Sessions.** Like single sign-on, directory users are not stored. The role is decided at sign-in and kept for at most eight hours; after that the user signs in again and current group membership applies. To end every directory session at once, turn off `Ldap:Enabled` and restart.
+- **Role mappings in the environment.** Keys in environment variables cannot hold `=` or `,`, so map by group name there (`Switchboard__Ldap__RoleMappings__Switchboard Admins=admin` works in most service managers) or keep DN mappings in `appsettings.json`.
+- **Failures.** A wrong password or an unknown user answers 401 "Wrong username or password". An account in no mapped group answers 403 "Your account has no Switchboard role". An unreachable directory, a TLS failure or a refused service account answers 503 and is logged with the reason; local accounts still sign in. Every refusal is in the audit trail as `auth.sign-in-failed`, and the sign-in rate limit counts directory attempts too.
+- `Switchboard:LocalLogin: false` refuses local passwords while LDAP or OpenID Connect is enabled; the form stays for directory accounts.
 
 ## The audit trail
 

@@ -283,8 +283,8 @@ async function dashboardView(main) {
   });
 }
 
-const SOURCE_LABELS = { mllp: 'MLLP', http: 'HTTP', soap: 'SOAP', file: 'File', sftp: 'SFTP', ftp: 'FTP', s3: 'S3', database: 'Database', channel: 'Channel reader', script: 'JavaScript', email: 'E-mail' };
-const DATA_TYPES = { hl7v2: 'HL7 v2', json: 'JSON', xml: 'XML', raw: 'Raw text', delimited: 'Delimited', x12: 'X12' };
+const SOURCE_LABELS = { mllp: 'MLLP', http: 'HTTP', soap: 'SOAP', file: 'File', sftp: 'SFTP', ftp: 'FTP', s3: 'S3', dicom: 'DICOM', database: 'Database', channel: 'Channel reader', script: 'JavaScript', email: 'E-mail' };
+const DATA_TYPES = { hl7v2: 'HL7 v2', json: 'JSON', xml: 'XML', raw: 'Raw text', delimited: 'Delimited', x12: 'X12', dicom: 'DICOM' };
 
 /** "MLLP 0.0.0.0:6661" reads better as a label and an address. */
 function connectorCell(c) {
@@ -475,6 +475,8 @@ function sendDialog(c) {
 function sampleFor(type) {
   if (type === 'json') return JSON.stringify({ patient: { mrn: 'MRN100001', name: 'Jane Doe' }, event: 'admit' }, null, 2);
   if (type === 'xml') return '<order id="ORD1"><patient mrn="MRN100001"><name>Jane Doe</name></patient></order>';
+  // metadata only: the test bench has no object to send, so a DICOM sender would report that
+  if (type === 'dicom') return JSON.stringify({ patientId: 'MRN100001', patientName: 'Doe^Jane', modality: 'CT', accessionNumber: 'ACC1001', studyInstanceUid: '2.25.271828182845904523536028747135266249', tags: { InstitutionName: 'NORTH' } }, null, 2);
   const ts = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
   return [`MSH|^~\\&|HIS|NORTH|SWITCHBOARD|NORTH|${ts}||ADT^A01|TEST${ts.slice(8)}|P|2.5`, `EVN|A01|${ts}`,
     'PID|1||MRN100001^^^NORTH^MR||Doe^Jane^Q||19800101|F', 'PV1|1|I|ICU^04^A'].join('\n');

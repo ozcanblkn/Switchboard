@@ -101,7 +101,7 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
     /// <summary>
     /// Mirth's attachment handler. A regular expression (Mirth keeps one or more under regex.pattern or regex.exp keys,
     /// with a media type under regex.mimetype) becomes the regex handler; "Entire Message" becomes a pattern that takes
-    /// the whole message. JavaScript, DICOM and custom handlers have no equivalent.
+    /// the whole message. JavaScript and custom handlers have no equivalent; dicom channels extract the object on their own.
     /// </summary>
     private AttachmentSettings? AttachmentsOf(bool storeContent)
     {
@@ -109,6 +109,11 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
         var type = Text(props, "type");
         if (type is null or "None") return null;
         const string element = "attachments";
+        if (_dataType == DataType.Dicom)
+        {
+            Info(element, $"Mirth extracted attachments ({type}). A dicom channel always keeps the object as an attachment, so no handler is set.");
+            return null;
+        }
         if (!storeContent)
         {
             Info(element, $"Mirth extracted attachments ({type}), but the channel stores no content, so Switchboard has nothing to extract.");
@@ -358,6 +363,9 @@ internal sealed partial class MirthChannelConverter(XElement channel, string id,
             case "RAW": return DataType.Raw;
             case "DELIMITED": return DataType.Delimited;
             case "EDI/X12" or "X12": return DataType.X12;
+            case "DICOM":
+                Warn(element, "Mirth presented DICOM objects as XML (elements such as tag00100020). Switchboard's dicom messages are JSON: patientId, studyInstanceUid, modality and tags.<Keyword>, e.g. tags.InstitutionName. Rewrite filters and steps that read DICOM attributes.");
+                return DataType.Dicom;
             default:
                 Warn(element, $"Switchboard has no {mirth} data type; raw is used. Parse the text in a script step.");
                 return DataType.Raw;

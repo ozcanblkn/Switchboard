@@ -464,9 +464,22 @@ public sealed class MirthImportTests
     [Fact]
     public void A_source_switchboard_does_not_have_means_no_definition()
     {
-        var channel = ServerChannel("imaging-gateway");
+        var channel = One(Channel("Queue reader", "JMS Listener", "<destinationName>orders</destinationName>"));
         Assert.Null(channel.Definition);
-        Finding(channel, FindingLevel.Manual, "source (DICOM Listener)", "was not converted");
+        Finding(channel, FindingLevel.Manual, "source (JMS Listener)", "was not converted");
+    }
+
+    [Fact]
+    public void Dicom_listener_in_the_server_export_becomes_a_dicom_source()
+    {
+        var channel = ServerChannel("imaging-gateway");
+        var definition = channel.Definition!;
+        var source = Assert.IsType<DicomSource>(definition.Source);
+        Assert.Equal((104, "0.0.0.0", ""), (source.Port, source.Host, source.AeTitle));
+        Assert.Equal(DataType.Dicom, definition.DataType);
+        Finding(channel, FindingLevel.Warning, "channel", "tags.InstitutionName");
+        Finding(channel, FindingLevel.Info, "source (DICOM Listener)", "any called AE title");
+        Assert.Empty(ChannelValidator.Validate(definition, []));
     }
 
     [Fact]
@@ -487,10 +500,10 @@ public sealed class MirthImportTests
         var report = MirthImportReport.Format(Server.Value, MirthImportReport.Validate(definitions, []));
 
         Assert.Contains("Lab Results Router  ->  lab-results-router.json", report, StringComparison.Ordinal);
-        Assert.Contains("Imaging Gateway  (not converted)", report, StringComparison.Ordinal);
-        Assert.Contains("  manual   source (DICOM Listener): ", report, StringComparison.Ordinal);
+        Assert.Contains("Imaging Gateway  ->  imaging-gateway.json", report, StringComparison.Ordinal);
+        Assert.Contains("  info     source (DICOM Listener): ", report, StringComparison.Ordinal);
         Assert.Contains("  invalid  source.connection.hostKeyFingerprint", report, StringComparison.Ordinal);
-        Assert.Contains("6 of 7 channels converted", report, StringComparison.Ordinal);
+        Assert.Contains("7 of 7 channels converted", report, StringComparison.Ordinal);
         Assert.Contains("1 channel does not pass validation yet.", report, StringComparison.Ordinal);
     }
 
@@ -579,6 +592,7 @@ public sealed class MirthImportTests
     [InlineData("RAW", DataType.Raw)]
     [InlineData("DELIMITED", DataType.Delimited)]
     [InlineData("EDI/X12", DataType.X12)]
+    [InlineData("DICOM", DataType.Dicom)]
     [InlineData("NCPDP", DataType.Raw)]
     public void Data_types_map_to_the_channel_data_type(string mirth, DataType expected)
     {
@@ -1047,5 +1061,85 @@ public sealed class MirthImportTests
             ScriptDestination("Archive", queue: "<queueEnabled>false</queueEnabled><reattachAttachments>false</reattachAttachments>")));
 
         Assert.False(channel.Definition!.Destinations.Single().Reattach);
+    }
+
+    // ---------------------------------------------------------------- DICOM and documents
+
+    private static string Connector(string name, string transport, string properties, int id = 1) => $"""
+        <connector>
+          <metaDataId>{id}</metaDataId>
+          <name>{name}</name>
+          <properties><destinationConnectorProperties><queueEnabled>false</queueEnabled></destinationConnectorProperties>{properties}</properties>
+          <transportName>{transport}</transportName>
+          <enabled>true</enabled>
+        </connector>
+        """;
+
+    [Fact]
+    public void Dicom_listener_and_sender_become_dicom_connectors()
+    {
+        var channel = One(Channel("Modality router", "DICOM Listener",
+            "<listenerConnectorProperties><host>0.0.0.0</host><port>11112</port></listenerConnectorProperties><applicationEntity>NORTH_GW</applicationEntity><tls>notls</tls>",
+            Connector("PACS", "DICOM Sender", "<host>pacs.north.example</host><port>104</port><applicationEntity>NORTH_PACS</applicationEntity>"
+                + "<localApplicationEntity>NORTH_GW</localApplicationEntity><template>${DICOMMESSAGE}</template><rspTo>45000</rspTo><stgcmt>true</stgcmt><tls>notls</tls>"),
+            dataType: "DICOM"));
+
+        var definition = channel.Definition!;
+        Assert.Equal(DataType.Dicom, definition.DataType);
+        var source = Assert.IsType<DicomSource>(definition.Source);
+        Assert.Equal((11112, "NORTH_GW"), (source.Port, source.AeTitle));
+        var pacs = Assert.IsType<DicomDestination>(Assert.Single(definition.Destinations));
+        Assert.Equal(("pacs.north.example", 104, "NORTH_PACS", "NORTH_GW", 45), (pacs.Host, pacs.Port, pacs.CalledAeTitle, pacs.CallingAeTitle, pacs.TimeoutSeconds));
+        Finding(channel, FindingLevel.Warning, "destination 'PACS' (DICOM Sender)", "storage commitment");
+        Assert.Empty(ChannelValidator.Validate(definition, []));
+    }
+
+    [Fact]
+    public void Dicom_tls_and_a_dicom_sender_on_another_data_type_need_manual_work()
+    {
+        var tls = One(Channel("Secure", "DICOM Listener", "<listenerConnectorProperties><port>2762</port></listenerConnectorProperties><tls>aes</tls>", dataType: "DICOM"));
+        Finding(tls, FindingLevel.Manual, "source (DICOM Listener)", "TLS");
+
+        var hl7 = One(Channel("HL7 to PACS", "Channel Reader", "", Connector("PACS", "DICOM Sender", "<host>pacs</host><port>104</port><applicationEntity>PACS</applicationEntity>")));
+        Assert.Empty(hl7.Definition!.Destinations);
+        Finding(hl7, FindingLevel.Manual, "destination 'PACS' (DICOM Sender)", "cannot build a DICOM object");
+    }
+
+    [Fact]
+    public void A_listener_on_another_data_type_switches_the_channel_to_dicom()
+    {
+        var channel = One(Channel("Raw DICOM", "DICOM Listener", "<listenerConnectorProperties><port>11112</port></listenerConnectorProperties>", dataType: "RAW"));
+
+        Assert.Equal(DataType.Dicom, channel.Definition!.DataType);
+        Finding(channel, FindingLevel.Warning, "source (DICOM Listener)", "needs the dicom data type");
+    }
+
+    [Fact]
+    public void Document_writer_becomes_a_document_destination_with_the_html_template()
+    {
+        var channel = One(Channel("Reports", "Channel Reader", "", Connector("Report", "Document Writer",
+            "<host>/srv/reports</host><outputPattern>${message.messageId}.pdf</outputPattern><documentType>pdf</documentType><encrypt>true</encrypt>"
+            + "<output>file</output><pageWidth>8.5</pageWidth><pageHeight>11</pageHeight><pageUnit>INCHES</pageUnit>"
+            + "<template>&lt;html&gt;&lt;body&gt;&lt;p&gt;${message.encodedData}&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</template>")));
+
+        var document = Assert.IsType<DocumentDestination>(Assert.Single(channel.Definition!.Destinations));
+        Assert.Equal(("/srv/reports", "${messageId}.pdf", DocumentFormat.Pdf, PageSize.Letter), (document.Directory, document.FileName, document.Format, document.PageSize));
+        Assert.True(document.HtmlTemplate);
+        Assert.Equal("<html><body><p>${message}</p></body></html>", document.Template);
+        Finding(channel, FindingLevel.Warning, "destination 'Report' (Document Writer)", "password");
+        Assert.Empty(ChannelValidator.Validate(channel.Definition, []));
+    }
+
+    [Fact]
+    public void Document_writer_rtf_attachments_and_odd_pages_are_reported()
+    {
+        var channel = One(Channel("Letters", "Channel Reader", "", Connector("Letter", "Document Writer",
+            "<host>out</host><documentType>rtf</documentType><output>both</output><pageWidth>148</pageWidth><pageHeight>210</pageHeight><pageUnit>MM</pageUnit>")));
+
+        var document = Assert.IsType<DocumentDestination>(Assert.Single(channel.Definition!.Destinations));
+        Assert.Equal((PageSize.A4, null, false), (document.PageSize, document.Template, document.HtmlTemplate));
+        Finding(channel, FindingLevel.Warning, "destination 'Letter' (Document Writer)", "RTF");
+        Finding(channel, FindingLevel.Warning, "destination 'Letter' (Document Writer)", "'both'");
+        Finding(channel, FindingLevel.Warning, "destination 'Letter' (Document Writer)", "148 x 210 mm");
     }
 }

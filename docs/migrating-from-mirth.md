@@ -36,10 +36,11 @@ Lab Results Router  ->  lab-results-router.json
   warning  destination 'Results table' (Database Writer): The password was not copied into the channel file. Set the environment variable LAB_RESULTS_ROUTER_DEST_RESULTS_TABLE_PASSWORD on the Switchboard server.
   info     source (HTTP Listener): Switchboard serves HTTP sources on its own port under /in/lab/results, not on port 8090. ...
 
-Imaging Gateway  (not converted)
-  manual   source (DICOM Listener): Switchboard has no DICOM Listener source, so the channel was not converted. ...
+Imaging Gateway  ->  imaging-gateway.json
+  warning  channel: Mirth presented DICOM objects as XML (elements such as tag00100020). Switchboard's dicom messages are JSON: ...
+  info     source (DICOM Listener): Mirth accepted any called AE title; so does the converted listener (aeTitle is empty). ...
 
-6 of 7 channels converted, 10 manual, 18 warnings, 7 info; 1 channel does not pass validation yet.
+7 of 7 channels converted, 9 manual, 17 warnings, 9 info; 1 channel does not pass validation yet.
 ```
 
 ### Through the API
@@ -68,14 +69,14 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 |---|---|
 | Name, description | `name`, `description`; the id is the name in lower case with dashes (`NORTH ADT Inbound` becomes `north-adt-inbound`), made unique within the export |
 | Disabled channel | `"enabled": false` |
-| Source data type HL7V2, JSON, XML, RAW, DELIMITED, EDI/X12 | `dataType` `hl7v2`, `json`, `xml`, `raw`, `delimited`, `x12`; other types (NCPDP, DICOM, HL7 v3) become `raw` with a warning |
+| Source data type HL7V2, JSON, XML, RAW, DELIMITED, EDI/X12, DICOM | `dataType` `hl7v2`, `json`, `xml`, `raw`, `delimited`, `x12`, `dicom`; other types (NCPDP, HL7 v3) become `raw` with a warning. DICOM gets a warning too: Mirth showed DICOM objects as XML (`tag00100020`), Switchboard as JSON (`patientId`, `tags.PatientID`), so filters and steps that read attributes need rewriting |
 | Delimited data type properties: column and record delimiters, quote token, column names, skipped header record | `delimited`: `columnSeparator`, `recordSeparator`, `quote`, `columnNames`, `header`. Fixed-width columns are flagged; a quote escape other than doubling gets a warning |
 | Process batch: HL7 v2 split on MSH, delimited split per record | `source.batch` with `split` `hl7` or `delimited` (file and SFTP readers keep their own HL7 splitting, `splitBatch`). JavaScript batch scripts and other delimited split modes are flagged: Mirth calls its script once per message with a reader, Switchboard calls `source.batch.code` once with the whole payload |
 | Destination outbound data type, when it differs | `outboundDataType` |
 | Deploy, undeploy, preprocessor, postprocessor scripts | `deployScript`, `undeployScript`, `preprocessor`, `postprocessor`; scripts that only hold comments and `return` are dropped |
 | Custom metadata columns | `metadata`, reading the same map variable (`${mrn}`); the default SOURCE and TYPE columns are dropped because every message already carries its source and type |
 | Pruning (metadata days) and storage mode metadata or disabled | `storage.retainDays`, `storage.storeContent: false` |
-| Attachment handler Regex (pattern and media type), Entire Message | `attachments` with `type: regex`; Entire Message becomes a pattern that matches the whole message. Only the first of several patterns is converted, and replacement text is dropped, each with a warning. JavaScript, DICOM and custom handlers are flagged. |
+| Attachment handler Regex (pattern and media type), Entire Message | `attachments` with `type: regex`; Entire Message becomes a pattern that matches the whole message. Only the first of several patterns is converted, and replacement text is dropped, each with a warning. JavaScript and custom handlers are flagged. A DICOM handler on a dicom channel is dropped with an info finding: dicom channels always keep the object as an attachment. |
 | Source max processing threads above 1 | `processingThreads` (at most 64) |
 | Destination "reattach attachments" turned off | `reattach: false` on the destination |
 
@@ -94,6 +95,7 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | Database Reader | `database`: driver and connection string from the JDBC URL, query, poll interval; the update statement becomes `afterRead` with `${column}` turned into `@column` |
 | Channel Reader | `channel` |
 | JavaScript Reader | `script`, with the poll interval |
+| DICOM Listener | `dicom`: host, port, the application entity as `aeTitle` (empty accepts any called AE title, as Mirth did); the channel becomes `dicom` if it was not. TLS is flagged |
 
 ### Destinations
 
@@ -108,6 +110,8 @@ Each finding names the element, for example `destination 'EMR' filter rule 2 'AD
 | File Writer, S3 | `s3`: bucket, prefix, file name pattern as the object name |
 | File Writer, SMB | `file` with a UNC path |
 | Database Writer | `database`: each `${value}` in the statement becomes a named parameter (`@mrn` with `"mrn": "${mrn}"`) |
+| DICOM Sender | `dicom`: host, port, application entity as `calledAeTitle`, local application entity as `callingAeTitle`, response timeout. It sends the object as received: a custom template, storage commitment, a user identity and TLS are flagged, and on a channel whose data type is not DICOM the destination is left out |
+| Document Writer | `document`: output folder as `directory`, the file name pattern, page size (A4 or Letter; other sizes become A4 with a warning), the HTML template with `${message.encodedData}` as `${message}` and `htmlTemplate: true`. PDF output renders the template as text; RTF, password protection and attaching the document to the message are flagged |
 | Channel Writer | `channel`, with the target's Mirth id replaced by the converted channel's id when the target is in the same export |
 | SMTP Sender | `smtp`: host, port, TLS or SSL, user, from, to, cc, subject, body |
 | JavaScript Writer | `script` |
@@ -203,7 +207,7 @@ Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access k
 
 | Mirth | What to do |
 |---|---|
-| DICOM, JMS, Document Writer and other connectors | A channel with such a source is not converted; such a destination is left out. See the gaps listed in the README. |
+| JMS, WebDAV and other connectors | A channel with such a source is not converted; such a destination is left out. See the gaps listed in the README. |
 | TCP in raw or frame mode, TCP listener in client mode | Not converted; Switchboard speaks MLLP and accepts connections. |
 | File Reader and Writer over WebDAV | Not converted. |
 | FTP initial commands, S3 temporary credentials and custom headers | Flagged; Switchboard sends no initial commands and signs with static keys. |
@@ -214,7 +218,7 @@ Passwords for databases, SFTP, FTP, key passphrases and SMTP, S3 secret access k
 | Outbound templates, custom connector templates (anything other than the encoded message) | Flagged; build the content in a script step and assign it to `tmp`. |
 | XSLT, iterator and other step types, filters and transformers from before Mirth 3.5 | Flagged and left out. |
 | Code template libraries, alerts | Reported once for the export. Copy functions into `templates/*.js` and write rules in `alerts.json`. |
-| JavaScript, DICOM and custom attachment handlers, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |
+| JavaScript and custom attachment handlers, DICOM over TLS, encrypted storage, MLLP release 2, polling schedules other than an interval, JavaScript batch scripts | Flagged where they appear. |
 
 ## A checklist for each channel
 

@@ -15,7 +15,7 @@ public sealed record ChannelDefinition
     public bool Enabled { get; init; } = true;
     public IReadOnlyList<string> Tags { get; init; } = [];
 
-    /// <summary>How inbound content is parsed: hl7v2, json, xml, raw, delimited or x12.</summary>
+    /// <summary>How inbound content is parsed: hl7v2, json, xml, raw, delimited, x12 or dicom.</summary>
     public DataType DataType { get; init; } = DataType.Hl7v2;
 
     /// <summary>Separators, quoting and column names for delimited content; defaults to comma-separated without a header.</summary>
@@ -92,7 +92,9 @@ public sealed record AttachmentSettings
     public int MinSize { get; init; }
 }
 
-public enum DataType { Hl7v2, Json, Xml, Raw, Delimited, X12 }
+/// <summary><c>dicom</c> is the JSON document a DICOM listener builds from a received object: its metadata, read with
+/// dotted paths like JSON, and the object itself, which is always kept as an attachment.</summary>
+public enum DataType { Hl7v2, Json, Xml, Raw, Delimited, X12, Dicom }
 
 /// <summary>
 /// Delimited text such as CSV or pipe-separated extracts. <c>\t</c>, <c>\n</c> and <c>\r</c> written as two characters
@@ -150,6 +152,7 @@ public sealed record StorageSettings
 [JsonDerivedType(typeof(SftpSource), "sftp")]
 [JsonDerivedType(typeof(FtpSource), "ftp")]
 [JsonDerivedType(typeof(S3Source), "s3")]
+[JsonDerivedType(typeof(DicomSource), "dicom")]
 public abstract record SourceDefinition
 {
     /// <summary>When the sender gets its response (ACK for MLLP, body for HTTP).</summary>
@@ -405,6 +408,24 @@ public sealed record S3Source : SourceDefinition
     public string Encoding { get; init; } = "utf-8";
 }
 
+/// <summary>A DICOM C-STORE SCP. Each stored object becomes one message (data type <c>dicom</c>): its metadata as JSON,
+/// with the object kept as an attachment. C-ECHO is answered too. The storing peer gets Success once the message is
+/// stored (<c>onReceive</c>) or processed, and Processing Failure when the message errored.</summary>
+public sealed record DicomSource : SourceDefinition
+{
+    public string Host { get; init; } = "0.0.0.0";
+    public required int Port { get; init; }
+    /// <summary>The AE title peers must call. Empty accepts any called AE title.</summary>
+    public string AeTitle { get; init; } = "SWITCHBOARD";
+    /// <summary>Calling AE titles allowed to associate; empty allows any.</summary>
+    public IReadOnlyList<string> AllowedCallingAeTitles { get; init; } = [];
+    /// <summary>Storage SOP class UIDs to accept; empty accepts every storage class.</summary>
+    public IReadOnlyList<string> SopClasses { get; init; } = [];
+    /// <summary>Objects larger than this are refused with Out of Resources.</summary>
+    public int MaxObjectMegabytes { get; init; } = 256;
+    public int MaxAssociations { get; init; } = 50;
+}
+
 // ---------- destinations
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type", UnknownDerivedTypeHandling = JsonUnknownDerivedTypeHandling.FailSerialization)]
@@ -419,6 +440,8 @@ public sealed record S3Source : SourceDefinition
 [JsonDerivedType(typeof(FtpDestination), "ftp")]
 [JsonDerivedType(typeof(S3Destination), "s3")]
 [JsonDerivedType(typeof(SmtpDestination), "smtp")]
+[JsonDerivedType(typeof(DicomDestination), "dicom")]
+[JsonDerivedType(typeof(DocumentDestination), "document")]
 public abstract record DestinationDefinition
 {
     public required string Name { get; init; }
@@ -587,6 +610,45 @@ public sealed record SmtpDestination : DestinationDefinition
     /// <summary>Also attach the message as a file.</summary>
     public bool AttachMessage { get; init; }
     public string AttachmentName { get; init; } = "message-${messageId}.txt";
+}
+
+/// <summary>A DICOM C-STORE SCU. It sends the DICOM object the message carries (the <c>object</c> field of a dicom
+/// message, put back from the attachment store) exactly as it was received; edits to the metadata are not written into it.</summary>
+public sealed record DicomDestination : DestinationDefinition
+{
+    public required string Host { get; init; }
+    public required int Port { get; init; }
+    /// <summary>The AE title of the receiving SCP.</summary>
+    public required string CalledAeTitle { get; init; }
+    /// <summary>The AE title Switchboard calls with.</summary>
+    public string CallingAeTitle { get; init; } = "SWITCHBOARD";
+}
+
+public enum DocumentFormat { Pdf, Html, Text }
+
+public enum PageSize { A4, Letter }
+
+/// <summary>Writes each message as a document: a PDF, an HTML page or plain text. The content is
+/// <see cref="Template"/> rendered against the message, or else the outbound message itself.</summary>
+public sealed record DocumentDestination : DestinationDefinition
+{
+    public required string Directory { get; init; }
+    /// <summary>File name template; subfolders are created.</summary>
+    public string FileName { get; init; } = "${messageId}.pdf";
+    public DocumentFormat Format { get; init; } = DocumentFormat.Pdf;
+    /// <summary>Text with ${...} placeholders, where <c>${message}</c> is the outbound message. Null writes the message itself.</summary>
+    public string? Template { get; init; }
+    /// <summary>The template is HTML. HTML output keeps it, with placeholder values escaped; PDF and text output turn it
+    /// into text (block elements become line breaks, tags are dropped), so layout and styling are not kept.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HtmlTemplate { get; init; }
+    /// <summary>Heading at the top of the document, also the PDF and HTML title; template.</summary>
+    public string? Title { get; init; }
+    public PageSize PageSize { get; init; } = PageSize.A4;
+    /// <summary>Font size of the PDF text in points.</summary>
+    public int FontSize { get; init; } = 10;
+    /// <summary>Courier keeps the columns of HL7 and fixed-width text aligned; false uses Helvetica.</summary>
+    public bool Monospaced { get; init; } = true;
 }
 
 public sealed record QueueSettings

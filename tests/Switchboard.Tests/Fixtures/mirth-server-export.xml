@@ -772,7 +772,7 @@ return 'MSH|^~\\&amp;|CENSUS|NORTH|||' + count;</script>
       </properties>
     </channel>
 
-    <!-- a source Switchboard does not have -->
+    <!-- a DICOM listener with no destinations -->
     <channel version="3.12.0">
       <id>2c1d0a00-1111-4111-8111-000000000007</id>
       <nextMetaDataId>2</nextMetaDataId>

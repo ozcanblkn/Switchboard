@@ -10,6 +10,7 @@ A channel's `dataType` says how received content is parsed, and with that, which
 | `raw` | any name reads and writes the whole text | a string |
 | `delimited` | `row[2].name`, `row[2].3`, `row[2]`, `name` | `get`, `set`, `exists`, `count`, `columns`, `toJson` |
 | `x12` | `NM1[2]-03`, `CLM-05-1`, `ISA-06`, `SE` | `get`, `set`, `exists`, `count`, `segments`, `segmentNames` |
+| `dicom` | `patientId`, `studyInstanceUid`, `tags.InstitutionName` | a plain object, as for JSON |
 
 A destination can set `outboundDataType` when it sends something else, for example JSON built in a script and assigned to `tmp`.
 
@@ -62,6 +63,32 @@ The element separator, component separator and segment terminator are read from 
 Element and component numbers may be written with or without a leading zero. Setting an element past the end of a segment adds empty elements; setting a segment that does not exist is an error. The message browser shows the type as `X12 837` (from ST-01) and the interchange control number (ISA-13) as the control id.
 
 This is a reader and writer, not a validator: envelope counts, control numbers and the fixed width of ISA are left as they are, and no implementation guide is checked. Untouched content is stored and sent exactly as received.
+
+## DICOM
+
+Channels with a [DICOM listener](connectors.md#dicom) have `"dataType": "dicom"`. Each stored object becomes a JSON document of its metadata, and filters, steps, metadata columns, templates and scripts read it with JSON paths:
+
+```json
+{
+  "patientId": "MRN100001", "patientName": "Doe^Jane", "patientBirthDate": "19800101", "patientSex": "F",
+  "accessionNumber": "ACC1001", "modality": "CT", "studyInstanceUid": "2.25.2718...", "seriesInstanceUid": "2.25.3141...",
+  "sopInstanceUid": "2.25.1618...", "sopClassUid": "1.2.840.10008.5.1.4.1.1.2", "sopClass": "CT Image Storage",
+  "studyId": "", "studyDate": "20270101", "studyTime": "", "studyDescription": "Chest", "seriesNumber": "", "seriesDescription": "",
+  "instanceNumber": "", "referringPhysicianName": "", "institutionName": "NORTH", "bodyPartExamined": "",
+  "transferSyntaxUid": "1.2.840.10008.1.2.1",
+  "tags": { "PatientID": "MRN100001", "Modality": "CT", "InstitutionName": "NORTH", "Rows": "512", "...": "..." },
+  "callingAe": "NORTH_CT1", "calledAe": "NORTH_GW",
+  "object": "${attachment:5f0c...}"
+}
+```
+
+- The headline keys are always present, empty when the object lacks the attribute. Multi-valued attributes are joined with `\`, as DICOM writes them.
+- `tags` has every other top-level attribute with a text value under its DICOM keyword (`tags.StationName`, `tags.ProtocolName`), each cut at 1024 characters. Sequences, private attributes and binary values (pixel data, overlays) are left out.
+- `object` is the whole object as a DICOM Part 10 file. It is kept in the attachment store, so the stored message holds only a token; a script sees the token, not the bytes.
+- The message browser shows `DICOM CT` (the modality) as the type and the SOP instance UID as the control id.
+- A transformer can change or add metadata (to route on it, or to send JSON to an HTTP destination with `outboundDataType: json`), but the DICOM destination always sends the object as received.
+
+Mirth Connect showed DICOM objects as XML with elements such as `tag00100020`; the importer converts the data type and warns that filters and steps reading attributes need rewriting to these paths. Default masking hides `patientName`, `patientBirthDate` and the patient name, birth date, address and telephone keywords under `tags`; see [data-protection.md](data-protection.md).
 
 ## Masking
 

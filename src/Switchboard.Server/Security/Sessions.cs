@@ -19,6 +19,7 @@ public static class Sessions
     public const string SignedInClaim = "switchboard:signed-in";
     public const string Local = "local";
     public const string Oidc = "oidc";
+    public const string Ldap = "ldap";
 
     public static ClaimsPrincipal Create(string username, string role, string source, string? stamp = null, DateTimeOffset? signedIn = null)
     {
@@ -44,17 +45,19 @@ public static class Sessions
             return;
         }
 
-        // Single sign-on users are not in the directory: the identity provider decides their role at sign-in. The
-        // cookie's expiry slides while it is used, so without a fixed limit a busy user would keep a role the provider
-        // took away long ago. Their session ends one cookie lifetime after sign-in and the next one asks the provider.
-        if (SourceOf(principal) == Oidc)
+        // Single sign-on and LDAP users are not in the user list: the identity provider or the directory decides their
+        // role at sign-in. The cookie's expiry slides while it is used, so without a fixed limit a busy user would keep
+        // a role that was taken away long ago. Their session ends one cookie lifetime after sign-in, and the next
+        // sign-in asks again.
+        if (SourceOf(principal) is Oidc or Ldap)
         {
             var options = context.HttpContext.RequestServices.GetRequiredService<IOptions<SwitchboardOptions>>().Value;
             var now = (context.Options.TimeProvider ?? TimeProvider.System).GetUtcNow();
             var signedIn = long.TryParse(principal.FindFirstValue(SignedInClaim), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
                 ? DateTimeOffset.FromUnixTimeSeconds(seconds)
                 : (DateTimeOffset?)null;
-            if (!options.Oidc.Enabled || signedIn is null || now - signedIn.Value > context.Options.ExpireTimeSpan) await RejectAsync(context);
+            var enabled = SourceOf(principal) == Oidc ? options.Oidc.Enabled : options.Ldap.Enabled;
+            if (!enabled || signedIn is null || now - signedIn.Value > context.Options.ExpireTimeSpan) await RejectAsync(context);
             return;
         }
 

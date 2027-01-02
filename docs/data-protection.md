@@ -123,7 +123,9 @@ bench. Masking happens on the server; the browser never receives the masked valu
   "Enabled": true,
   "Roles": ["viewer"],
   "Fields": ["PID-5", "PID-7", "PID-11", "PID-13", "PID-14", "PID-19", "NK1-2", "NK1-4", "NK1-5"],
-  "JsonPaths": ["$..name", "$..birthDate", "$..address", "$..telecom"],
+  "JsonPaths": ["$..name", "$..birthDate", "$..address", "$..telecom", "$..patientName", "$..patientBirthDate",
+                "$..PatientName", "$..PatientBirthDate", "$..PatientAddress", "$..PatientTelephoneNumbers",
+                "$..OtherPatientNames", "$..PatientBirthName", "$..PatientMotherBirthName"],
   "XPaths": ["//*[local-name()='name' or local-name()='birthDate' or ...]"]
 }
 ```
@@ -137,7 +139,8 @@ Invalid fields, paths or XPaths stop the server at startup with a message that n
   the delimiters and cannot be masked.
 - **JSON.** Values selected by `JsonPaths` become `"***"`; an object or array selected as a whole has every value
   inside masked. Supported: `$.a.b`, `$['a']`, `$.a[0]`, `$.a[*]`, `$.*` and recursive `$..name`. The defaults cover
-  FHIR resources.
+  FHIR resources and the patient name, birth date, address and telephone of DICOM messages (`patientName`,
+  `tags.PatientName` and the like; see [data-types.md](data-types.md)).
 - **XML.** Text and attributes of nodes selected by `XPaths` become `***`. Namespaced documents need `local-name()`.
 - **Anything else** (raw text, delimited text such as CSV, X12, a plain `OK` response, content that fails to parse) cannot be masked field by field
   and is replaced entirely with `***`. Masking fails closed.

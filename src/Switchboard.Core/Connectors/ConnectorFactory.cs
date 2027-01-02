@@ -17,6 +17,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         SftpSource s => new SftpSourceConnector(s, loggers.CreateLogger<SftpSourceConnector>()),
         FtpSource s => new FtpSourceConnector(s, loggers.CreateLogger<FtpSourceConnector>()),
         S3Source s => new S3SourceConnector(s, http, loggers.CreateLogger<S3SourceConnector>()),
+        DicomSource s => new DicomSourceConnector(s, loggers.CreateLogger<DicomSourceConnector>()),
         ChannelSource => throw new InvalidOperationException("Channel sources are fed by the router and have no connector."),
         _ => throw new NotSupportedException($"Source type {channel.Source.GetType().Name} is not supported."),
     };
@@ -34,6 +35,8 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         FtpDestination d => new FtpDestinationConnector(d),
         S3Destination d => new S3DestinationConnector(d, http),
         SmtpDestination d => new SmtpDestinationConnector(d),
+        DicomDestination d => new DicomDestinationConnector(d),
+        DocumentDestination d => new DocumentDestinationConnector(d),
         _ => throw new NotSupportedException($"Destination type {destination.GetType().Name} is not supported."),
     };
 
@@ -48,6 +51,7 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         SftpSource s => Sftp.Describe(s.Connection, s.Directory) + "/" + s.Pattern,
         FtpSource s => Ftp.Describe(s.Connection, s.Directory) + "/" + s.Pattern,
         S3Source s => S3Client.Describe(s.Connection, S3Client.Folder(s.Prefix) + s.Pattern),
+        DicomSource s => DicomSourceConnector.Describe(s),
         _ => source.GetType().Name,
     };
 
@@ -65,6 +69,8 @@ public sealed class ConnectorFactory(HttpSourceRegistry httpSources, HttpClient 
         FtpDestination d => Ftp.Describe(d.Connection, d.Directory) + "/" + d.FileName,
         S3Destination d => S3Client.Describe(d.Connection, S3Client.Folder(d.Prefix) + d.FileName),
         SmtpDestination d => $"E-mail to {d.To}",
+        DicomDestination d => DicomDestinationConnector.Describe(d),
+        DocumentDestination d => DocumentDestinationConnector.Describe(d),
         _ => destination.GetType().Name,
     };
 }

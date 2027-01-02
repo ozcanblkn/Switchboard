@@ -40,6 +40,7 @@ public abstract class MessageContent
         DataType.Xml => new XmlContent(XDocument.Parse(text, LoadOptions.PreserveWhitespace)),
         DataType.Delimited => DelimitedContent.Parse(text, delimited),
         DataType.X12 => X12Content.Parse(text),
+        DataType.Dicom => new DicomContent(JsonNode.Parse(text) ?? throw new FormatException("DICOM metadata document is empty.")),
         _ => new RawContent(text),
     };
 
@@ -67,7 +68,7 @@ public sealed class Hl7Content(Hl7Message message) : MessageContent
     internal void Replace(Hl7Message message) => Message = message;
 }
 
-public sealed partial class JsonContent(JsonNode root) : MessageContent
+public partial class JsonContent(JsonNode root) : MessageContent
 {
     public JsonNode Root { get; internal set; } = root;
 
@@ -200,4 +201,19 @@ public sealed class RawContent(string text) : MessageContent
     public override MessageContent Clone() => new RawContent(Text);
 
     public override string Serialize() => Text;
+}
+
+/// <summary>The metadata document of a DICOM object (see <see cref="Connectors.DicomMetadata"/>). Paths are dotted JSON
+/// paths such as <c>patientId</c> or <c>tags.InstitutionName</c>; scripts see a plain object.</summary>
+public sealed class DicomContent(JsonNode root) : JsonContent(root)
+{
+    public override DataType DataType => DataType.Dicom;
+
+    public override MessageContent Clone() => new DicomContent(Root.DeepClone());
+
+    /// <summary>"DICOM CT", or the SOP class when there is no modality.</summary>
+    public override string Summary =>
+        Get("modality") is { Length: > 0 } modality ? $"DICOM {modality}" : Get("sopClass") is { Length: > 0 } sop ? $"DICOM {sop}" : "dicom";
+
+    public override string? CorrelationId => Get("sopInstanceUid") is { Length: > 0 } uid ? uid : null;
 }

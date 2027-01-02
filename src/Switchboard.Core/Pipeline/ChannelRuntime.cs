@@ -60,6 +60,11 @@ public sealed class ChannelRuntime : IAsyncDisposable
 
     public ChannelDefinition Definition { get; }
 
+    /// <summary>The channel's attachment handler. A dicom channel without one of its own still keeps the object out of
+    /// the stored message.</summary>
+    internal AttachmentSettings? AttachmentHandler =>
+        Definition.Attachments ?? (Definition.DataType == DataType.Dicom ? DicomMetadata.AttachmentHandler : null);
+
     public ChannelState State { get; private set; } = ChannelState.Stopped;
 
     public string? LastError { get; private set; }
@@ -87,7 +92,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         try
         {
             _cts = new CancellationTokenSource();
-            if (Definition.Attachments is not null && _svc.Attachments is null)
+            if (AttachmentHandler is not null && _svc.Attachments is null)
                 throw new InvalidOperationException("The channel has an attachment handler, but this engine has no attachment store.");
             if (_svc.GlobalScripts?.Current.Deploy is { Length: > 0 } globalDeploy)
             {
@@ -312,7 +317,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
     /// use for extraction, and a handler that fails leaves the message whole rather than losing it.</summary>
     private (string Content, IReadOnlyList<ExtractedAttachment> Attachments) ExtractAttachments(string content)
     {
-        if (Definition.Attachments is not { } handler || _svc.Attachments is null || !Definition.Storage.StoreContent) return (content, []);
+        if (AttachmentHandler is not { } handler || _svc.Attachments is null || !Definition.Storage.StoreContent) return (content, []);
         try
         {
             return Attachments.Extract(content, handler);
@@ -329,7 +334,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
     private async Task SaveAttachmentsAsync(long id, DateTimeOffset receivedAt, string content, IReadOnlyList<ExtractedAttachment> extracted,
         IReadOnlyDictionary<string, object?> sourceMap, CancellationToken ct)
     {
-        if (_svc.Attachments is not { } store || Definition.Attachments is null) return;
+        if (_svc.Attachments is not { } store || AttachmentHandler is null) return;
         if (extracted.Count > 0) await store.SaveAsync(Definition.Id, id, receivedAt, extracted, ct).ConfigureAwait(false);
         if (Attachments.HasTokens(content) && sourceMap.GetValueOrDefault("reprocessedFrom") is { } from
             && long.TryParse(Convert.ToString(from, System.Globalization.CultureInfo.InvariantCulture), out var original))
@@ -943,7 +948,7 @@ public sealed class DestinationRuntime : IAsyncDisposable
     /// leaves them out. The stored and queued content keeps the tokens.</summary>
     private async Task<OutboundMessage> ReattachAsync(OutboundMessage message, CancellationToken ct)
     {
-        if (_channel.Definition.Attachments is null || _svc.Attachments is not { } store || !Attachments.HasTokens(message.Content)) return message;
+        if (_channel.AttachmentHandler is null || _svc.Attachments is not { } store || !Attachments.HasTokens(message.Content)) return message;
         var include = Definition.Reattach != false;
         var found = include
             ? await store.ReadAllAsync(ChannelId, message.Context.MessageId, message.Content, ct).ConfigureAwait(false)
