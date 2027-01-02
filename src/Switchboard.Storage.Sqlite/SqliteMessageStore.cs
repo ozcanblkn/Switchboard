@@ -186,6 +186,51 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         return 0;
     }, ct);
 
+    public Task ResetForReprocessAsync(long id, IReadOnlyDictionary<string, object?> sourceMap, IReadOnlyCollection<int>? destinationIndexes, CancellationToken ct) => WriteAsync(async c =>
+    {
+        await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using (var cmd = c.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE messages SET status = 'Received', source_status = 'Received', transformed = NULL, response = NULL, error = NULL,
+                    filter_reason = NULL, channel_map = NULL, log = NULL, processing_ms = 0, metadata = NULL, source_map = $map
+                WHERE id = $id;
+                """;
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.Parameters.AddWithValue("$map", Seal(ToJson(sourceMap)));
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        await using (var delete = c.CreateCommand())
+        {
+            delete.Transaction = tx;
+            delete.CommandText = destinationIndexes is null
+                ? "DELETE FROM destinations WHERE message_id = $id;"
+                : $"DELETE FROM destinations WHERE message_id = $id AND idx IN ({string.Join(',', destinationIndexes.Select(i => i.ToString(CultureInfo.InvariantCulture)))});";
+            delete.Parameters.AddWithValue("$id", id);
+            if (destinationIndexes is not { Count: 0 }) await delete.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        return 0;
+    }, ct);
+
+    public Task<IReadOnlyList<long>> DeleteAsync(IReadOnlyCollection<long> ids, CancellationToken ct) => WriteAsync<IReadOnlyList<long>>(async c =>
+    {
+        var deleted = new List<long>();
+        foreach (var chunk in ids.Distinct().Chunk(500))
+        {
+            await using var cmd = c.CreateCommand();
+            cmd.CommandText = $"""
+                DELETE FROM messages WHERE id IN ({string.Join(',', chunk)}) AND source_status <> 'Received'
+                  AND NOT EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = messages.id AND d.status = 'Queued')
+                RETURNING id;
+                """;
+            await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await r.ReadAsync(ct).ConfigureAwait(false)) deleted.Add(r.GetInt64(0));
+        }
+        return deleted;
+    }, ct);
+
     public Task SaveDestinationAsync(DestinationRecord d, bool storeContent, CancellationToken ct) => WriteAsync(async c =>
     {
         // queued content must be kept whatever the storage policy says: it is what will be sent
@@ -310,7 +355,29 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
             cmd.Parameters.AddWithValue($"$mp{i}", "$.\"" + name.Replace("\"", "", StringComparison.Ordinal) + "\"");
             cmd.Parameters.AddWithValue($"$mv{i}", value);
         }
-        if (TextCondition(cmd, q.Text) is { } text) where.Add(text);
+        if (q.ContentType == SearchContent.Response)
+        {
+            if (Like(q.Text) is { } pattern)
+            {
+                where.Add(@"(m.response LIKE $resp ESCAPE '\' OR EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND d.response LIKE $resp ESCAPE '\'))");
+                cmd.Parameters.AddWithValue("$resp", pattern);
+            }
+        }
+        else if (TextCondition(cmd, q.Text, q.ContentType) is { } text) where.Add(text);
+        if (Like(q.Error) is { } error)
+        {
+            where.Add(@"(m.error LIKE $err ESCAPE '\' OR EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND d.error LIKE $err ESCAPE '\'))");
+            cmd.Parameters.AddWithValue("$err", error);
+        }
+        if (q.Destination is not null || q.DestinationStatus is not null)
+        {
+            var conditions = new List<string>();
+            if (q.Destination is not null) { conditions.Add("d.name = $dname"); cmd.Parameters.AddWithValue("$dname", q.Destination); }
+            if (q.DestinationStatus is not null) { conditions.Add("d.status = $dstatus"); cmd.Parameters.AddWithValue("$dstatus", q.DestinationStatus.Value.ToString()); }
+            where.Add($"EXISTS (SELECT 1 FROM destinations d WHERE d.message_id = m.id AND {string.Join(" AND ", conditions)})");
+        }
+        if (q.MinSize is not null) { where.Add("length(m.raw) >= $minsize"); cmd.Parameters.AddWithValue("$minsize", q.MinSize.Value); }
+        if (q.MaxSize is not null) { where.Add("length(m.raw) <= $maxsize"); cmd.Parameters.AddWithValue("$maxsize", q.MaxSize.Value); }
         var limit = Math.Clamp(q.Limit, 1, 500);
         cmd.CommandText = $"""
             SELECT m.id, m.channel_id, m.received_at, m.status, m.summary, m.correlation_id, m.error, m.processing_ms, m.metadata
@@ -569,6 +636,11 @@ public sealed partial class SqliteMessageStore : IMessageStore, IDisposable
         var q = string.Join(' ', terms);
         return q.Length == 0 ? null : q;
     }
+
+    /// <summary>A LIKE pattern matching the text anywhere, with the wildcards in it taken literally.</summary>
+    private static string? Like(string? text) =>
+        string.IsNullOrWhiteSpace(text) ? null
+        : "%" + text.Trim().Replace(@"\", @"\\", StringComparison.Ordinal).Replace("%", @"\%", StringComparison.Ordinal).Replace("_", @"\_", StringComparison.Ordinal) + "%";
 
     private async Task<T> WriteAsync<T>(Func<SqliteConnection, Task<T>> work, CancellationToken ct)
     {

@@ -472,6 +472,38 @@ function sendDialog(c) {
   dlg.showModal();
 }
 
+/**
+ * Asks which destinations to reprocess to and whether to overwrite, then calls url with reprocessTo and overwrite
+ * added to its query. names are the channel's destinations; an empty list offers only the overwrite choice.
+ */
+function reprocessDialog(title, url, names, done) {
+  const boxes = names.map((n) => h('input', { type: 'checkbox', checked: true, value: n }));
+  const overwrite = h('input', { type: 'checkbox' });
+  const dlg = h('dialog', {},
+    h('form', { method: 'dialog', onsubmit: async (e) => {
+      if (e.submitter?.value !== 'go') return;
+      e.preventDefault();
+      const chosen = boxes.filter((b) => b.checked).map((b) => b.value);
+      if (names.length && !chosen.length) { toast('Tick at least one destination.', true); return; }
+      const q = new URLSearchParams();
+      if (chosen.length < names.length) for (const n of chosen) q.append('reprocessTo', n);
+      if (overwrite.checked) q.set('overwrite', 'true');
+      try {
+        const r = await api(url + (url.includes('?') ? '&' : '?') + q, { method: 'POST' });
+        dlg.close();
+        done(r);
+      } catch (err) { toast(err.message, true); }
+    } },
+    h('h2', {}, title),
+    names.length ? h('fieldset', { class: 'check-group' }, h('legend', { class: 'label' }, 'Send to'), names.map((n, i) => h('label', { class: 'check' }, boxes[i], n))) : null,
+    h('label', { class: 'check' }, overwrite, 'Overwrite the original instead of creating a new message'),
+    h('p', { class: 'muted', style: 'margin:0' }, 'Overwriting keeps the message id and replaces its results; destinations left unticked keep what they recorded. A message with queued deliveries cannot be overwritten.'),
+    h('div', { class: 'buttons' }, h('button', { class: 'btn', value: 'close' }, 'Cancel'), h('button', { class: 'btn primary', value: 'go' }, 'Reprocess'))));
+  document.body.append(dlg);
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.showModal();
+}
+
 function sampleFor(type) {
   if (type === 'json') return JSON.stringify({ patient: { mrn: 'MRN100001', name: 'Jane Doe' }, event: 'admit' }, null, 2);
   if (type === 'xml') return '<order id="ORD1"><patient mrn="MRN100001"><name>Jane Doe</name></patient></order>';
@@ -628,7 +660,7 @@ async function messagesView(main, params) {
   const set = (k, v) => {
     v ? params.set(k, v) : params.delete(k);
     if (k !== 'id') params.delete('id');
-    if (k === 'channel') for (const key of [...params.keys()]) if (key.startsWith('meta.')) params.delete(key);
+    if (k === 'channel') { for (const key of [...params.keys()]) if (key.startsWith('meta.')) params.delete(key); params.delete('destination'); }
     go(`#/messages?${params}`);
   };
   const search = h('input', { type: 'search', placeholder: contentSearch ? 'Search message content: name, MRN, code, control ID' : searchHint[0], value: params.get('q') ?? '', 'aria-label': 'Search messages',
@@ -640,7 +672,9 @@ async function messagesView(main, params) {
 
   // a selected channel's metadata columns become filters (meta.name=value)
   const selected = params.get('channel');
-  const metaCols = (selected ? ((await api(`/api/channels/${encodeURIComponent(selected)}`).catch(() => null))?.definition?.metadata ?? []) : [])
+  const selectedDefinition = selected ? (await api(`/api/channels/${encodeURIComponent(selected)}`).catch(() => null))?.definition : null;
+  const destinationNames = (selectedDefinition?.destinations ?? []).map((d) => d.name);
+  const metaCols = (selectedDefinition?.metadata ?? [])
     .filter((c) => !(protection?.masked && c.sensitive)); // the server refuses searches on masked columns
   const metaInputs = metaCols.map((c) => {
     const input = h('input', { type: 'search', class: 'meta-filter', placeholder: c.name, 'aria-label': `Filter by ${c.name}`, value: params.get(`meta.${c.name}`) ?? '',
@@ -648,20 +682,49 @@ async function messagesView(main, params) {
     return input;
   });
 
+  // the less common filters sit behind "More filters", open whenever one of them is set
+  const advancedKeys = ['error', 'destination', 'destinationStatus', 'contentType', 'minSize', 'maxSize'];
+  const advanced = {
+    error: h('input', { type: 'search', placeholder: 'e.g. connection refused', value: params.get('error') ?? '' }),
+    destination: h('select', {}, h('option', { value: '' }, 'Any destination'), destinationNames.map((n) => h('option', { value: n, selected: params.get('destination') === n || null }, n))),
+    destinationStatus: h('select', {}, h('option', { value: '' }, 'Any delivery status'),
+      ['sent', 'queued', 'error', 'filtered'].map((s) => h('option', { value: s, selected: params.get('destinationStatus') === s || null }, s))),
+    contentType: h('select', {}, [['', 'Received or transformed'], ['raw', 'Received only'], ['transformed', 'Transformed only'], ['response', 'Responses (not when encrypted)']]
+      .map(([v, l]) => h('option', { value: v, selected: (params.get('contentType') ?? '') === v || null }, l))),
+    minSize: h('input', { type: 'number', min: 0, placeholder: 'any', value: params.get('minSize') ?? '' }),
+    maxSize: h('input', { type: 'number', min: 0, placeholder: 'any', value: params.get('maxSize') ?? '' }),
+  };
+  const labelled = (label, control) => h('label', { class: 'field' }, h('span', { class: 'label' }, label), control);
+  const moreFilters = h('details', { class: 'more-filters', open: advancedKeys.some((k) => params.get(k)) || null },
+    h('summary', {}, 'More filters'),
+    h('div', { class: 'form-grid' },
+      labelled('Error text', advanced.error),
+      selected ? labelled('Destination', advanced.destination) : null,
+      labelled('Delivery status', advanced.destinationStatus),
+      labelled('Search text in', advanced.contentType),
+      labelled('Received size at least (characters)', advanced.minSize),
+      labelled('Received size at most (characters)', advanced.maxSize)));
+
   const query = new URLSearchParams();
-  for (const [k, v] of params) if (['channel', 'status', 'q'].includes(k) || k.startsWith('meta.')) query.set(k, v);
+  for (const [k, v] of params) if (['channel', 'status', 'q', ...advancedKeys].includes(k) || k.startsWith('meta.')) query.set(k, v);
   const filtered = [...query.keys()].length > 0;
   const tools = h('div', { class: 'list-tools' },
     h('a', { class: 'btn small', href: `/api/messages/export?${query}`, download: '' }, 'Download HL7'),
     h('a', { class: 'btn small', href: `/api/messages/export?format=ndjson&${query}`, download: '' }, 'Download JSON lines'),
-    can('operate') && filtered ? h('button', { class: 'btn small', type: 'button', onclick: async () => {
-      if (!confirm('Reprocess every message this search matches (up to 1,000), oldest first? Each one runs through its channel again as a new message.')) return;
-      try {
-        const r = await api(`/api/messages/reprocess?${query}`, { method: 'POST' });
+    can('operate') && filtered ? h('button', { class: 'btn small', type: 'button', onclick: () =>
+      reprocessDialog('Reprocess every message this search matches (up to 1,000), oldest first', `/api/messages/reprocess?${query}`, destinationNames, (r) => {
         toast(`Reprocessed ${r.reprocessed} messages${r.skipped ? `, ${r.skipped} skipped` : ''}`);
         go(`#/messages?${params}`);
+      }) }, 'Reprocess all matches') : null,
+    can('admin') && filtered ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+      if (!confirm('Remove every message this search matches? Their content, delivery records and attachments are deleted for good. Messages with queued deliveries are kept.')) return;
+      try {
+        const r = await api(`/api/messages/remove?${query}`, { method: 'POST' });
+        toast(`Removed ${num(r.removed)} messages${r.kept ? `, kept ${num(r.kept)} still in progress` : ''}${r.more ? '. More match: run it again.' : ''}`);
+        params.delete('id');
+        go(`#/messages?${params}`);
       } catch (e) { toast(e.message, true); }
-    } }, 'Reprocess all matches') : null);
+    } }, 'Remove all matches') : null);
 
   const list = h('div');
   const detail = h('div', { class: 'detail' + (params.get('id') ? '' : ' hidden') });
@@ -669,8 +732,10 @@ async function messagesView(main, params) {
   main.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Messages'), h('p', {}, 'Every message, every stage and every delivery attempt.'))),
     h('div', { class: 'filters' }, search, channel, status, metaInputs, h('button', { class: 'btn', type: 'button', onclick: () => {
       for (const [i, c] of metaCols.entries()) { const v = metaInputs[i].value.trim(); v ? params.set(`meta.${c.name}`, v) : params.delete(`meta.${c.name}`); }
+      for (const k of advancedKeys) { const v = advanced[k].value.trim(); v ? params.set(k, v) : params.delete(k); }
       set('q', search.value.trim());
     } }, 'Search')),
+    moreFilters,
     ...(contentSearch ? [] : [h('p', { class: 'note search-note' }, searchHint[1])]),
     tools, split);
   let items = [];
@@ -728,10 +793,17 @@ async function messageDetail(container, id, params, masked = false) {
   container.replaceChildren(
     h('div', { style: 'display:flex;align-items:center;gap:10px' }, h('h2', {}, `Message ${s.id}`), statusChip(s.status),
       h('span', { style: 'margin-left:auto;display:flex;gap:6px' },
-        can('operate') && m.raw ? h('button', { class: 'btn small', type: 'button', onclick: async () => {
-          try { const r = await api(`/api/messages/${s.id}/reprocess`, { method: 'POST' }); toast(`Reprocessed as message ${r.messageId}`); params.set('id', r.messageId); go(`#/messages?${params}`); }
+        can('operate') && m.raw ? h('button', { class: 'btn small', type: 'button', onclick: () =>
+          reprocessDialog(`Reprocess message ${s.id}`, `/api/messages/${s.id}/reprocess`, m.destinations.map((d) => d.name), (r) => {
+            toast(r.messageId === s.id ? `Reprocessed message ${s.id} in place` : `Reprocessed as message ${r.messageId}`);
+            params.set('id', r.messageId);
+            go(`#/messages?${params}`);
+          }) }, 'Reprocess') : null,
+        can('admin') ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+          if (!confirm(`Remove message ${s.id}? Its content, delivery records and attachments are deleted for good.`)) return;
+          try { await api(`/api/messages/${s.id}`, { method: 'DELETE' }); toast(`Removed message ${s.id}`); params.delete('id'); go(`#/messages?${params}`); }
           catch (e) { toast(e.message, true); }
-        } }, 'Reprocess') : null,
+        } }, 'Remove') : null,
         h('button', { class: 'btn small icon-btn', type: 'button', 'aria-label': 'Close', onclick: () => { params.delete('id'); go(`#/messages?${params}`); } }, '✕'))),
     h('dl', { class: 'kv' },
       h('dt', {}, 'Channel'), h('dd', {}, h('a', { href: `#/channels/${s.channelId}` }, s.channelId)),

@@ -534,6 +534,8 @@ input[type="number"] { border: 1px solid var(--line-strong); border-radius: var(
 .prefixed span { display: flex; align-items: center; padding: 0 9px; border: 1px solid var(--line-strong); border-right: 0; border-radius: var(--r-sm) 0 0 var(--r-sm); background: var(--panel-2); color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .prefixed input { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
 .check { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.check-group { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.check-group legend { padding: 0; margin-bottom: 4px; width: 100%; }
 input[type="checkbox"] { accent-color: var(--patch); width: 15px; height: 15px; }
 .code-input { white-space: pre; overflow-wrap: normal; overflow-x: auto; }
 .type-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 8px; margin-bottom: 18px; }
@@ -599,6 +601,9 @@ details.dest[open] > summary { border-bottom: 1px solid var(--line); }
 /* ---------- messages tools, alerts */
 .list-tools { display: flex; gap: 6px; margin: -4px 0 12px; flex-wrap: wrap; }
 .filters input.meta-filter { width: 150px; min-width: 0; flex: none; }
+.more-filters { margin: -4px 0 12px; }
+.more-filters > summary { cursor: pointer; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.more-filters .form-grid { max-width: 900px; }
 .note { border: 1px solid var(--line); background: var(--panel); border-left: 3px solid var(--queued); border-radius: var(--r-sm); padding: 10px 14px; font-size: 13px; color: var(--muted); max-width: 90ch; }
 .section-title { font-size: 16px; margin: 28px 0 12px; letter-spacing: -0.01em; }
 .alert-rules { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }

@@ -337,6 +337,13 @@ const STEPS = {
       { key: 'map', label: 'Map', kind: 'select', options: [['channel', 'channelMap'], ['response', 'responseMap'], ['globalChannel', 'globalChannelMap'], ['global', 'globalMap']], placeholder: 'channel' }],
   },
   script: { label: 'JavaScript', template: { type: 'script', code: "msg['PV1-3.1'] = msg['PV1-3.1'].trim();" }, fields: [{ key: 'code', label: 'Script', kind: 'code', required: true }] },
+  destinationSet: {
+    label: 'Choose destinations', sourceOnly: true, withFilter: true, template: { type: 'destinationSet', action: 'removeAllExcept', destinations: [] },
+    fields: [
+      { key: 'action', label: 'Action', kind: 'select', options: [['remove', 'Do not send to the ticked destinations'], ['removeAllExcept', 'Send only to the ticked destinations'], ['removeAll', 'Send to no destination']], placeholder: 'do not send to the ticked destinations' },
+      { key: 'destinations', label: 'Destinations', kind: 'destinations', hint: 'Skipped destinations are stored as filtered, with the reason. In a script: destinationSet.remove(\'name\') or destinationSet.removeAllExcept([\'a\', \'b\']).' },
+    ],
+  },
 };
 
 const OPERATORS = [['equals', 'equals'], ['notEquals', 'does not equal'], ['in', 'is one of'], ['notIn', 'is not one of'], ['contains', 'contains'],
@@ -393,6 +400,17 @@ function control(obj, spec, ctx, changed) {
       try { out.textContent = await spec.run(obj); } catch (err) { out.textContent = err.message; } finally { button.disabled = false; }
     } }, spec.label);
     return h('div', { class: 'field wide' }, h('div', {}, button), out, spec.hint ? h('span', { class: 'hint' }, spec.hint) : null);
+  }
+
+  if (kind === 'destinations') {
+    const names = (ctx.model?.destinations ?? []).map((d) => d.name).filter(Boolean);
+    const chosen = new Set(value ?? []);
+    return h('fieldset', { class: 'field wide check-group' }, h('legend', { class: 'label' }, spec.label),
+      names.length ? names.map((n) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chosen.has(n) || null, onchange: (e) => {
+        if (e.target.checked) chosen.add(n); else chosen.delete(n);
+        write(chosen.size ? names.filter((x) => chosen.has(x)) : undefined);
+      } }), n)) : h('span', { class: 'hint' }, 'The channel has no destinations yet.'),
+      spec.hint ? h('span', { class: 'hint' }, spec.hint) : null);
   }
 
   let input;
@@ -497,7 +515,8 @@ function filterEditor(owner, changed, dataType) {
   return box;
 }
 
-function stepsEditor(owner, key, ctx, changed, emptyText) {
+/** source: the source transformer, the only place steps marked sourceOnly may go. */
+function stepsEditor(owner, key, ctx, changed, emptyText, source = false) {
   const box = h('div', { class: 'steps' });
   const draw = () => {
     const steps = owner[key] ?? [];
@@ -506,7 +525,7 @@ function stepsEditor(owner, key, ctx, changed, emptyText) {
       steps.map((step, i) => {
         const spec = STEPS[step.type] ?? { label: step.type, fields: [] };
         const type = h('select', { 'aria-label': 'Step type', onchange: () => { const list = [...steps]; list[i] = retype(step, STEPS[type.value].template, ['name', 'enabled']); commit(list); } },
-          Object.entries(STEPS).map(([t, s]) => h('option', { value: t, selected: step.type === t || null }, s.label)));
+          Object.entries(STEPS).filter(([t, s]) => source || !s.sourceOnly || step.type === t).map(([t, s]) => h('option', { value: t, selected: step.type === t || null }, s.label)));
         const move = (d) => { const list = [...steps]; [list[i], list[i + d]] = [list[i + d], list[i]]; commit(list); };
         return h('div', { class: 'step' + (step.enabled === false ? ' off' : '') },
           h('div', { class: 'step-head' }, h('span', { class: 'step-n' }, i + 1), type,
@@ -516,7 +535,8 @@ function stepsEditor(owner, key, ctx, changed, emptyText) {
               h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': 'Move up', disabled: i === 0 || null, onclick: () => move(-1) }, '↑'),
               h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': 'Move down', disabled: i === steps.length - 1 || null, onclick: () => move(1) }, '↓'),
               h('button', { type: 'button', class: 'btn small icon-btn', 'aria-label': 'Remove step', onclick: () => commit(steps.filter((_, j) => j !== i)) }, '✕'))),
-          fields(step, spec.fields, ctx, changed));
+          fields(step, spec.fields, ctx, changed),
+          spec.withFilter ? [h('p', { class: 'form-note' }, 'Only when the message matches these rules (no rules: always).'), filterEditor(step, changed, ctx.model?.dataType ?? 'hl7v2')] : null);
       }),
       h('button', { type: 'button', class: 'btn small', onclick: () => commit([...steps, clone(STEPS.set.template)]) }, 'Add step'));
   };
@@ -631,7 +651,7 @@ function filterSection(model, ctx, changed) {
     h('h4', {}, 'Filter'), h('p', { class: 'form-note' }, 'Filtered messages are stored with the reason and go nowhere.'),
     filterEditor(model, changed, type),
     h('h4', {}, 'Transformer'), h('p', { class: 'form-note' }, `Steps run in order. Fields use ${PATH_NOTES[type] ?? PATH_NOTES.hl7v2}.`),
-    stepsEditor(model, 'transformer', ctx, changed, 'No steps: the message passes through unchanged.'),
+    stepsEditor(model, 'transformer', ctx, changed, 'No steps: the message passes through unchanged.', true),
   ];
 }
 
@@ -760,6 +780,7 @@ function storage(model, ctx, changed, redraw) {
  * onChange is called after every edit with the (mutated) model.
  */
 export function channelForm(container, model, ctx, onChange, initial = 'general') {
+  ctx = { ...ctx, model };
   let section = initial;
   const open = { dest: 0 };
   const nav = h('div', { class: 'form-nav', role: 'tablist', 'aria-label': 'Channel sections' });

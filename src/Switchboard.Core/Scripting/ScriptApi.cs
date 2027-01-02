@@ -248,3 +248,18 @@ public sealed class ConfigurationMapScript(ConfigurationMap? map)
 
     public string[] Keys() => map is null ? [] : [.. map.Entries.Select(e => e.Key)];
 }
+
+/// <summary><c>destinationSet</c> in the source filter and transformer: <c>destinationSet.remove('archive')</c>,
+/// <c>destinationSet.removeAllExcept(['lab', 'emr'])</c>. Destinations are named, or numbered from 1 as in Mirth.</summary>
+public sealed class DestinationSetScript(DestinationSet set)
+{
+    public bool Remove(object? destinations) => set.Remove(set.Resolve(destinations));
+
+    public bool RemoveAllExcept(object? destinations) => set.RemoveAllExcept(set.Resolve(destinations));
+
+    public bool RemoveAll() => set.RemoveAll();
+
+    public bool Contains(object? destination) => set.Resolve(destination) is [var name] && set.Contains(name);
+
+    public string[] Names() => [.. set.All.Where(set.Contains)];
+}

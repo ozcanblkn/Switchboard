@@ -7,6 +7,7 @@ using Switchboard.Alerts;
 using Switchboard.Channels;
 using Switchboard.Connectors;
 using Switchboard.Pipeline;
+using Switchboard.Server.Audit;
 using Switchboard.Server.Hosting;
 using Switchboard.Server.Security;
 using Switchboard.Storage;
@@ -54,7 +55,43 @@ public static partial class MessageFilter
             Before = long.TryParse(Text(q, "before"), CultureInfo.InvariantCulture, out var before) ? before : null,
             Limit = Math.Clamp(int.TryParse(Text(q, "limit"), CultureInfo.InvariantCulture, out var limit) ? limit : defaultLimit, 1, maxLimit),
             Metadata = metadata.Count > 0 ? metadata : null,
+            Error = Text(q, "error"),
+            Destination = Text(q, "destination"),
+            DestinationStatus = Enum.TryParse<MessageStatus>(Text(q, "destinationStatus"), true, out var ds) ? ds : null,
+            ContentType = Enum.TryParse<SearchContent>(Text(q, "contentType"), true, out var content) ? content : SearchContent.Any,
+            MinSize = int.TryParse(Text(q, "minSize"), CultureInfo.InvariantCulture, out var min) && min > 0 ? min : null,
+            MaxSize = int.TryParse(Text(q, "maxSize"), CultureInfo.InvariantCulture, out var max) && max >= 0 ? max : null,
         };
+    }
+
+    /// <summary>True when the query narrows the set at all; bulk actions refuse to touch every message at once.</summary>
+    public static bool IsNarrowed(MessageQuery q) =>
+        q.ChannelId is not null || q.Status is not null || q.Text is not null || q.Metadata is not null || q.From is not null || q.To is not null
+        || q.CorrelationId is not null || q.Error is not null || q.Destination is not null || q.DestinationStatus is not null || q.MinSize is not null || q.MaxSize is not null;
+
+    /// <summary>A reprocess's choices: <c>reprocessTo</c> (repeatable) names the destinations, <c>overwrite=true</c>
+    /// replaces the original's results instead of creating a new message.</summary>
+    public static (IReadOnlyCollection<string>? Destinations, bool Overwrite) ReprocessOptions(IQueryCollection q)
+    {
+        var names = q["reprocessTo"].Where(v => !string.IsNullOrEmpty(v)).Select(v => v!).Distinct(StringComparer.Ordinal).ToList();
+        return (q.ContainsKey("reprocessTo") ? names : null, string.Equals(q["overwrite"], "true", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Attachments of removed messages. A folder that cannot be deleted now is deleted by the pruner once it is
+    /// past the channel's retention, because the store no longer knows its message.</summary>
+    public static void DeleteAttachments(ChannelEngine engine, IEnumerable<(string ChannelId, long Id)> messages)
+    {
+        if (engine.Attachments is not { } store) return;
+        foreach (var (channelId, id) in messages)
+        {
+            try
+            {
+                store.Delete(channelId, id);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 
     /// <summary>Walks every page of a search, newest first, up to <paramref name="max"/> messages.</summary>
@@ -81,6 +118,7 @@ public static class OperationsEndpoints
 {
     private const int ExportLimit = 10_000;
     private const int ReprocessLimit = 1_000;
+    private const int RemoveLimit = 50_000;
 
     public static void MapOperations(this IEndpointRouteBuilder app)
     {
@@ -130,12 +168,16 @@ public static class OperationsEndpoints
             }
         });
 
-        // Reprocess every message a search matches, oldest first, as new messages.
+        // Reprocess every message a search matches, oldest first: as new messages, or in place with overwrite=true,
+        // optionally only to the destinations named in reprocessTo.
         api.MapPost("/messages/reprocess", async (HttpRequest request, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
         {
             var query = MessageFilter.FromQuery(request.Query);
-            if (query.ChannelId is null && query.Status is null && query.Text is null && query.Metadata is null && query.From is null)
+            var (destinations, overwrite) = MessageFilter.ReprocessOptions(request.Query);
+            if (!MessageFilter.IsNarrowed(query))
                 return Results.Problem("Narrow the search (channel, status, text, metadata or time) before reprocessing in bulk.", statusCode: 400);
+            if (destinations is not null && query.ChannelId is null)
+                return Results.Problem("Choose a channel to reprocess to selected destinations.", statusCode: 400);
             if (masking.AppliesTo(user))
             {
                 if (masking.RefuseQuery(query) is { } refusal) return Results.Problem(refusal, statusCode: 403);
@@ -151,18 +193,37 @@ public static class OperationsEndpoints
             {
                 try
                 {
-                    if (await engine.ReprocessAsync(id, ct) is null) skipped++;
+                    if (await engine.ReprocessAsync(id, destinations, overwrite, ct) is null) skipped++;
                     else done++;
                 }
-                catch (ChannelUnavailableException ex)
+                catch (Exception ex) when (ex is ChannelUnavailableException or ReprocessException)
                 {
                     if (failures.Count < 10) failures.Add($"{id}: {ex.Message}");
                     skipped++;
                 }
             }
-            await engine.Store.AddEventAsync("info", query.ChannelId, $"{user.Identity?.Name} reprocessed {done} messages in bulk", ct);
+            var to = destinations is null ? "" : $" to {string.Join(", ", destinations)}";
+            await engine.Store.AddEventAsync("info", query.ChannelId, $"{user.Identity?.Name} reprocessed {done} messages in bulk{to}{(overwrite ? ", overwriting their results" : "")}", ct);
             return Results.Ok(new { reprocessed = done, skipped, failures });
         }).RequireAuthorization(Roles.CanOperate);
+
+        // Remove every message a search matches (a channel alone removes all of its messages). Messages still being
+        // processed or with queued deliveries are kept and counted.
+        api.MapPost("/messages/remove", async (HttpRequest request, ChannelEngine engine, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            var query = MessageFilter.FromQuery(request.Query);
+            if (!MessageFilter.IsNarrowed(query))
+                return Results.Problem("Choose a channel or narrow the search before removing messages.", statusCode: 400);
+            var found = new List<(string ChannelId, long Id)>();
+            await foreach (var m in MessageFilter.AllAsync(engine.Store, query, RemoveLimit + 1, ct)) found.Add((m.ChannelId, m.Id));
+            var more = found.Count > RemoveLimit;
+            if (more) found.RemoveAt(found.Count - 1);
+            var deleted = (await engine.Store.DeleteAsync([.. found.Select(f => f.Id)], ct)).ToHashSet();
+            MessageFilter.DeleteAttachments(engine, found.Where(f => deleted.Contains(f.Id)));
+            foreach (var channel in found.Where(f => deleted.Contains(f.Id)).GroupBy(f => f.ChannelId))
+                await engine.Store.AddEventAsync("warn", channel.Key, $"{user.Identity?.Name} removed {channel.Count()} messages ({AuditTrail.FilterOf(request.HttpContext)})", ct);
+            return Results.Ok(new { removed = deleted.Count, kept = found.Count - deleted.Count, more });
+        }).RequireAuthorization(Roles.CanAdminister);
 
         api.MapGet("/channels/{id}/export", (string id, ChannelRepository repo, ClaimsPrincipal user) =>
             repo.LoadText(id) is { } text

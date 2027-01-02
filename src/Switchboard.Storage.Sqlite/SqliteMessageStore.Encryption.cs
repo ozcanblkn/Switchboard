@@ -73,12 +73,14 @@ public sealed partial class SqliteMessageStore
     /// <summary>The WHERE condition for the search box. Content is matched through the full-text index; with keys
     /// configured the index misses encrypted rows, so the text also matches the control id exactly and the message
     /// type by prefix, which are stored in plain text.</summary>
-    private string? TextCondition(SqliteCommand cmd, string? text)
+    private string? TextCondition(SqliteCommand cmd, string? text, SearchContent within = SearchContent.Any)
     {
         if (FtsQuery(text) is not { } fts) return null;
-        cmd.Parameters.AddWithValue("$text", fts);
+        // an FTS5 column filter keeps the match to the received or the transformed content
+        var column = within switch { SearchContent.Raw => "raw", SearchContent.Transformed => "transformed", _ => null };
+        cmd.Parameters.AddWithValue("$text", column is null ? fts : $"{{{column}}} : ({fts})");
         const string content = "m.id IN (SELECT rowid FROM message_text WHERE message_text MATCH $text)";
-        if (_cipher is null) return content;
+        if (_cipher is null || column is not null) return content;
         var term = text!.Trim();
         cmd.Parameters.AddWithValue("$exact", term);
         cmd.Parameters.AddWithValue("$prefix", term.Replace(@"\", @"\\", StringComparison.Ordinal).Replace("%", @"\%", StringComparison.Ordinal).Replace("_", @"\_", StringComparison.Ordinal) + "%");

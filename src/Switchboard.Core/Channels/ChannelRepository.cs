@@ -270,7 +270,7 @@ public static partial class ChannelValidator
         else if (c.Attachments is { } attachments) CheckAttachments(attachments, c, errors);
 
         CheckFilter(c.Filter, "filter", c.DataType, errors);
-        CheckSteps(c.Transformer, "transformer", c.DataType, errors);
+        CheckSteps(c.Transformer, "transformer", c.DataType, errors, [.. c.Destinations.Select(d => d.Name)]);
 
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (d, i) in c.Destinations.Select((d, i) => (d, i)))
@@ -375,7 +375,9 @@ public static partial class ChannelValidator
         }
     }
 
-    private static void CheckSteps(IReadOnlyList<TransformStep> steps, string at, DataType type, List<string> errors)
+    /// <param name="destinations">The channel's destination names when these are source transformer steps, the only place
+    /// a destinationSet step may go.</param>
+    private static void CheckSteps(IReadOnlyList<TransformStep> steps, string at, DataType type, List<string> errors, IReadOnlyCollection<string>? destinations = null)
     {
         foreach (var (s, i) in steps.Select((s, i) => (s, i)))
         {
@@ -404,6 +406,18 @@ public static partial class ChannelValidator
                     if (x.Map is not ("channel" or "response" or "globalChannel" or "global")) errors.Add($"{p}.map must be channel, response, globalChannel or global.");
                     break;
                 case ScriptStep x: CheckScript(x.Code, $"{p}.code", errors); break;
+                case DestinationSetStep x:
+                    if (destinations is null)
+                    {
+                        errors.Add($"{p}: a destinationSet step only works in the source transformer.");
+                        break;
+                    }
+                    if (x.Action != DestinationSetAction.RemoveAll && x.Destinations.Count == 0) errors.Add($"{p}.destinations: name at least one destination.");
+                    if (x.Action == DestinationSetAction.RemoveAll && x.Destinations.Count > 0) errors.Add($"{p}.destinations does not apply to removeAll.");
+                    foreach (var name in x.Destinations.Where(n => !destinations.Contains(n)))
+                        errors.Add($"{p}.destinations: no destination named '{name}'.");
+                    CheckFilter(x.Filter, $"{p}.filter", type, errors);
+                    break;
             }
         }
     }

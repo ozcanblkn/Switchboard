@@ -95,6 +95,13 @@ public sealed class AttachmentStore(string root, ContentCipher? cipher = null)
         return removed;
     }
 
+    /// <summary>Deletes a removed message's attachments.</summary>
+    public void Delete(string channelId, long messageId)
+    {
+        var dir = Folder(channelId, messageId);
+        if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+    }
+
     /// <summary>Rewrites every attachment with the current key, or in plain text when the cipher only decrypts.</summary>
     public async Task<int> ReencryptAsync(CancellationToken ct)
     {

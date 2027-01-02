@@ -240,6 +240,6 @@ public static partial class E4xRewriter
         @"|(?:=|\breturn|\()\s*<[A-Za-z][\w.:-]*[\s>/]")]
     private static partial Regex E4xRegex();
 
-    [GeneratedRegex(@"(?<api>\$(?:co|secrets)\s*\(|\b(?:DatabaseConnectionFactory|FileUtil|SerializerFactory|DateUtil|SMTPConnectionFactory|HTTPUtil|AttachmentUtil|ChannelUtil|ContextFactory|ResponseFactory|VMRouter|XmlUtil|JsonUtil|NCPDPUtil|DICOMUtil|Status|destinationSet|connectorMessage|connectorMap|replacer|alerts|importPackage|importClass|Packages|createSegment|createSegmentAfter|getArrayOrXmlLength)\b(?=\s*[.(])|\b(?:java|javax|org\.apache|com\.mirth)\s*\.)")]
+    [GeneratedRegex(@"(?<api>\$(?:co|secrets)\s*\(|\b(?:DatabaseConnectionFactory|FileUtil|SerializerFactory|DateUtil|SMTPConnectionFactory|HTTPUtil|AttachmentUtil|ChannelUtil|ContextFactory|ResponseFactory|VMRouter|XmlUtil|JsonUtil|NCPDPUtil|DICOMUtil|Status|connectorMessage|connectorMap|replacer|alerts|importPackage|importClass|Packages|createSegment|createSegmentAfter|getArrayOrXmlLength)\b(?=\s*[.(])|\b(?:java|javax|org\.apache|com\.mirth)\s*\.)")]
     private static partial Regex MirthApiRegex();
 }

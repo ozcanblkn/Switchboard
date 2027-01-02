@@ -28,7 +28,7 @@ Switchboard is built for integration teams that run on .NET and want their inter
 | Destinations | MLLP sender (persistent connection, ACK checking), HTTP (any method, headers, templated URL), SOAP web service (1.1 and 1.2, templated body with escaped values, SOAPAction, WS-Security UsernameToken or Basic authentication, faults reported as errors, certificate pinning and client certificates), file writer (templated names, atomic writes, path traversal guard), SFTP and FTP(S) upload (atomic rename), S3 and MinIO upload (Signature V4, path-style or virtual-host addressing), database writer (parameterised statements), e-mail (templated subject and body, message attachment), DICOM C-STORE sender (the original object, status codes mapped to retry or give up, C-ECHO check from the form), document writer (PDF, HTML or text from the message or a template), channel writer, JavaScript |
 | Data types | HL7 v2, JSON, XML, raw text, delimited text (CSV, tab or pipe separated, quoting, header row, conversion to JSON), X12 (delimiters from ISA, segment and element paths such as `NM1[2]-03`) and DICOM (patient, study and series attributes as JSON paths), per channel and per destination output |
 | Filters | Declarative rules (`equals`, `in`, `contains`, `matches`, `exists` and more, with `all`/`any`) or a script; every rejection carries a human-readable reason |
-| Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, and `script` steps, run in order |
+| Transformers | `set`, `copy`, `map` (inline table or lookup file), `replace`, `removeSegment`, `toMap`, `destinationSet` (send this message to only some destinations, optionally under filter rules) and `script` steps, run in order |
 | FHIR | HL7 v2 to FHIR R4 templates: Patient, Encounter, Observation and DiagnosticReport resources, and transaction bundles for ADT and ORU messages with conditional updates keyed on the patient identifier ([docs/fhir.md](docs/fhir.md)) |
 | Scripting | Sandboxed modern JavaScript (via [Jint](https://github.com/sebastienros/jint)) with HL7 path access, maps, code templates, lookups, logging, routing to other channels, ACK building |
 | Reliability | Store before acknowledge; per-destination queue modes `never`, `onFailure`, `always`; strict FIFO; retry interval and retry limit; AR/CR treated as permanent, AE/CE and network errors as transient; unprocessed messages recovered on restart; destination chains (`waitForPrevious`) that wait for a queued destination's reply; optional parallel processing per channel (`processingThreads`) with each destination queue still in order |
@@ -36,7 +36,7 @@ Switchboard is built for integration teams that run on .NET and want their inter
 | Channel scripts | Deploy and undeploy scripts, a preprocessor on the raw text, a postprocessor after all destinations; global deploy, undeploy, preprocessor and postprocessor scripts that run around every channel's; a server-wide configuration map (`configuration.json`) read with `$cfg('key')` in scripts and `${cfg:key}` in templates, edited in the console |
 | Alerts | Rules for errors, queue depth and inactivity (with active hours and days), per channel or tag, throttled; sent by e-mail, webhook or into a channel |
 | Message store | Every message, every stage (received, transformed, encoded, response) and every delivery attempt; full-text search; custom metadata columns you can search on (`mrn`, `order`...); keyset paging; per-channel retention; metadata-only mode for sensitive feeds; attachment handlers (regular expression, HL7 OBX-5 of type ED, JSON path) that move documents out of the stored message into an attachment store, put them back when sending and offer them as downloads |
-| Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, a map of how all channels connect, message browser with an HL7 field inspector and a field-by-field compare of any two stages (received, transformed, each destination's output), export to HL7 or JSON lines, bulk reprocess, channel clone, import and export of the whole configuration, dark mode |
+| Console | Form editor for every connector, filter rule and step (with the JSON one click away), test bench, throughput charts, patch bay view of each channel, a map of how all channels connect, message browser with an HL7 field inspector and a field-by-field compare of any two stages (received, transformed, each destination's output), export to HL7 or JSON lines, single and bulk reprocess to all or chosen destinations (as a new message or overwriting the original), removing messages, search by error text, destination and delivery status, content (received, transformed, responses) and size, channel clone, import and export of the whole configuration, dark mode |
 | Operations | REST API for everything the console does, Prometheus `/metrics`, `/health/live` and `/health/ready`, hot reload on file change, reprocess, retry now, clear queue, Windows service and systemd support |
 | Security | Users managed in the console, OpenID Connect single sign-on (Entra ID, Keycloak), LDAP and Active Directory sign-in (direct or search-then-bind, LDAPS or StartTLS, groups mapped to roles) ([docs/identity.md](docs/identity.md)), PBKDF2 password hashes, API keys, three roles (viewer, operator, admin), an append-only audit trail with CSV export, login rate limiting, strict security headers and CSP |
 | Privacy | AES-256-GCM encryption of stored message content and attachments with key rotation; patient fields masked server-side for chosen roles (HL7 fields, JSON paths, XPaths, metadata columns); message content kept out of Information-level logs |
@@ -171,6 +171,7 @@ Scripts are plain JavaScript. What they can use:
 | `hl7.parse`, `hl7.escape`, `hl7.unescape`, `hl7.timestamp()`, `hl7.toIso(dtm)` | HL7 helpers |
 | `ack(code, text)` | Builds an ACK for the current message, for script destinations that answer the sender |
 | `router.routeMessage(channelId, message)` | Sends a message to another channel and returns its response |
+| `destinationSet` | In the source filter and transformer: `destinationSet.remove('archive')`, `removeAllExcept(['lab', 'emr'])`, `removeAll()`, `contains(name)`; destinations by name or by number from 1 |
 | `logger.info(...)` and friends | Writes to the message's script log and the server log |
 | `uuid()`, `formatDate(format)`, `messageId`, `channelId`, `channelName`, `destinationName` | Context |
 
@@ -246,7 +247,7 @@ Scripts read them with `$cfg('labHost')`, message templates (HTTP URLs, file nam
 
 1. The source receives a message and the engine writes it to the store. Only then is the sender acknowledged (with `response: onReceive`) or processing starts (with `afterProcessing`).
 2. The channel filter and transformer run once. A rejected message is stored as filtered, with the reason.
-3. Each destination gets its own copy and runs its own filter and transformer.
+3. Each destination gets its own copy and runs its own filter and transformer. Destinations the source took out of the message's destination set (a `destinationSet` step or `destinationSet.remove(...)` in a script) are stored as filtered, with the reason, and run nothing.
 4. Delivery follows the destination's queue mode:
    - `never`: one attempt; a failure marks the message as errored.
    - `onFailure` (default): one attempt; a transient failure goes to the queue and is retried in order.
@@ -257,6 +258,8 @@ Scripts read them with `$cfg('labHost')`, message templates (HTTP URLs, file nam
 8. With `afterProcessing`, the sender receives `AA`, or `AE` naming the destination that failed. With `respondFrom`, it receives that destination's response.
 
 Messages that were stored but not processed when the engine stopped are picked up again at the next start.
+
+Reprocessing runs a stored message through its channel again. By default it becomes a new message that points back to the original (`reprocessedFrom`) and goes to every destination. `POST /api/messages/{id}/reprocess?reprocessTo=lab` limits it to the named destinations (repeat the parameter for more; the others are stored as not selected), and `overwrite=true` keeps the original id and replaces its results instead: the chosen destinations run again, the others keep what they recorded, which is the usual repair after one receiver was down. A message with queued deliveries cannot be overwritten. `POST /api/messages/reprocess` takes the same two parameters with the message browser's search filters. Administrators remove messages one at a time (`DELETE /api/messages/{id}`) or by search (`POST /api/messages/remove?channel=...`, up to 50,000 per call); messages with queued deliveries are kept, and every removal goes to the audit trail.
 
 A channel processes one message at a time by default, so messages leave in the order they arrived. `"processingThreads": 4` lets up to four messages from the source run side by side (scripts, filters, transformers, storage and different destinations); each destination still sends one message at a time and its queue stays in order, but two messages can reach different destinations, or finish, in the opposite order. Keep the default for ADT and anything else where order matters. See [docs/architecture.md](docs/architecture.md#threading).
 
@@ -300,7 +303,7 @@ Configuration lives in `appsettings.json`, environment variables (`Switchboard__
 ```
 
 - `dotnet Switchboard.Server.dll hash-password "secret"` prints a hash for the `Users` list. Without any users, the server creates `admin` with a random password on first start and logs it. More users are created in the console under **Users**.
-- Roles: **viewer** reads everything; **operator** also starts, stops, sends, reprocesses and retries; **admin** also edits channels, templates and lookups and clears queues.
+- Roles: **viewer** reads everything; **operator** also starts, stops, sends, reprocesses and retries; **admin** also edits channels, templates and lookups, clears queues and removes messages.
 - API clients send `X-Api-Key`. Every console action has a REST endpoint under `/api`.
 - `/metrics` serves Prometheus counters per channel and status, queue depth per destination, channel up/down and seconds since the last message. It carries no message content.
 - `/health/live` and `/health/ready` are for load balancers and orchestrators.
@@ -386,7 +389,8 @@ Many hospital integration teams run Mirth Connect. In March 2025 its owner annou
 | Custom metadata columns | `metadata`, searchable as `meta.name=value` |
 | Alerts (error, with e-mail or channel actions) | `alerts.json`: error, queue depth and inactivity rules; e-mail, webhook or channel actions |
 | Channel export / import, clone | Export and import of a channel or the whole configuration, clone |
-| Dashboard, message browser, reprocess | Console: channels with throughput charts, messages with full-text and metadata search, export, single and bulk reprocess |
+| Dashboard, message browser, reprocess, remove | Console: channels with throughput charts, messages with full-text, metadata, error, delivery, content type and size search, export, single and bulk reprocess to selected destinations with or without overwriting, remove results |
+| `destinationSet.remove()`, `removeAllExcept()`, destination set filter | `destinationSet` in source scripts, `destinationSet` steps |
 | Data pruner | `storage.retainDays` per channel |
 
 Moving a channel over is mostly mechanical, and the importer does that part. Give it a channel, group or server export:

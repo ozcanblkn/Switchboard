@@ -129,6 +129,8 @@ Attachments are files next to the store: `data/attachments/<channel>/<message id
 
 Searches page by message id (`before=`), so a page costs the same at the millionth message as at the first. The pruner deletes messages older than each channel's `retainDays` in batches of 2000, and never deletes a message that still has queued destinations.
 
+Besides full-text search, the browser filters on error text (the message's or any delivery's), on a destination and its delivery status, on where the text is looked for (received or transformed content through the full-text index, or responses matched as plain text, which misses encrypted rows) and on the size of the received content in stored characters. Reprocessing with `overwrite` resets the message row under the same id (status, transformed content, response, maps, log and metadata) and deletes only the delivery records of the destinations it runs again, in one transaction. Removing deletes the message row, whose delivery records and full-text entries go with it, and the attachment folder; rows that are still `Received` or have a queued delivery are skipped so no worker loses the row it is processing.
+
 With `storage.storeContent: false`, only metadata is kept: times, status, type, control id and errors. Use it for feeds whose content must not be kept.
 
 ## Configuration and deployment

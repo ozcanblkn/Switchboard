@@ -221,7 +221,7 @@ public sealed class ChannelRuntime : IAsyncDisposable
         try
         {
             // a reprocessed message is one part already; splitting it again would turn an array element into its fields
-            if (Definition.Source.Batch is { } batch && !inbound.SourceMap.ContainsKey("reprocessedFrom") && !inbound.SourceMap.ContainsKey(BatchSplitter.BatchIdKey))
+            if (Definition.Source.Batch is { } batch && inbound.OverwriteMessageId is null && !inbound.SourceMap.ContainsKey("reprocessedFrom") && !inbound.SourceMap.ContainsKey(BatchSplitter.BatchIdKey))
                 return await ReceiveBatchAsync(inbound, batch, ct).ConfigureAwait(false);
             return await ReceiveOneAsync(inbound, ct).ConfigureAwait(false);
         }
@@ -287,8 +287,22 @@ public sealed class ChannelRuntime : IAsyncDisposable
             var sourceMap = SwitchboardTelemetry.Stamp(inbound.SourceMap, span);
             var receivedAt = _svc.Time.GetUtcNow();
             var (content, attachments) = ExtractAttachments(inbound.Content);
-            var id = await _svc.Store.InsertAsync(new NewMessage(Definition.Id, receivedAt, content, sourceMap,
-                Definition.Storage.StoreContent || Definition.Source.Response == ResponseMode.OnReceive), ct).ConfigureAwait(false);
+            long id;
+            if (inbound.OverwriteMessageId is { } overwrite)
+            {
+                // the message keeps its id, raw content and attachments; the results of the destinations it runs
+                // through again are replaced, the others keep what they recorded the first time
+                var only = ReprocessSelection(sourceMap);
+                var indexes = only is null ? null : Definition.Destinations.Select((d, i) => (d, i)).Where(x => only.Contains(x.d.Name)).Select(x => x.i).ToList();
+                await _svc.Store.ResetForReprocessAsync(overwrite, sourceMap, indexes, ct).ConfigureAwait(false);
+                id = overwrite;
+                receivedAt = (await _svc.Store.GetAsync(id, ct).ConfigureAwait(false))?.Message.ReceivedAt ?? receivedAt;
+            }
+            else
+            {
+                id = await _svc.Store.InsertAsync(new NewMessage(Definition.Id, receivedAt, content, sourceMap,
+                    Definition.Storage.StoreContent || Definition.Source.Response == ResponseMode.OnReceive), ct).ConfigureAwait(false);
+            }
             SwitchboardTelemetry.Received.Add(1, SwitchboardTelemetry.Channel(Definition.Id));
             span?.SetTag(SwitchboardTelemetry.Tags.MessageId, id);
             await SaveAttachmentsAsync(id, receivedAt, content, attachments, sourceMap, ct).ConfigureAwait(false);
@@ -431,7 +445,11 @@ public sealed class ChannelRuntime : IAsyncDisposable
             return new ProcessResult(pending.Id, MessageStatus.Error, response, error);
         }
 
-        var ctx = new MessageContext(Definition, pending.Id, content, maps) { ReceivedAt = pending.ReceivedAt };
+        var ctx = new MessageContext(Definition, pending.Id, content, maps)
+        {
+            ReceivedAt = pending.ReceivedAt,
+            DestinationSet = new DestinationSet(Definition.Destinations.Select(d => d.Name), ReprocessSelection(pending.SourceMap)),
+        };
         outcome?.Attach(ctx);
         var baseResult = new SourceResult { Status = MessageStatus.Received, Summary = content.Summary, CorrelationId = content.CorrelationId };
         SwitchboardTelemetry.Describe(span, content);
@@ -535,8 +553,17 @@ public sealed class ChannelRuntime : IAsyncDisposable
     {
         var outcomes = new List<DestinationOutcome>(_destinations.Count);
         var previousQueued = false;
+        var set = ctx.DestinationSet;
+        var overwrite = ctx.Maps.SourceMap.ContainsKey(ReprocessOverwriteKey);
         foreach (var destination in _destinations)
         {
+            if (set is not null && !set.Contains(destination.Definition.Name))
+            {
+                // an overwrite leaves what the unselected destinations recorded the first time
+                if (set.Preselected && overwrite) continue;
+                outcomes.Add(await destination.SkipAsync(ctx.MessageId, set.Preselected ? "Not selected for reprocessing" : "Removed from the destination set", ct).ConfigureAwait(false));
+                continue;
+            }
             var outcome = destination.Definition.WaitForPrevious && previousQueued && !destination.Disabled
                 ? await destination.WaitAsync(ctx, transformed, ct).ConfigureAwait(false)
                 : await destination.ProcessAsync(ctx, log, ct).ConfigureAwait(false);
@@ -594,6 +621,22 @@ public sealed class ChannelRuntime : IAsyncDisposable
         Definition.DataType == DataType.Hl7v2
             ? Hl7Message.TryParse(raw, out var m, out var parseError) ? Acknowledgement.Create(m!, code, text).ToString() : Acknowledgement.CreateForUnparseable(AckCode.Reject, parseError!)
             : "OK";
+
+    /// <summary>sourceMap key of a reprocess limited to some destinations: their names. It travels in the sourceMap so a
+    /// message acknowledged on receipt and processed later, even after a restart, still goes only to those.</summary>
+    public const string ReprocessDestinationsKey = "reprocessDestinations";
+
+    /// <summary>sourceMap key set when a reprocess replaces the message's earlier results.</summary>
+    public const string ReprocessOverwriteKey = "reprocessOverwrite";
+
+    /// <summary>The destinations a reprocess was limited to, or null for all. Read back from the store the list is JSON text.</summary>
+    internal static IReadOnlyList<string>? ReprocessSelection(IReadOnlyDictionary<string, object?> sourceMap) =>
+        sourceMap.GetValueOrDefault(ReprocessDestinationsKey) switch
+        {
+            IEnumerable<string> names => [.. names],
+            string json when json.StartsWith('[') => System.Text.Json.JsonSerializer.Deserialize<string[]>(json) ?? [],
+            _ => null,
+        };
 
     internal MessageMaps NewMaps(IReadOnlyDictionary<string, object?>? sourceMap) =>
         new(_svc.GlobalMap, _globalChannelMap, sourceMap) { Configuration = _svc.Configuration };
@@ -738,6 +781,11 @@ public sealed class DestinationRuntime : IAsyncDisposable
             _sendLock.Release();
         }
     }
+
+    /// <summary>Records the destination as filtered without running anything: the source took it out of the message's
+    /// destination set, or a reprocess left it out.</summary>
+    internal Task<DestinationOutcome> SkipAsync(long messageId, string reason, CancellationToken ct) =>
+        SaveAsync(NewRecord(messageId) with { Status = MessageStatus.Filtered, FilterReason = reason }, _channel.Definition.Storage.StoreContent, ct);
 
     private DestinationRecord NewRecord(long messageId) =>
         new() { MessageId = messageId, ChannelId = ChannelId, Index = Index, Name = Definition.Name, Status = MessageStatus.Received };

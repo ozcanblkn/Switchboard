@@ -154,12 +154,38 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
     }
 
     /// <summary>Runs a stored message through its channel again, as a new message that points back to the original.</summary>
-    public async Task<ProcessResult?> ReprocessAsync(long messageId, CancellationToken ct)
+    public Task<ProcessResult?> ReprocessAsync(long messageId, CancellationToken ct) => ReprocessAsync(messageId, null, false, ct);
+
+    /// <summary>
+    /// Runs a stored message through its channel again. <paramref name="destinations"/> limits it to those
+    /// destinations (the others are recorded as not selected); null sends it to all. With <paramref name="overwrite"/>
+    /// the message keeps its id and its earlier results are replaced; only the chosen destinations are run again and
+    /// the others keep what they recorded. A message still queued or waiting to be processed cannot be overwritten.
+    /// </summary>
+    /// <exception cref="ReprocessException">The destinations are unknown, or the message cannot be overwritten now.</exception>
+    public async Task<ProcessResult?> ReprocessAsync(long messageId, IReadOnlyCollection<string>? destinations, bool overwrite, CancellationToken ct)
     {
         if (await Store.GetAsync(messageId, ct).ConfigureAwait(false) is not { Raw: { } raw } original) return null;
         if (Find(original.Message.ChannelId) is not { } target) throw new ChannelUnavailableException($"Channel '{original.Message.ChannelId}' is not deployed.");
-        var sourceMap = new Dictionary<string, object?>(original.SourceMap) { ["reprocessedFrom"] = messageId };
-        return await target.ReceiveAsync(new InboundMessage(raw, sourceMap), ct).ConfigureAwait(false);
+        if (destinations is not null)
+        {
+            var unknown = destinations.Where(n => target.Definition.Destinations.All(d => d.Name != n)).ToList();
+            if (unknown.Count > 0) throw new ReprocessException($"Channel '{target.Definition.Id}' has no destination named {string.Join(", ", unknown.Select(n => $"'{n}'"))}.");
+            if (destinations.Count == 0) throw new ReprocessException("Choose at least one destination.");
+        }
+        var sourceMap = new Dictionary<string, object?>(original.SourceMap);
+        sourceMap.Remove(ChannelRuntime.ReprocessDestinationsKey);
+        sourceMap.Remove(ChannelRuntime.ReprocessOverwriteKey);
+        if (destinations is not null) sourceMap[ChannelRuntime.ReprocessDestinationsKey] = destinations.ToArray();
+        if (!overwrite)
+        {
+            sourceMap["reprocessedFrom"] = messageId;
+            return await target.ReceiveAsync(new InboundMessage(raw, sourceMap), ct).ConfigureAwait(false);
+        }
+        if (original.Message.Status == MessageStatus.Received || original.Destinations.Any(d => d.Status == MessageStatus.Queued))
+            throw new ReprocessException($"Message {messageId} is still being processed or has queued deliveries; wait for them, or reprocess it as a new message.");
+        sourceMap[ChannelRuntime.ReprocessOverwriteKey] = true;
+        return await target.ReceiveAsync(new InboundMessage(raw, sourceMap) { OverwriteMessageId = messageId }, ct).ConfigureAwait(false);
     }
 
     /// <summary>Dry run: filters and transformers of the source and every destination, nothing stored or sent.</summary>
@@ -177,13 +203,15 @@ public sealed class ChannelEngine : IChannelRouter, IAsyncDisposable
             return new TestResult(false, ex.Message, null, [], maps.ChannelMap, log.Entries, null);
         }
 
-        var ctx = new MessageContext(channel, 0, content, maps);
+        var ctx = new MessageContext(channel, 0, content, maps) { DestinationSet = new DestinationSet(channel.Destinations.Select(d => d.Name)) };
         var source = RunStage("Source", channel.Filter, channel.Transformer, ctx, log);
         var destinations = new List<TestStage>();
         if (source.Accepted && source.Error is null)
         {
             foreach (var d in channel.Destinations.Where(d => d.Enabled))
-                destinations.Add(RunStage(d.Name, d.Filter, d.Transformer, ctx.ForDestination(d.Name), log));
+                destinations.Add(ctx.DestinationSet.Contains(d.Name)
+                    ? RunStage(d.Name, d.Filter, d.Transformer, ctx.ForDestination(d.Name), log)
+                    : new TestStage(d.Name, false, "Removed from the destination set", null, null));
         }
         var response = content is Hl7Content hl7 && channel.Source.Response != ResponseMode.None
             ? Hl7.Acknowledgement.Create(hl7.Message, source.Error is null && destinations.All(d => d.Error is null) ? Hl7.AckCode.Accept : Hl7.AckCode.Error,

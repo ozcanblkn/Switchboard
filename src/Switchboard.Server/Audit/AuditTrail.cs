@@ -27,6 +27,8 @@ public static class AuditActions
     public const string MessageReprocess = "message.reprocess";
     public const string MessageBulkReprocess = "message.bulk-reprocess";
     public const string MessageExport = "message.export";
+    public const string MessageRemove = "message.remove";
+    public const string MessageBulkRemove = "message.bulk-remove";
     public const string MessageAttachment = "message.attachment";
 
     public const string ChannelCreate = "channel.create";
@@ -91,7 +93,9 @@ public sealed class AuditMiddleware(RequestDelegate next)
     {
         [("GET", "/api/messages/{id:long}")] = new(AuditActions.MessageView, ["id"]),
         [("GET", "/api/messages/{id:long}/attachments/{attachmentId}")] = new(AuditActions.MessageAttachment, ["id", "attachmentId"]),
-        [("POST", "/api/messages/{id:long}/reprocess")] = new(AuditActions.MessageReprocess, ["id"]),
+        [("POST", "/api/messages/{id:long}/reprocess")] = new(AuditActions.MessageReprocess, ["id"], ReprocessDetail),
+        [("DELETE", "/api/messages/{id:long}")] = new(AuditActions.MessageRemove, ["id"]),
+        [("POST", "/api/messages/remove")] = new(AuditActions.MessageBulkRemove, [], QueryDetail),
         [("POST", "/api/messages/reprocess")] = new(AuditActions.MessageBulkReprocess, [], QueryDetail),
         [("GET", "/api/messages/export")] = new(AuditActions.MessageExport, [], QueryDetail),
         [("POST", "/api/channels/{id}/messages")] = new(AuditActions.MessageSend, ["id"]),
@@ -136,6 +140,10 @@ public sealed class AuditMiddleware(RequestDelegate next)
     /// <summary>The filter an export or bulk reprocess used, so the entry says which messages were touched.</summary>
     private static Task<Inspection> QueryDetail(HttpContext http) =>
         Task.FromResult(new Inspection(Detail: AuditTrail.FilterOf(http)));
+
+    /// <summary>A single reprocess's choices (reprocessTo, overwrite), when it made any.</summary>
+    private static Task<Inspection> ReprocessDetail(HttpContext http) =>
+        Task.FromResult(new Inspection(Detail: http.Request.QueryString.HasValue ? AuditTrail.FilterOf(http) : null));
 
     private static Task<Inspection> CreateOrUpdate(HttpContext http)
     {

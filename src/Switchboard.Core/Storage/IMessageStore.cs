@@ -65,6 +65,17 @@ public sealed record MessageQuery
     public DateTimeOffset? To { get; init; }
     /// <summary>Custom metadata columns that must match exactly, e.g. mrn = MRN100001.</summary>
     public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+    /// <summary>Text in the error of the message or of one of its deliveries.</summary>
+    public string? Error { get; init; }
+    /// <summary>Only messages with a delivery record for this destination.</summary>
+    public string? Destination { get; init; }
+    /// <summary>Only messages with a delivery in this state (to <see cref="Destination"/> when it is set).</summary>
+    public MessageStatus? DestinationStatus { get; init; }
+    /// <summary>Which content <see cref="Text"/> is looked for in.</summary>
+    public SearchContent ContentType { get; init; } = SearchContent.Any;
+    /// <summary>Size of the received content in stored characters; with encryption at rest the encrypted form is counted.</summary>
+    public int? MinSize { get; init; }
+    public int? MaxSize { get; init; }
     /// <summary>Keyset paging: return messages with an id lower than this.</summary>
     public long? Before { get; init; }
     public int Limit { get; init; } = 50;
@@ -95,6 +106,14 @@ public interface IMessageStore
     Task<IReadOnlyList<PendingMessage>> UnprocessedAsync(string channelId, CancellationToken ct);
 
     Task CompleteSourceAsync(long messageId, SourceResult result, bool storeContent, CancellationToken ct);
+
+    /// <summary>Prepares a stored message to be processed again under its own id: the source results are cleared, the
+    /// sourceMap replaced, and the records of the given destinations (by index; null for all) deleted.</summary>
+    Task ResetForReprocessAsync(long messageId, IReadOnlyDictionary<string, object?> sourceMap, IReadOnlyCollection<int>? destinationIndexes, CancellationToken ct);
+
+    /// <summary>Deletes messages with everything stored for them. Messages still being processed or with a queued
+    /// delivery are kept, so a queue worker never loses the entry it is sending. Returns the ids deleted.</summary>
+    Task<IReadOnlyList<long>> DeleteAsync(IReadOnlyCollection<long> messageIds, CancellationToken ct);
 
     Task SaveDestinationAsync(DestinationRecord destination, bool storeContent, CancellationToken ct);
 
@@ -132,3 +151,7 @@ public interface IMessageStore
 
     Task<IReadOnlyList<EngineEvent>> EventsAsync(string? channelId, int limit, CancellationToken ct);
 }
+
+/// <summary>Where a text search looks: received and transformed content through the full-text index, or the
+/// responses (the source's and every delivery's), which are matched as plain text and so not when encrypted at rest.</summary>
+public enum SearchContent { Any, Raw, Transformed, Response }

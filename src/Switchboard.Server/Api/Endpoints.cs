@@ -243,20 +243,36 @@ public static class Endpoints
             }
         });
 
-        api.MapPost("/messages/{id:long}/reprocess", async (long id, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
+        // ?reprocessTo=name (repeatable) limits it to some destinations; ?overwrite=true replaces the message's results
+        api.MapPost("/messages/{id:long}/reprocess", async (long id, HttpRequest request, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
         {
+            var (destinations, overwrite) = MessageFilter.ReprocessOptions(request.Query);
             try
             {
-                var result = await engine.ReprocessAsync(id, ct);
+                var result = await engine.ReprocessAsync(id, destinations, overwrite, ct);
                 if (result is null) return Results.Problem("The message has no stored content to reprocess.", statusCode: 409);
-                await engine.Store.AddEventAsync("info", null, $"{user.Identity?.Name} reprocessed message {id} as {result.MessageId}", ct);
+                var to = destinations is null ? "" : $" to {string.Join(", ", destinations)}";
+                await engine.Store.AddEventAsync("info", null, overwrite
+                    ? $"{user.Identity?.Name} reprocessed message {id}{to}, overwriting its results"
+                    : $"{user.Identity?.Name} reprocessed message {id}{to} as {result.MessageId}", ct);
                 return Results.Ok(masking.AppliesTo(user) ? masking.Result(result) : result);
             }
-            catch (ChannelUnavailableException ex)
+            catch (Exception ex) when (ex is ChannelUnavailableException or ReprocessException)
             {
                 return Results.Problem(ex.Message, statusCode: 409);
             }
         }).RequireAuthorization(Roles.CanOperate);
+
+        // removal is for administrators: it deletes patient data and the record of what was sent
+        api.MapDelete("/messages/{id:long}", async (long id, ChannelEngine engine, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            if (await engine.Store.GetAsync(id, ct) is not { } m) return Results.NotFound();
+            var deleted = await engine.Store.DeleteAsync([id], ct);
+            if (deleted.Count == 0) return Results.Problem($"Message {id} is still being processed or has queued deliveries. Clear the queue or wait, then remove it.", statusCode: 409);
+            MessageFilter.DeleteAttachments(engine, [(m.Message.ChannelId, id)]);
+            await engine.Store.AddEventAsync("warn", m.Message.ChannelId, $"{user.Identity?.Name} removed message {id}", ct);
+            return Results.Ok(new { removed = 1 });
+        }).RequireAuthorization(Roles.CanAdminister);
 
         api.MapGet("/messages/{id:long}/attachments", async (long id, ChannelEngine engine, MaskingPolicy masking, ClaimsPrincipal user, CancellationToken ct) =>
         {

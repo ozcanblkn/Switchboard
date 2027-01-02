@@ -199,6 +199,7 @@ public sealed class ScriptHost(ScriptLimits limits, CodeTemplateLibrary template
         engine.SetValue("channelName", ctx.Channel.Name);
         engine.SetValue("destinationName", ctx.DestinationName ?? "");
         engine.SetValue("tmp", JsValue.Undefined);
+        if (ctx.DestinationSet is { } destinations) engine.SetValue("destinationSet", new DestinationSetScript(destinations));
 
         switch (ctx.Content)
         {

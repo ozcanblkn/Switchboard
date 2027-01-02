@@ -102,6 +102,16 @@ public sealed class StepRunner(ScriptHost scripts, LookupTables lookups)
             case ScriptStep sc:
                 scripts.Transform(sc.Code, ctx, log);
                 break;
+            case DestinationSetStep ds:
+                var set = ctx.DestinationSet ?? throw new InvalidOperationException("destinationSet steps only work in the source transformer.");
+                if (!Evaluate(ds.Filter, ctx, log).Accepted) break;
+                _ = ds.Action switch
+                {
+                    DestinationSetAction.Remove => set.Remove(ds.Destinations),
+                    DestinationSetAction.RemoveAllExcept => set.RemoveAllExcept(ds.Destinations),
+                    _ => set.RemoveAll(),
+                };
+                break;
             default:
                 throw new InvalidOperationException($"Unsupported step {step.GetType().Name}.");
         }

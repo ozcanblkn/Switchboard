@@ -19,6 +19,9 @@ public sealed record InboundMessage(string Content, IReadOnlyDictionary<string, 
     /// processing. Such messages do not wait for a processing slot: the sending channel already holds one, and two
     /// channels routing to each other would otherwise wait on each other forever.</summary>
     public bool Routed { get; init; }
+
+    /// <summary>A reprocess that replaces the stored results of this message instead of creating a new one.</summary>
+    public long? OverwriteMessageId { get; init; }
 }
 
 /// <summary>How a received message fared. For a split batch it describes the first failed part, or else the last one.</summary>

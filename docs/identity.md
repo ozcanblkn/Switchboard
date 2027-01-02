@@ -28,7 +28,7 @@ When there are no users anywhere, the first start creates a stored `admin`. Its 
 |---|---|
 | viewer | Read the dashboard, messages, events, alerts, templates and lookups |
 | operator | Also start, stop and pause channels, send and reprocess messages, retry queues, run the test bench |
-| admin | Also edit channels, templates, lookups and alert rules, clear queues, import and export configuration, manage users and read the audit trail |
+| admin | Also edit channels, templates, lookups and alert rules, clear queues, remove messages, import and export configuration, manage users and read the audit trail |
 
 ### Rules
 
@@ -222,7 +222,7 @@ Things to know:
 |---|---|
 | Sign-in | `auth.sign-in` (with the method: password or the provider), `auth.sign-in-failed` (with the user name that was typed or sent by the provider), `auth.sign-out`, `auth.password-change` |
 | Users | `user.create` (with the role), `user.role` (from and to), `user.password-reset`, `user.disable`, `user.enable`, `user.delete` |
-| Messages | `message.view` (opening a message's content), `message.send`, `message.reprocess`, `message.bulk-reprocess` and `message.export` (with the filter used) |
+| Messages | `message.view` (opening a message's content), `message.send`, `message.reprocess` (with the chosen destinations and whether it overwrote the original), `message.bulk-reprocess`, `message.export` and `message.bulk-remove` (with the filter used), `message.remove` |
 | Channels | `channel.create`, `channel.update`, `channel.delete`, `channel.clone` (with the new id), `channel.export`, `channel.start`, `channel.stop`, `channel.pause`, `channel.clear-queue` |
 | Configuration | `template.update`, `lookup.update`, `alerts.update`, `config.export`, `config.import` (with the channel ids, the templates and lookups it wrote, whether it replaced the alert rules, and whether existing channels were replaced) |
 | Audit trail | `audit.export`, `audit.prune` |

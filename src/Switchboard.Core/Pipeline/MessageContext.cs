@@ -60,6 +60,10 @@ public sealed class MessageContext(ChannelDefinition channel, long messageId, Me
     public DateTimeOffset ReceivedAt { get; init; } = DateTimeOffset.UtcNow;
     public string? DestinationName { get; init; }
 
+    /// <summary>The destinations the message still goes to; only the source filter and transformer may narrow it, so
+    /// a destination's own context has none.</summary>
+    public DestinationSet? DestinationSet { get; init; }
+
     /// <summary>Outbound text set by a destination script through <c>tmp</c>, when it emits something other than the
     /// (possibly modified) message itself, e.g. JSON built from an HL7 message.</summary>
     public string? Output { get; set; }

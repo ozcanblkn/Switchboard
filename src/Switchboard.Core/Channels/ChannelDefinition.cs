@@ -704,6 +704,7 @@ public enum FilterOperator { Equals, NotEquals, In, NotIn, Contains, StartsWith,
 [JsonDerivedType(typeof(RemoveSegmentStep), "removeSegment")]
 [JsonDerivedType(typeof(ToMapStep), "toMap")]
 [JsonDerivedType(typeof(ScriptStep), "script")]
+[JsonDerivedType(typeof(DestinationSetStep), "destinationSet")]
 public abstract record TransformStep
 {
     public string? Name { get; init; }
@@ -757,6 +758,25 @@ public sealed record ToMapStep : TransformStep
 public sealed record ScriptStep : TransformStep
 {
     public required string Code { get; init; }
+}
+
+public enum DestinationSetAction
+{
+    /// <summary>Take the listed destinations out.</summary>
+    Remove,
+    /// <summary>Keep only the listed destinations.</summary>
+    RemoveAllExcept,
+    /// <summary>Send the message nowhere; it is stored with every destination filtered.</summary>
+    RemoveAll,
+}
+
+/// <summary>Narrows the destinations this message goes to, when <see cref="Filter"/> accepts it (or always, without
+/// one). Only for the source transformer: it routes one feed to some of its destinations without a filter on each.</summary>
+public sealed record DestinationSetStep : TransformStep
+{
+    public DestinationSetAction Action { get; init; } = DestinationSetAction.Remove;
+    public IReadOnlyList<string> Destinations { get; init; } = [];
+    public FilterDefinition? Filter { get; init; }
 }
 
 public static class ChannelJson
