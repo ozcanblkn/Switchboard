@@ -1,6 +1,7 @@
 // Line icons for the console, drawn on a 24px grid with a 1.75px stroke. Inline SVG: no icon font, no network.
 const paths = {
   channels: '<path d="M4 7h4m8 0h4M4 17h4m8 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/><path d="M12 7c3 0 0 10 0 10"/>',
+  map: '<rect x="3" y="4" width="6" height="5" rx="1.2"/><rect x="15" y="4" width="6" height="5" rx="1.2"/><rect x="9" y="15" width="6" height="5" rx="1.2"/><path d="M9 6.5h6M6 9v3.5h6V15M18 9v3.5h-6"/>',
   messages: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="m4 7 8 6 8-6"/>',
   alerts: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   events: '<path d="M3 12h4l2.5-6 5 12 2.5-6h4"/>',

@@ -6,6 +6,8 @@ import { mirthImportDialog } from './mirth.js';
 import { traceLink } from './trace.js';
 import { signInOptions, usersView, auditView, accountView } from './identity.js';
 import { icon } from './icons.js';
+import { compareView } from './diff.js';
+import { channelMap } from './map.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -145,6 +147,7 @@ async function render() {
     if (section === 'channels' && parts[1]) await channelView(main, decodeURIComponent(parts[1]), params);
     else if (section === 'new') await editorPage(main, null);
     else if (section === 'messages') await messagesView(main, params);
+    else if (section === 'map') await mapView(main);
     else if (section === 'events') await eventsView(main);
     else if (section === 'alerts') await alertsView(main);
     else if (section === 'library') await libraryView(main);
@@ -170,6 +173,7 @@ function rail(section) {
   return h('nav', { class: 'rail', 'aria-label': 'Main' },
     h('div', { class: 'brand' }, logo(), 'Switchboard'),
     link('#/', 'Channels', 'channels'),
+    link('#/map', 'Channel map', 'map'),
     link('#/messages', 'Messages', 'messages', errors ? h('span', { class: 'count', title: `${errors} messages with errors` }, num(errors)) : null),
     link('#/alerts', 'Alerts', 'alerts'),
     link('#/events', 'Events', 'events'),
@@ -324,6 +328,18 @@ function configMenu() {
   const close = (e) => { if (!menu.isConnected) document.removeEventListener('click', close); else if (!menu.contains(e.target)) menu.open = false; };
   document.addEventListener('click', close);
   return menu;
+}
+
+async function mapView(main) {
+  const body = h('div');
+  main.append(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, 'Channel map'),
+    h('p', {}, 'How messages move between the channels on this engine. Cable colours show how each route is doing.'))), body);
+  every(5000, async () => {
+    const d = await api('/api/dashboard');
+    state.dashboard = d;
+    fill(body, d.channels.length ? channelMap(d.channels.map((x) => x.channel), go)
+      : h('div', { class: 'lines' }, h('div', { class: 'empty' }, 'No channels yet.')));
+  });
 }
 
 function channelButtons(c, after, size = 'small') {
@@ -677,8 +693,12 @@ async function messageDetail(container, id, params, masked = false) {
   // fetched once per page load; a failure only means no link
   const telemetry = m.sourceMap?.traceId ? (state.telemetry ??= await api('/api/telemetry').catch(() => ({}))) : null;
   const s = m.message;
+  // every stored version of the content, for the Compare tab
+  const stages = [['Received', m.raw], ['Transformed', m.transformed], ...m.destinations.filter((d) => d.encoded).map((d) => [`Sent to ${d.name}`, d.encoded])]
+    .filter(([, text]) => typeof text === 'string');
   const tabs = [['raw', 'Received', m.raw], ['transformed', 'Transformed', m.transformed], ['response', 'Response', m.response],
-    ...m.destinations.map((d, i) => [`d${i}`, d.name, d])];
+    ...m.destinations.map((d, i) => [`d${i}`, d.name, d]),
+    ['compare', 'Compare', stages.length >= 2 ? stages : null]];
   let current = params.get('view') ?? 'raw';
   if (!tabs.some((t) => t[0] === current)) current = 'raw';
   const pane = h('div');
@@ -689,6 +709,8 @@ async function messageDetail(container, id, params, masked = false) {
     const t = tabs.find((x) => x[0] === key);
     if (!t || t[2] == null) { pane.replaceChildren(h('p', { class: 'muted' }, 'Content was not stored for this channel (metadata only).')); return; }
     if (typeof t[2] === 'string') { pane.replaceChildren(contentView(t[2])); return; }
+    // start with received against transformed, or against the first sent version when the transformer changed nothing
+    if (key === 'compare') { pane.replaceChildren(compareView(stages, [0, stages[1][1] === stages[0][1] && stages.length > 2 ? 2 : 1])); return; }
     const d = t[2];
     fill(pane,
       h('dl', { class: 'kv' }, h('dt', {}, 'Status'), h('dd', {}, statusChip(d.status)), h('dt', {}, 'Attempts'), h('dd', {}, d.attempts),

@@ -19,6 +19,9 @@ const NAMES = {
   'AL1-3': 'Allergen', 'DG1-3': 'Diagnosis code', 'NK1-2': 'Next of kin name', 'NK1-3': 'Relationship', 'NTE-3': 'Comment',
 };
 
+/** The field's name in the HL7 v2 standard, or "" when it is not in the table above. */
+export const fieldName = (segment, field) => NAMES[`${segment}-${field}`] ?? '';
+
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export function looksLikeHl7(text) {
